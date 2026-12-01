@@ -110,7 +110,7 @@ mod tests {
         assert_eq!((s.dropped_in)("Done"), "Dropped in Done.");
         assert_eq!((s.cancelled)(), "Drag cancelled.");
         assert_eq!((s.item)(), "item");
-        assert_eq!((s.zone)(ZoneId(7)), "zone 7");
+        assert_eq!((s.zone)(ZoneId::new(7)), "zone 7");
         assert_eq!((s.move_up)("Draft"), "Move Draft up");
         assert_eq!((s.move_down)("Draft"), "Move Draft down");
         assert_eq!((s.row)(3), "item 3");

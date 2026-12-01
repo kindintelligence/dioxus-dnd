@@ -5,9 +5,11 @@ use std::time::Duration;
 use dioxus::html::MountedData;
 use dioxus::prelude::*;
 
-use crate::core::hooks::{use_dnd, SettleCapability, SettleFlag};
+use crate::core::hooks::{try_use_zone_registry, use_dnd, SettleCapability, SettleFlag};
+use crate::core::modifiers::{apply_modifiers, DragModifier, ModifierCtx};
+use crate::core::monitor::DragSnapshot;
 use crate::core::state::DndContext;
-use crate::core::types::{DragMode, Easing, Point, Rect, SettleGeneration};
+use crate::core::types::{DndPayload, DragMode, Easing, ElementTag, Point, Rect, SettleGeneration};
 use crate::core::world::{JoinedWindow, OverlayPhase, OverlayScaling, WorldMembership};
 
 use super::merge_style_invariant_last;
@@ -210,8 +212,11 @@ pub(crate) fn is_transform_transition(evt: &TransitionEvent) -> bool {
     debug.starts_with(r#"TransitionData { property_name: "transform","#)
 }
 
-/// Renders its children pinned to the pointer while a pointer drag is in
+/// Renders a floating ghost pinned to the pointer while a pointer drag is in
 /// flight (skips rendering during `DragMode::Keyboard`).
+///
+/// Provide ghost content via `render`, `render_snapshot`, or `children` (with
+/// precedence `render_snapshot` -> `render` -> `children`).
 ///
 /// Forwarded attributes apply to the wrapper div; forwarded `style` is
 /// preserved, with positioning and settle properties (`position`, `left`,
@@ -220,11 +225,11 @@ pub(crate) fn is_transform_transition(evt: &TransitionEvent) -> bool {
 ///
 /// Pass `settle: SettleConfig::default()` (or a custom [`SettleConfig`]) to
 /// glide the ghost into the receiving zone on drop instead of vanishing
-/// (`dragging()` is false while `payload()` remains readable, honoring
-/// `prefers-reduced-motion` via `data-dnd-motion`). Cancelled drags and
-/// keyboard drops never settle.
+/// (`dragging()` is false while `payload()` remains readable and the wrapper
+/// emits `data-settling="true"`, honoring `prefers-reduced-motion` via
+/// `data-dnd-motion`). Cancelled drags and keyboard drops never settle.
 #[component]
-pub fn DragOverlay<T: Clone + PartialEq + 'static>(
+pub fn DragOverlay<T: DndPayload>(
     /// Internal marker; never set this.
     #[props(default)]
     phantom: std::marker::PhantomData<T>,
@@ -236,12 +241,24 @@ pub fn DragOverlay<T: Clone + PartialEq + 'static>(
     /// `set_source_rect`). Off by default.
     #[props(default)]
     match_source: bool,
+    /// Render callback receiving the active (or settling) payload.
+    #[props(default)]
+    render: Option<Callback<T, Element>>,
+    /// Render callback receiving the active drag's [`DragSnapshot`] (cached
+    /// across drop-settle so the ghost stays rendered until settle completes).
+    #[props(default)]
+    render_snapshot: Option<Callback<DragSnapshot<T>, Element>>,
+    /// Position modifiers applied in chain order to the overlay's top-left anchor.
+    #[props(default)]
+    modifiers: Vec<DragModifier>,
     #[props(extends = div, extends = GlobalAttributes)] attributes: Vec<Attribute>,
-    children: Element,
+    #[props(default)] children: Element,
 ) -> Element {
     let _ = phantom;
     let mut dnd = use_dnd::<T>();
+    let registry = try_use_zone_registry::<T>();
     let membership = try_use_context::<WorldMembership<T>>().and_then(|m| m.0);
+    let mut last_snapshot = use_hook(|| CopyValue::new(None::<DragSnapshot<T>>));
     let settle_enabled = settle.is_some();
     let settle_duration = settle
         .as_ref()
@@ -410,17 +427,38 @@ pub fn DragOverlay<T: Clone + PartialEq + 'static>(
 
     let settle_generation = render_settle_generation;
     let settling = settle_enabled && settle_generation.is_some();
-    if !dnd.dragging() && !settling {
+    let dragging = dnd.dragging();
+    if !dragging && !settling {
+        if last_snapshot.try_read().is_ok_and(|s| s.is_some()) {
+            last_snapshot.set(None);
+        }
         return rsx! {};
     }
     if dnd.mode() == DragMode::Keyboard {
+        if last_snapshot.try_read().is_ok_and(|s| s.is_some()) {
+            last_snapshot.set(None);
+        }
         return rsx! {};
     }
+    let snapshot_for_render = if render_snapshot.is_some() {
+        if dragging {
+            let live = dnd.snapshot();
+            last_snapshot.set(live.clone());
+            live
+        } else {
+            last_snapshot.try_read().ok().and_then(|s| s.clone())
+        }
+    } else {
+        if last_snapshot.try_read().is_ok_and(|s| s.is_some()) {
+            last_snapshot.set(None);
+        }
+        None
+    };
     // Wait for `source_rect` to avoid a content-sized pop-in frame.
-    if match_source && dnd.dragging() && dnd.source_rect().is_none() {
+    if match_source && dragging && dnd.source_rect().is_none() {
         return rsx! {};
     }
-    let (anchor, scale_ratio) = match membership {
+    let (mut anchor, scale_ratio) = match membership {
         Some(j) => {
             let phase = if settling {
                 OverlayPhase::Settling
@@ -438,6 +476,40 @@ pub fn DragOverlay<T: Clone + PartialEq + 'static>(
             }
         }
         None => (dnd.pointer() - dnd.grab(), 1.0),
+    };
+    if !modifiers.is_empty() {
+        let source_rect = dnd.source_rect();
+        let mut modifier_ctx = ModifierCtx::new();
+        if let Some(rect) = source_rect {
+            modifier_ctx = modifier_ctx.with_element(rect).with_origin(rect.origin());
+        }
+        if let Some(rect) = dnd
+            .source()
+            .and_then(|z| registry.and_then(|r| r.cached_rect(z)))
+        {
+            modifier_ctx = modifier_ctx.with_container(rect);
+        }
+        if let Some(vp) = membership
+            .and_then(|j| j.geometry.size())
+            .or_else(crate::core::platform::viewport_size)
+        {
+            modifier_ctx = modifier_ctx.with_viewport(vp);
+        }
+        let modified = apply_modifiers(&modifiers, anchor, &modifier_ctx);
+        if modified.is_finite() {
+            anchor = modified;
+        }
+    }
+    let content = if let (Some(cb), Some(snap)) = (render_snapshot, snapshot_for_render) {
+        cb.call(snap)
+    } else if let Some(cb) = render {
+        if let Some(payload) = dnd.payload() {
+            cb.call(payload)
+        } else {
+            children.clone()
+        }
+    } else {
+        children.clone()
     };
 
     let mut functional = String::with_capacity(if settling { 192 } else { 128 });
@@ -485,7 +557,12 @@ pub fn DragOverlay<T: Clone + PartialEq + 'static>(
     let mut attributes = attributes;
     super::protect_attributes(
         &mut attributes,
-        &["data-dnd-motion", "onmounted", "ontransitionend"],
+        &[
+            "data-dnd-motion",
+            "data-settling",
+            "onmounted",
+            "ontransitionend",
+        ],
     );
     let invariant_properties = match (match_source, settling) {
         (false, false) => BASE_OVERLAY_PROPS,
@@ -502,6 +579,7 @@ pub fn DragOverlay<T: Clone + PartialEq + 'static>(
                 key: "{node_key}",
                 style: style.clone(),
                 "data-dnd-motion": if settle_enabled { "true" },
+                "data-settling": if settling { "true" },
                 onmounted: move |evt: Event<MountedData>| {
                     // Guard against a retired keyed node's `onmounted` arriving after its successor.
                     if peek_settle_token(&dnd, membership) == settle_generation {
@@ -520,7 +598,7 @@ pub fn DragOverlay<T: Clone + PartialEq + 'static>(
                     }
                 },
                 ..attributes.clone(),
-                {children.clone()}
+                {content.clone()}
             }
         }
         {reduced_motion_css}
@@ -746,6 +824,221 @@ mod tests {
         assert!(!is_transform_transition(&transform_origin));
         assert!(is_transform_transition(&transform));
     }
+
+    #[derive(Clone, Props)]
+    struct DndCaptureProps {
+        dnd_slot: Rc<Cell<Option<DndContext<u32>>>>,
+    }
+
+    impl PartialEq for DndCaptureProps {
+        fn eq(&self, other: &Self) -> bool {
+            Rc::ptr_eq(&self.dnd_slot, &other.dnd_slot)
+        }
+    }
+
+    #[component]
+    fn CaptureDndU32(dnd_slot: Rc<Cell<Option<DndContext<u32>>>>) -> Element {
+        dnd_slot.set(Some(use_dnd::<u32>()));
+        rsx! {}
+    }
+
+    #[test]
+    fn overlay_render_prop_and_data_settling_work_across_drag_and_settle() {
+        fn app(props: DndCaptureProps) -> Element {
+            rsx! {
+                crate::core::DndProvider::<u32> {
+                    CaptureDndU32 { dnd_slot: props.dnd_slot }
+                    DragOverlay::<u32> {
+                        settle: SettleConfig::default(),
+                        render: move |payload| rsx! { span { "payload-{payload}" } },
+                    }
+                }
+            }
+        }
+
+        let dnd_slot = Rc::new(Cell::new(None));
+        let mut dom = VirtualDom::new_with_props(
+            app,
+            DndCaptureProps {
+                dnd_slot: dnd_slot.clone(),
+            },
+        );
+        dom.rebuild_in_place();
+        flush_effects(&mut dom);
+
+        let html = dioxus_ssr::render(&dom);
+        assert!(!html.contains("payload-"), "{html}");
+        assert!(!html.contains("data-settling"), "{html}");
+
+        let mut dnd = dnd_slot.get().unwrap();
+        dom.in_runtime(|| {
+            dnd.start(
+                42,
+                None,
+                Point::new(30.0, 40.0),
+                Point::default(),
+                crate::core::DropEffect::Move,
+                DragMode::default(),
+            );
+        });
+        flush_effects(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("payload-42"), "{html}");
+        assert!(
+            !html.contains("data-settling"),
+            "data-settling must be omitted while dragging: {html}"
+        );
+
+        dom.in_runtime(|| {
+            let _ = dnd.take_settling(Rect::new(150.0, 160.0, 40.0, 40.0));
+        });
+        flush_effects(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert!(
+            html.contains("payload-42"),
+            "render prop must keep rendering during settle: {html}"
+        );
+        assert!(
+            html.contains(r#"data-settling="true""#),
+            "data-settling must be present while settling: {html}"
+        );
+
+        dom.in_runtime(|| dnd.finish_settle());
+        flush_effects(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert!(!html.contains("payload-42"), "{html}");
+        assert!(!html.contains("data-settling"), "{html}");
+    }
+
+    #[test]
+    fn overlay_render_snapshot_preserves_snapshot_during_settle() {
+        fn app(props: DndCaptureProps) -> Element {
+            rsx! {
+                crate::core::DndProvider::<u32> {
+                    CaptureDndU32 { dnd_slot: props.dnd_slot }
+                    DragOverlay::<u32> {
+                        settle: SettleConfig::default(),
+                        render_snapshot: move |snap: DragSnapshot<u32>| {
+                            let source = snap.source.map_or(0, |z| z.as_u64());
+                            rsx! { span { "snap-{snap.payload}-from-{source}" } }
+                        },
+                    }
+                }
+            }
+        }
+
+        let dnd_slot = Rc::new(Cell::new(None));
+        let mut dom = VirtualDom::new_with_props(
+            app,
+            DndCaptureProps {
+                dnd_slot: dnd_slot.clone(),
+            },
+        );
+        dom.rebuild_in_place();
+        flush_effects(&mut dom);
+
+        let mut dnd = dnd_slot.get().unwrap();
+        dom.in_runtime(|| {
+            dnd.start(
+                99,
+                Some(crate::core::ZoneId::new(7)),
+                Point::new(50.0, 60.0),
+                Point::default(),
+                crate::core::DropEffect::Move,
+                DragMode::default(),
+            );
+        });
+        flush_effects(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("snap-99-from-7"), "{html}");
+        assert!(!html.contains("data-settling"), "{html}");
+
+        dom.in_runtime(|| {
+            let _ = dnd.take_settling(Rect::new(200.0, 220.0, 50.0, 30.0));
+        });
+        flush_effects(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert!(
+            html.contains("snap-99-from-7"),
+            "render_snapshot must preserve last live snapshot during settle: {html}"
+        );
+        assert!(html.contains(r#"data-settling="true""#), "{html}");
+
+        dom.in_runtime(|| dnd.finish_settle());
+        flush_effects(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert!(!html.contains("snap-99-from-7"), "{html}");
+    }
+
+    #[test]
+    fn overlay_modifiers_lock_horizontal_axis_to_source_rect_origin() {
+        fn app(props: DndCaptureProps) -> Element {
+            rsx! {
+                crate::core::DndProvider::<u32> {
+                    CaptureDndU32 { dnd_slot: props.dnd_slot }
+                    DragOverlay::<u32> {
+                        modifiers: vec![DragModifier::RestrictToAxis(crate::core::Axis::Horizontal)],
+                        "ghost"
+                    }
+                }
+            }
+        }
+
+        let dnd_slot = Rc::new(Cell::new(None));
+        let mut dom = VirtualDom::new_with_props(
+            app,
+            DndCaptureProps {
+                dnd_slot: dnd_slot.clone(),
+            },
+        );
+        dom.rebuild_in_place();
+        flush_effects(&mut dom);
+
+        let mut dnd = dnd_slot.get().unwrap();
+        dom.in_runtime(|| {
+            dnd.start_with_id(
+                crate::core::DragId::new(1),
+                crate::core::DragStart::new(1, Point::new(220.0, 350.0))
+                    .with_grab(Point::new(20.0, 10.0))
+                    .with_source_rect(Some(Rect::new(40.0, 125.0, 80.0, 32.0))),
+            );
+        });
+        flush_effects(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert!(
+            html.contains("left: 200px; top: 125px;"),
+            "horizontal modifier must lock top to source_rect.y: {html}"
+        );
+    }
+
+    #[test]
+    fn settle_slot_as_tag_renders_semantic_element() {
+        fn app() -> Element {
+            rsx! {
+                crate::core::DndProvider::<u32> {
+                    table {
+                        tbody {
+                            SettleSlot::<u32> {
+                                active: false,
+                                as_tag: ElementTag::Tr,
+                                class: "slot-row",
+                                td { "cell" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(
+            html.contains("<tr ") && html.contains(r#"class="slot-row""#),
+            "SettleSlot with ElementTag::Tr must render <tr>: {html}"
+        );
+        assert!(html.contains("<td>cell</td></tr>"), "{html}");
+    }
 }
 
 /// Hides a newly landed element in place while [`DragOverlay`] glides to its
@@ -762,12 +1055,15 @@ mod tests {
 /// }
 /// ```
 #[component]
-pub fn SettleSlot<T: Clone + PartialEq + 'static>(
+pub fn SettleSlot<T: DndPayload>(
     /// Internal marker; never set this.
     #[props(default)]
     phantom: std::marker::PhantomData<T>,
     /// True on the element the current settle is delivering.
     active: bool,
+    /// Semantic HTML element tag to render (defaults to `<div>`).
+    #[props(default)]
+    as_tag: ElementTag,
     #[props(extends = div, extends = GlobalAttributes)] attributes: Vec<Attribute>,
     children: Element,
 ) -> Element {
@@ -822,21 +1118,45 @@ pub fn SettleSlot<T: Clone + PartialEq + 'static>(
         },
         &["visibility"],
     );
-    rsx! {
-        div {
-            style: style,
-            "data-settling": if hidden { "true" },
-            onmounted: move |evt: Event<MountedData>| {
-                let m: Rc<MountedData> = evt.data();
-                node.set(Some(m.clone()));
-                if active {
-                    if let Some(generation) = peek_settle_token(&dnd, membership) {
-                        retarget(m, generation);
-                    }
-                }
-            },
-            ..attributes,
-            {children}
+    let onmounted = move |evt: Event<MountedData>| {
+        let m: Rc<MountedData> = evt.data();
+        node.set(Some(m.clone()));
+        if active {
+            if let Some(generation) = peek_settle_token(&dnd, membership) {
+                retarget(m, generation);
+            }
         }
+    };
+
+    macro_rules! render_settle_slot {
+        ($tag:ident) => {
+            rsx! {
+                $tag {
+                    style: style,
+                    "data-settling": if hidden { "true" },
+                    onmounted: onmounted,
+                    ..attributes,
+                    {children}
+                }
+            }
+        };
+    }
+
+    match as_tag {
+        ElementTag::Div => render_settle_slot!(div),
+        ElementTag::Span => render_settle_slot!(span),
+        ElementTag::Li => render_settle_slot!(li),
+        ElementTag::Ul => render_settle_slot!(ul),
+        ElementTag::Ol => render_settle_slot!(ol),
+        ElementTag::Tr => render_settle_slot!(tr),
+        ElementTag::Tbody => render_settle_slot!(tbody),
+        ElementTag::Td => render_settle_slot!(td),
+        ElementTag::Section => render_settle_slot!(section),
+        ElementTag::Article => render_settle_slot!(article),
+        ElementTag::Aside => render_settle_slot!(aside),
+        ElementTag::Main => render_settle_slot!(main),
+        ElementTag::Nav => render_settle_slot!(nav),
+        ElementTag::Header => render_settle_slot!(header),
+        ElementTag::Footer => render_settle_slot!(footer),
     }
 }

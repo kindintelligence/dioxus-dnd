@@ -3,6 +3,8 @@
 
 use std::fmt;
 
+use dioxus::prelude::ReadableExt;
+
 use crate::core::types::{GlobalPoint, Point, ZoneId};
 use crate::core::DropQuery;
 
@@ -51,9 +53,12 @@ impl<T: Clone + 'static> fmt::Debug for JoinedWindow<T> {
 
 /// Result of resolving a client-px point across the world.
 pub(crate) enum WorldHit {
-    Zone(ZoneLocation),
-    /// Inside a joined window, but over no zone.
-    Window,
+    Zone {
+        location: ZoneLocation,
+        rejected: Vec<ZoneLocation>,
+    },
+    /// Inside a joined window, but over no accepting zone.
+    Window { rejected: Vec<ZoneLocation> },
     /// Missing geometry or outside all windows; callers fall back to window-local hit-testing.
     Unresolved,
 }
@@ -103,17 +108,28 @@ impl<T: Clone + 'static> JoinedWindow<T> {
             .over_location_peek()
             .filter(|location| location.window == rec.key)
             .map(|location| location.zone);
-        match rec.registry.resolve_hover(
+        let (hit, rejected_zones) = rec.registry.resolve_hover_and_rejected(
             query,
             local,
             self.world.active_rect_in(rec, local),
             current,
-        ) {
-            Some((zone, _)) => WorldHit::Zone(ZoneLocation {
+        );
+        let rejected = rejected_zones
+            .into_iter()
+            .map(|zone| ZoneLocation {
                 window: rec.key,
                 zone,
-            }),
-            None => WorldHit::Window,
+            })
+            .collect();
+        match hit {
+            Some((zone, _)) => WorldHit::Zone {
+                location: ZoneLocation {
+                    window: rec.key,
+                    zone,
+                },
+                rejected,
+            },
+            None => WorldHit::Window { rejected },
         }
     }
 
@@ -140,6 +156,36 @@ impl<T: Clone + 'static> JoinedWindow<T> {
     #[must_use]
     pub fn is_over(&self, zone: ZoneId) -> bool {
         self.world.over_location() == Some(self.location(zone))
+    }
+
+    /// Record window-qualified zones currently rejecting a hovered drag.
+    pub(crate) fn set_rejected_locations(&self, locations: Vec<ZoneLocation>) {
+        let locations = if self.world.ctx.dragging_peek() {
+            locations
+        } else {
+            Vec::new()
+        };
+        set_if_changed(self.world.rejected_locations, locations.clone());
+        let mut zones: Vec<ZoneId> = locations.into_iter().map(|loc| loc.zone).collect();
+        zones.sort_unstable();
+        zones.dedup();
+        let mut ctx = self.world.ctx;
+        ctx.set_rejected_over(zones);
+    }
+
+    /// Whether this exact window/zone pair is currently rejecting a hovered drag.
+    #[must_use]
+    pub fn is_rejected(&self, zone: ZoneId) -> bool {
+        if !self.world.ctx.dragging() {
+            return false;
+        }
+        if !self.world.ctx.is_rejected_over(zone) {
+            return false;
+        }
+        self.world
+            .rejected_locations
+            .try_read()
+            .is_ok_and(|locations| locations.contains(&self.location(zone)))
     }
 
     /// Active pointer in this window's client CSS px. Falls back to the

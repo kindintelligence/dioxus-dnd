@@ -45,9 +45,9 @@ DndProvider::<Token> {
     // Draggables + DropZones...
 }"#;
 
-const ZONE_A: ZoneId = ZoneId(7501);
-const ZONE_B: ZoneId = ZoneId(7502);
-const ZONE_C: ZoneId = ZoneId(7503);
+const ZONE_A: ZoneId = ZoneId::new(7501);
+const ZONE_B: ZoneId = ZoneId::new(7502);
+const ZONE_C: ZoneId = ZoneId::new(7503);
 
 fn zone_label(id: ZoneId) -> &'static str {
     if id == ZONE_A {
@@ -216,7 +216,7 @@ fn InspectorDemo() -> Element {
                             (ZONE_C, "Zone C", "Token A only", false),
                         ] {
                             DropZone::<Token> {
-                                key: "{id.0}",
+                                key: "{id}",
                                 id,
                                 label: title,
                                 accepts: move |payload: Token| accept_b || payload == Token::A,
@@ -234,7 +234,7 @@ fn InspectorDemo() -> Element {
                                         }
                                     }
                                     span { class: "font-mono text-[10px] tabular-nums text-zinc-400 dark:text-zinc-600",
-                                        "#{id.0}"
+                                        "#{id}"
                                     }
                                 }
 

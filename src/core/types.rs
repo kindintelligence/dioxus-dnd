@@ -8,13 +8,60 @@ use std::sync::atomic::{AtomicU64, Ordering};
 // overwrite hand-picked zones in the registry.
 pub(crate) const AUTO_ID_BASE: u64 = 1 << 32;
 
-// Monotonic identity only; Relaxed suffices and u64 must not be narrowed (assumes no wrap).
+// Monotonic identity only; Relaxed suffices and checked_add prevents wrap.
 static NEXT_ID: AtomicU64 = AtomicU64::new(AUTO_ID_BASE);
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
+pub(crate) fn next_auto_id(counter: &AtomicU64, label: &str) -> u64 {
+    let mut current = counter.load(Ordering::Relaxed);
+    loop {
+        let next = current
+            .checked_add(1)
+            .unwrap_or_else(|| panic!("automatic {label} id space exhausted"));
+        match counter.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(value) => return value,
+            Err(value) => current = value,
+        }
+    }
+}
+
+/// Marker trait for values that can be dragged through a [`crate::core::DndProvider`].
+///
+/// Blanket-implemented for every `T: Clone + PartialEq + 'static`.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be used as a `dioxus-dnd` payload",
+    label = "payloads must implement `Clone + PartialEq + 'static`",
+    note = "derive `#[derive(Clone, PartialEq)]` on `{Self}` (or wrap shared state in `Signal<T>`)"
+)]
+pub trait DndPayload: Clone + PartialEq + 'static {}
+
+impl<T: Clone + PartialEq + 'static> DndPayload for T {}
+
+/// Semantic HTML element tag rendered by polymorphic drag-and-drop wrappers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum ElementTag {
+    #[default]
+    Div,
+    Span,
+    Li,
+    Ul,
+    Ol,
+    Tr,
+    Tbody,
+    Td,
+    Section,
+    Article,
+    Aside,
+    Main,
+    Nav,
+    Header,
+    Footer,
+}
+
 /// Identifies a drop zone (a list, a column, a canvas, a tree node).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ZoneId(pub u64);
+pub struct ZoneId(u64);
 
 impl ZoneId {
     /// Construct an explicit zone id in the user-owned `u32` range.
@@ -23,23 +70,40 @@ impl ZoneId {
         Self(id as u64)
     }
 
+    /// Construct an explicit zone id from a `u64` if it lies in the user-owned
+    /// range (`< 2^32`).
+    #[must_use]
+    pub const fn try_new(id: u64) -> Option<Self> {
+        if id < AUTO_ID_BASE {
+            Some(Self(id))
+        } else {
+            None
+        }
+    }
+
     /// Generate a process-unique zone id (`>= 2^32`, disjoint from `u32`-range
     /// explicit ids). Call inside `use_hook` for a stable id across renders.
     #[must_use]
     pub fn auto() -> Self {
-        Self(NEXT_ID.fetch_add(1, Ordering::Relaxed))
+        Self(next_auto_id(&NEXT_ID, "zone/drag"))
+    }
+
+    /// Raw numeric value of this zone id.
+    #[must_use]
+    pub const fn as_u64(self) -> u64 {
+        self.0
+    }
+
+    /// Whether this id was minted by [`Self::auto`] (`>= 2^32`).
+    #[must_use]
+    pub const fn is_auto(self) -> bool {
+        self.0 >= AUTO_ID_BASE
     }
 }
 
 impl From<u32> for ZoneId {
     fn from(v: u32) -> Self {
-        Self(v as u64)
-    }
-}
-
-impl From<u64> for ZoneId {
-    fn from(v: u64) -> Self {
-        Self(v)
+        Self::new(v)
     }
 }
 
@@ -51,7 +115,7 @@ impl fmt::Display for ZoneId {
 
 /// Identifies a draggable item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct DragId(pub u64);
+pub struct DragId(u64);
 
 impl DragId {
     /// Construct an explicit drag id in the user-owned `u32` range.
@@ -60,22 +124,40 @@ impl DragId {
         Self(id as u64)
     }
 
-    /// Generate a process-unique drag id.
+    /// Construct an explicit drag id from a `u64` if it lies in the user-owned
+    /// range (`< 2^32`).
+    #[must_use]
+    pub const fn try_new(id: u64) -> Option<Self> {
+        if id < AUTO_ID_BASE {
+            Some(Self(id))
+        } else {
+            None
+        }
+    }
+
+    /// Generate a process-unique drag id (`>= 2^32`, disjoint from `u32`-range
+    /// explicit ids).
     #[must_use]
     pub fn auto() -> Self {
-        Self(NEXT_ID.fetch_add(1, Ordering::Relaxed))
+        Self(next_auto_id(&NEXT_ID, "zone/drag"))
+    }
+
+    /// Raw numeric value of this drag id.
+    #[must_use]
+    pub const fn as_u64(self) -> u64 {
+        self.0
+    }
+
+    /// Whether this id was minted by [`Self::auto`] (`>= 2^32`).
+    #[must_use]
+    pub const fn is_auto(self) -> bool {
+        self.0 >= AUTO_ID_BASE
     }
 }
 
 impl From<u32> for DragId {
     fn from(v: u32) -> Self {
-        Self(v as u64)
-    }
-}
-
-impl From<u64> for DragId {
-    fn from(v: u64) -> Self {
-        Self(v)
+        Self::new(v)
     }
 }
 
@@ -919,8 +1001,62 @@ mod tests {
     #[test]
     fn auto_ids_stay_above_the_explicit_range() {
         for _ in 0..64 {
-            assert!(ZoneId::auto().0 >= super::AUTO_ID_BASE);
-            assert!(DragId::auto().0 >= super::AUTO_ID_BASE);
+            let zone = ZoneId::auto();
+            let drag = DragId::auto();
+            assert!(zone.as_u64() >= super::AUTO_ID_BASE);
+            assert!(drag.as_u64() >= super::AUTO_ID_BASE);
+            assert!(zone.is_auto());
+            assert!(drag.is_auto());
         }
+    }
+
+    #[test]
+    fn zone_and_drag_ids_enforce_disjoint_explicit_and_auto_spaces() {
+        let z0 = ZoneId::new(0);
+        let zmax = ZoneId::new(u32::MAX);
+        assert_eq!(z0.as_u64(), 0);
+        assert_eq!(zmax.as_u64(), u32::MAX as u64);
+        assert!(!z0.is_auto());
+        assert!(!zmax.is_auto());
+        assert_eq!(ZoneId::from(42u32), ZoneId::new(42));
+        assert_eq!(ZoneId::try_new(0), Some(z0));
+        assert_eq!(ZoneId::try_new(u32::MAX as u64), Some(zmax));
+        assert_eq!(ZoneId::try_new(1u64 << 32), None);
+        assert_eq!(ZoneId::try_new(u64::MAX), None);
+        assert_eq!(format!("{}", ZoneId::new(7)), "7");
+
+        let d0 = DragId::new(0);
+        let dmax = DragId::new(u32::MAX);
+        assert_eq!(d0.as_u64(), 0);
+        assert_eq!(dmax.as_u64(), u32::MAX as u64);
+        assert!(!d0.is_auto());
+        assert!(!dmax.is_auto());
+        assert_eq!(DragId::from(42u32), DragId::new(42));
+        assert_eq!(DragId::try_new(0), Some(d0));
+        assert_eq!(DragId::try_new(u32::MAX as u64), Some(dmax));
+        assert_eq!(DragId::try_new(1u64 << 32), None);
+        assert_eq!(DragId::try_new(u64::MAX), None);
+        assert_eq!(format!("{}", DragId::new(9)), "9");
+
+        let za = ZoneId::auto();
+        let zb = ZoneId::auto();
+        let da = DragId::auto();
+        let db = DragId::auto();
+        assert!(za.is_auto());
+        assert!(da.is_auto());
+        assert_ne!(za, zb);
+        assert_ne!(da, db);
+        assert_ne!(za, zmax);
+        assert_ne!(da, dmax);
+        assert!(za.as_u64() > zmax.as_u64());
+        assert!(da.as_u64() > dmax.as_u64());
+    }
+
+    #[test]
+    fn dnd_payload_and_element_tag_basics() {
+        fn assert_payload<T: DndPayload>() {}
+        assert_payload::<u32>();
+        assert_payload::<String>();
+        assert_eq!(ElementTag::default(), ElementTag::Div);
     }
 }

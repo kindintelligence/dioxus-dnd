@@ -22,10 +22,12 @@ pub fn ModifiersPage() -> Element {
             PropsTable {
                 title: "DragModifier & apply_modifiers",
                 rows: vec![
-                    ("DragModifier::RestrictToAxis", "Axis::Horizontal | Vertical", "Zeroes the orthogonal axis on a proposed position or delta."),
+                    ("DragModifier::RestrictToAxis", "Axis::Horizontal | Vertical", "Locks the orthogonal axis to ModifierCtx::origin (or 0.0 if unset)."),
                     ("DragModifier::Snap", "{ x: f64, y: f64 }", "Rounds each coordinate to the nearest grid step (<= 0 leaves an axis free)."),
                     ("DragModifier::KeepInside", "unit variant", "Clamps the element rect inside ModifierCtx::container."),
-                    ("ModifierCtx", "container, element", "Geometry context supplied to apply_modifiers."),
+                    ("DragModifier::KeepInsideWindow", "unit variant", "Clamps the element rect inside ModifierCtx::viewport."),
+                    ("DragModifier::Custom", "fn(Point, &ModifierCtx) -> Point", "Runs a pure function constraint over the proposed point and context."),
+                    ("ModifierCtx", "container, element, origin, viewport", "Geometry context supplied to apply_modifiers."),
                     ("apply_modifiers", "fn(&[DragModifier], Point, &ModifierCtx)", "Runs a slice of modifiers sequentially in order."),
                 ],
             }
@@ -35,15 +37,19 @@ pub fn ModifiersPage() -> Element {
 
 const SNIPPET: &str = r#"let ctx = ModifierCtx::new()
     .with_container(Rect::new(0.0, 0.0, 480.0, 224.0))
-    .with_element(Rect::new(0.0, 0.0, 128.0, 44.0));
+    .with_element(Rect::new(0.0, 0.0, 128.0, 44.0))
+    .with_origin(origin)
+    .with_viewport(Size::new(1280.0, 800.0));
 
 let chain = [
+    DragModifier::RestrictToAxis(Axis::Horizontal),
     DragModifier::Snap { x: 24.0, y: 24.0 },
     DragModifier::KeepInside,
+    DragModifier::KeepInsideWindow,
 ];
 let pos = apply_modifiers(&chain, proposed, &ctx);"#;
 
-const STAGE_ZONE: ZoneId = ZoneId(7400);
+const STAGE_ZONE: ZoneId = ZoneId::new(7400);
 const STAGE_W: f64 = 480.0;
 const STAGE_H: f64 = 224.0;
 const PUCK_W: f64 = 128.0;
@@ -66,24 +72,22 @@ fn constrain_point(
 ) -> Point {
     let ctx = ModifierCtx::new()
         .with_container(Rect::new(0.0, 0.0, STAGE_W, STAGE_H))
-        .with_element(Rect::new(0.0, 0.0, PUCK_W, PUCK_H));
+        .with_element(Rect::new(0.0, 0.0, PUCK_W, PUCK_H))
+        .with_origin(origin);
 
-    // Apply RestrictToAxis to the drag delta so locking an axis keeps the element on its current track.
-    let point = match axis_lock {
-        AxisLock::Free => proposed,
+    let mut chain = [DragModifier::KeepInside; 3];
+    let mut len = 0;
+    match axis_lock {
+        AxisLock::Free => {}
         AxisLock::Horizontal => {
-            let delta =
-                DragModifier::RestrictToAxis(Axis::Horizontal).apply(proposed - origin, &ctx);
-            origin + delta
+            chain[len] = DragModifier::RestrictToAxis(Axis::Horizontal);
+            len += 1;
         }
         AxisLock::Vertical => {
-            let delta = DragModifier::RestrictToAxis(Axis::Vertical).apply(proposed - origin, &ctx);
-            origin + delta
+            chain[len] = DragModifier::RestrictToAxis(Axis::Vertical);
+            len += 1;
         }
-    };
-
-    let mut chain = [DragModifier::KeepInside; 2];
-    let mut len = 0;
+    }
     if snap_grid {
         chain[len] = DragModifier::Snap { x: 24.0, y: 24.0 };
         len += 1;
@@ -92,7 +96,7 @@ fn constrain_point(
         chain[len] = DragModifier::KeepInside;
         len += 1;
     }
-    apply_modifiers(&chain[..len], point, &ctx)
+    apply_modifiers(&chain[..len], proposed, &ctx)
 }
 
 #[component]

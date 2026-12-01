@@ -366,7 +366,7 @@ fn OverlapReject() -> Element {
                 id: "overlap-stack",
                 style: "position:relative; width:220px; height:120px; margin-top:20px;",
                 DropZone::<u32> {
-                    id: ZoneId(1001),
+                    id: ZoneId::new(1001),
                     accepts: move |_p: u32| true,
                     on_drop: move |_o: DropOutcome<u32>| landed.set("accept".to_string()),
                     style: "position:absolute; inset:0; background:#dff0d8; \
@@ -374,7 +374,7 @@ fn OverlapReject() -> Element {
                     "accept (under)"
                 }
                 DropZone::<u32> {
-                    id: ZoneId(1002),
+                    id: ZoneId::new(1002),
                     accepts: move |_p: u32| false,
                     on_drop: move |_o: DropOutcome<u32>| landed.set("reject".to_string()),
                     style: "position:absolute; inset:0; background:rgba(240,90,90,0.35); \
@@ -616,8 +616,8 @@ struct Block {
     name: String,
 }
 
-const PALETTE: ZoneId = ZoneId(2001);
-const STAGE: ZoneId = ZoneId(2002);
+const PALETTE: ZoneId = ZoneId::new(2001);
+const STAGE: ZoneId = ZoneId::new(2002);
 
 #[component]
 fn CopyMoveFixture() -> Element {
@@ -658,7 +658,7 @@ fn CopyMoveFixture() -> Element {
                 div { style: "display: flex; gap: 16px;",
                     for (label, zone) in [("Palette", PALETTE), ("Stage", STAGE)] {
                         DropZone::<Block> {
-                            key: "{zone.0}",
+                            key: "{zone}",
                             id: zone,
                             allowed_effects: DropEffects::MOVE | DropEffects::COPY,
                             on_drop,
@@ -751,7 +751,7 @@ fn BridgeFixture() -> Element {
                     // A ticket-world-only zone: lights for ticket drags, stays
                     // dark (and unreachable) for person drags.
                     DropZone::<&'static str> {
-                        id: ZoneId(2001),
+                        id: ZoneId::new(2001),
                         on_drop: move |o: DropOutcome<&'static str>| {
                             log.write().push(format!("shipped:{}", o.payload));
                         },
@@ -816,7 +816,7 @@ fn StaleRectsFixture() -> Element {
                     for i in 0..8u32 {
                         DropZone::<u32> {
                             key: "{i}",
-                            id: ZoneId(3000 + i as u64),
+                            id: ZoneId::new(3000 + i),
                             on_drop: move |_o: DropOutcome<u32>| landed.set(format!("zone {i}")),
                             class: "stale-zone",
                             style: "height:70px; border-bottom:1px solid #eee; \
@@ -1033,7 +1033,7 @@ fn VoiceFixture() -> Element {
 const VROWS: usize = 1000;
 const VROW_H: f64 = 30.0;
 const VVIEW_H: f64 = 210.0;
-const VBASE: u64 = 30_000;
+const VBASE: u32 = 30_000;
 
 #[component]
 fn VirtualFixture() -> Element {
@@ -1079,7 +1079,7 @@ fn VirtualFixture() -> Element {
                                 for ix in first..last {
                                     DropZone::<&'static str> {
                                         key: "{ix}",
-                                        id: ZoneId(VBASE + ix as u64),
+                                        id: ZoneId::new(VBASE + ix as u32),
                                         label: format!("Row {ix}"),
                                         on_drop: move |o: DropOutcome<&'static str>| {
                                             landed.set(format!("row:{ix}:{}", o.payload));

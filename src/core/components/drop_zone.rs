@@ -1,12 +1,15 @@
+use std::fmt;
+use std::rc::Rc;
+
 use dioxus::html::MountedData;
 use dioxus::prelude::*;
 
 use crate::core::hooks::{
-    is_zone_over, use_bridge_world, use_dnd, use_zone_id, use_zone_registry, zone_pointer,
-    BridgeGeometry,
+    is_zone_over, is_zone_rejected, use_bridge_world, use_dnd, use_zone_id, use_zone_registry,
+    zone_pointer, BridgeGeometry, RegisteredZoneArgs,
 };
 use crate::core::registry::ZonePolicy;
-use crate::core::types::{edge_of, DropOutcome, EdgeSet, ZoneId};
+use crate::core::types::{edge_of, DndPayload, DropOutcome, Edge, EdgeSet, ElementTag, ZoneId};
 use crate::core::world::use_joined_window;
 use crate::core::{DropEffects, DropQuery};
 
@@ -83,100 +86,237 @@ fn FixedParentZoneBoundary(zone_id: ZoneId, children: Element) -> Element {
     rsx! { {children} }
 }
 
-/// A drop target registered in the provider's [`crate::core::ZoneRegistry`]
-/// for drags carrying `T`.
-///
-/// Sets `data-active="true"` while an acceptable drag is in flight,
-/// `data-over="true"` while hovered (pointer, touch, or keyboard), and - when
-/// `edge` is set - `data-edge="top" | "right" | "bottom" | "left"` during
-/// pointer hover (also reported in [`DropOutcome::edge`]). All attributes are
-/// omitted when inactive.
-///
-/// Among overlapping acceptable zones, the later registry record wins
-/// regardless of CSS `z-index`, stacking contexts, or portals; rejecting
-/// later records are skipped at release, and replacing a same-id record
-/// retains its slot.
-#[component]
-pub fn DropZone<T: Clone + PartialEq + 'static>(
-    /// Stable identity for this zone. Auto-generated if omitted.
-    #[props(default)]
-    id: Option<ZoneId>,
+/// Configuration for [`use_drop_zone_attrs`].
+#[non_exhaustive]
+pub struct DropZoneOptions<T: DndPayload> {
+    /// Stable identity for this zone. Auto-generated if `None`.
+    pub id: Option<ZoneId>,
     /// Human label for screen-reader announcements ("Over {label}").
-    #[props(default)]
-    label: Option<String>,
+    pub label: Option<String>,
     /// Return `false` to reject a payload (suppresses highlight and drop).
-    /// Keep cheap; registry queries snapshot candidates before calling it.
-    #[props(default)]
-    accepts: Option<Callback<T, bool>>,
-    /// Rich acceptance predicate with source, effect, input mode, pointer
-    /// kind, and drag identity.
-    #[props(default)]
-    accepts_query: Option<Callback<DropQuery<T>, bool>>,
-    /// Effects this zone supports. Defaults to all effects for 3.x
-    /// compatibility; prefer `DropEffects::STANDARD` for new zones.
-    #[props(default)]
-    allowed_effects: DropEffects,
+    pub accepts: Option<Callback<T, bool>>,
+    /// Rich acceptance predicate with source, effect, input mode, pointer kind,
+    /// and drag identity.
+    pub accepts_query: Option<Callback<DropQuery<T>, bool>>,
+    /// Effects this zone supports. Defaults to `DropEffects::ALL`.
+    pub allowed_effects: DropEffects,
     /// Nearest-edge tracking for `data-edge` during pointer hover and
-    /// [`DropOutcome::edge`] on drop. Disabled (`None`) by default.
-    #[props(default)]
-    edge: Option<EdgeSet>,
+    /// [`DropOutcome::edge`] on drop.
+    pub edge: Option<EdgeSet>,
+    /// Collision priority for overlapping or competing zones (higher wins; default `0`).
+    pub priority: i32,
     /// Fired on a successful drop.
-    on_drop: EventHandler<DropOutcome<T>>,
-    #[props(extends = div, extends = GlobalAttributes)] attributes: Vec<Attribute>,
-    children: Element,
-) -> Element {
-    let auto_id = use_zone_id();
-    let zone_id = id.unwrap_or(auto_id);
-    let parent = use_parent_zone();
-    rsx! {
-        for keyed_zone_id in [zone_id] {
-            DropZoneInstance::<T> {
-                key: "{keyed_zone_id.0}",
-                zone_id: keyed_zone_id,
-                parent,
-                parent_scope: ParentScope::Provide,
-                label: label.clone(),
-                accepts,
-                accepts_query,
-                allowed_effects,
-                edge,
-                on_drop,
-                attributes: attributes.clone(),
-                {children.clone()}
-            }
+    pub on_drop: EventHandler<DropOutcome<T>>,
+}
+
+impl<T: DndPayload> Clone for DropZoneOptions<T> {
+    fn clone(&self) -> Self {
+        Self {
+            id: self.id,
+            label: self.label.clone(),
+            accepts: self.accepts,
+            accepts_query: self.accepts_query,
+            allowed_effects: self.allowed_effects,
+            edge: self.edge,
+            priority: self.priority,
+            on_drop: self.on_drop,
         }
     }
 }
 
-#[component]
-fn DropZoneInstance<T: Clone + PartialEq + 'static>(
-    zone_id: ZoneId,
+impl<T: DndPayload> PartialEq for DropZoneOptions<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.label == other.label
+            && self.accepts == other.accepts
+            && self.accepts_query == other.accepts_query
+            && self.allowed_effects == other.allowed_effects
+            && self.edge == other.edge
+            && self.priority == other.priority
+            && self.on_drop == other.on_drop
+    }
+}
+
+impl<T: DndPayload> fmt::Debug for DropZoneOptions<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DropZoneOptions")
+            .field("id", &self.id)
+            .field("label", &self.label)
+            .field("has_accepts", &self.accepts.is_some())
+            .field("has_accepts_query", &self.accepts_query.is_some())
+            .field("allowed_effects", &self.allowed_effects)
+            .field("edge", &self.edge)
+            .field("priority", &self.priority)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<T: DndPayload> DropZoneOptions<T> {
+    /// Construct drop-zone options with default acceptance, priority `0`, and `on_drop`.
+    #[must_use]
+    pub fn new(on_drop: EventHandler<DropOutcome<T>>) -> Self {
+        Self {
+            id: None,
+            label: None,
+            accepts: None,
+            accepts_query: None,
+            allowed_effects: DropEffects::default(),
+            edge: None,
+            priority: 0,
+            on_drop,
+        }
+    }
+
+    #[must_use]
+    pub fn with_id(mut self, id: impl Into<Option<ZoneId>>) -> Self {
+        self.id = id.into();
+        self
+    }
+
+    #[must_use]
+    pub fn with_label(mut self, label: impl Into<String>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    #[must_use]
+    pub fn with_accepts(mut self, accepts: impl Into<Option<Callback<T, bool>>>) -> Self {
+        self.accepts = accepts.into();
+        self
+    }
+
+    #[must_use]
+    pub fn with_accepts_query(
+        mut self,
+        accepts_query: impl Into<Option<Callback<DropQuery<T>, bool>>>,
+    ) -> Self {
+        self.accepts_query = accepts_query.into();
+        self
+    }
+
+    #[must_use]
+    pub const fn with_allowed_effects(mut self, allowed_effects: DropEffects) -> Self {
+        self.allowed_effects = allowed_effects;
+        self
+    }
+
+    #[must_use]
+    pub fn with_edge(mut self, edge: impl Into<Option<EdgeSet>>) -> Self {
+        self.edge = edge.into();
+        self
+    }
+
+    #[must_use]
+    pub const fn with_priority(mut self, priority: i32) -> Self {
+        self.priority = priority;
+        self
+    }
+}
+
+/// Live drop-zone state and attribute bundle returned by [`use_drop_zone_attrs`].
+#[derive(Clone, PartialEq)]
+pub struct DropZoneAttrs {
+    /// Stable identifier registered in [`crate::core::ZoneRegistry`].
+    pub zone_id: ZoneId,
+    /// Whether an acceptable drag is currently in flight.
+    pub active: bool,
+    /// Whether an acceptable drag currently hovers this zone.
+    pub over: bool,
+    /// Whether a rejecting drag currently hovers this zone.
+    pub rejected: bool,
+    /// Nearest tracked edge during pointer hover, when `edge` is configured.
+    pub edge: Option<Edge>,
+    on_mounted_cb: Callback<Rc<MountedData>>,
+}
+
+impl fmt::Debug for DropZoneAttrs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DropZoneAttrs")
+            .field("zone_id", &self.zone_id)
+            .field("active", &self.active)
+            .field("over", &self.over)
+            .field("rejected", &self.rejected)
+            .field("edge", &self.edge)
+            .finish_non_exhaustive()
+    }
+}
+
+impl DropZoneAttrs {
+    /// Presence-only `data-*` attributes without `onmounted`, in sorted name order.
+    #[must_use]
+    pub(crate) fn data_attrs(&self) -> Vec<Attribute> {
+        let mut attrs = Vec::with_capacity(4);
+        if self.active {
+            attrs.push(Attribute::new("data-active", "true", None, false));
+        }
+        if let Some(edge) = self.edge {
+            attrs.push(Attribute::new("data-edge", edge.as_str(), None, false));
+        }
+        if self.over {
+            attrs.push(Attribute::new("data-over", "true", None, false));
+        }
+        if self.rejected {
+            attrs.push(Attribute::new("data-rejected", "true", None, false));
+        }
+        attrs
+    }
+
+    /// Record the element's mounted handle and measure its client rect.
+    /// Call this manually when combining multiple `onmounted` listeners on one element.
+    pub fn on_mounted(&self, mounted: Rc<MountedData>) {
+        self.on_mounted_cb.call(mounted);
+    }
+
+    /// Attributes (`data-active`, `data-edge`, `data-over`, `data-rejected`,
+    /// and `onmounted`) ready to spread onto an element via `..zone.attrs()`.
+    #[must_use]
+    pub fn attrs(&self) -> Vec<Attribute> {
+        let mut attrs = self.data_attrs();
+        let on_mounted = self.on_mounted_cb;
+        attrs.push(dioxus::html::events::onmounted(
+            move |evt: Event<MountedData>| {
+                on_mounted.call(evt.data());
+            },
+        ));
+        attrs
+    }
+}
+
+fn use_drop_zone_attrs_with_parent<T: DndPayload>(
+    options: DropZoneOptions<T>,
     parent: Option<ZoneId>,
-    parent_scope: ParentScope,
-    label: Option<String>,
-    accepts: Option<Callback<T, bool>>,
-    accepts_query: Option<Callback<DropQuery<T>, bool>>,
-    allowed_effects: DropEffects,
-    edge: Option<EdgeSet>,
-    on_drop: EventHandler<DropOutcome<T>>,
-    attributes: Vec<Attribute>,
-    children: Element,
-) -> Element {
+) -> DropZoneAttrs {
     let dnd = use_dnd::<T>();
     let joined = use_joined_window::<T>();
     let registry = use_zone_registry::<T>();
-    let registered_drop = use_callback(move |outcome: DropOutcome<T>| on_drop.call(outcome));
-    let registration = crate::core::hooks::use_registered_zone(
-        registry,
-        zone_id,
-        parent,
+    let auto_id = use_zone_id();
+    let zone_id = options.id.unwrap_or(auto_id);
+    let DropZoneOptions {
+        id: _,
         label,
-        registered_drop,
         accepts,
-        ZonePolicy {
-            accepts_query,
-            allowed_effects,
-            edge,
+        accepts_query,
+        allowed_effects,
+        edge,
+        priority,
+        on_drop,
+    } = options;
+
+    let registered_drop = use_callback(move |outcome: DropOutcome<T>| on_drop.call(outcome));
+    let registration = crate::core::hooks::use_registered_zone_args(
+        registry,
+        RegisteredZoneArgs {
+            zone_id,
+            parent,
+            label,
+            priority,
+            on_drop: registered_drop,
+            accepts,
+            policy: ZonePolicy {
+                accepts_query,
+                allowed_effects,
+                edge,
+            },
         },
     );
 
@@ -201,21 +341,164 @@ fn DropZoneInstance<T: Clone + PartialEq + 'static>(
                 None => false,
             }
     };
+    // Gate rejected check on `!is_acceptable` so acceptable zones never subscribe to `rejected_over`.
+    let is_rejected = dragging && !is_acceptable && is_zone_rejected(&dnd, joined, zone_id);
     // Read the pointer signal only after the hover/mode guards so non-hovered
     // zones do not subscribe to per-move re-renders.
-    let live_edge: Option<&'static str> = edge.and_then(|set| {
+    let live_edge = edge.and_then(|set| {
         if !is_over || !is_acceptable || !dnd.mode().is_pointer() {
             return None;
         }
         let r = registry.cached_rect(zone_id)?;
         let pointer = zone_pointer(&dnd, joined);
-        Some(edge_of(pointer, r, set).as_str())
+        Some(edge_of(pointer, r, set))
     });
+    let on_mounted_cb = use_callback(move |mounted: Rc<MountedData>| {
+        if let Ok(reg) = registration.try_read() {
+            crate::core::hooks::mount_and_measure_zone(registry, *reg, mounted);
+        }
+    });
+
+    DropZoneAttrs {
+        zone_id,
+        active: is_acceptable,
+        over: is_over && is_acceptable,
+        rejected: is_rejected,
+        edge: live_edge,
+        on_mounted_cb,
+    }
+}
+
+/// Headless hook registering a drop target in the enclosing [`crate::core::ZoneRegistry`]
+/// without introducing a wrapper element.
+///
+/// Spread `..zone.attrs()` onto any element you render, or call
+/// [`DropZoneAttrs::on_mounted`] manually when merging multiple `onmounted`
+/// listeners. Nested zones inherit the nearest ancestor [`ParentZone`] unless
+/// you provide one yourself.
+#[must_use]
+pub fn use_drop_zone_attrs<T: DndPayload>(options: DropZoneOptions<T>) -> DropZoneAttrs {
+    let parent = use_parent_zone();
+    use_drop_zone_attrs_with_parent(options, parent)
+}
+
+/// A drop target registered in the provider's [`crate::core::ZoneRegistry`]
+/// for drags carrying `T`.
+///
+/// Sets `data-active="true"` while an acceptable drag is in flight,
+/// `data-over="true"` while hovered by an acceptable drag (pointer, touch, or
+/// keyboard), `data-rejected="true"` while hovered by a rejecting drag, and -
+/// when `edge` is set - `data-edge="top" | "right" | "bottom" | "left"` during
+/// pointer hover (also reported in [`DropOutcome::edge`]). All attributes are
+/// omitted when inactive.
+///
+/// Among overlapping acceptable zones, higher `priority` wins first, breaking
+/// ties by later registry order regardless of CSS `z-index`, stacking contexts,
+/// or portals; rejecting candidates are skipped at release, and replacing a
+/// same-id record retains its slot.
+#[component]
+pub fn DropZone<T: DndPayload>(
+    /// Stable identity for this zone. Auto-generated if omitted.
+    #[props(default)]
+    id: Option<ZoneId>,
+    /// Human label for screen-reader announcements ("Over {label}").
+    #[props(default)]
+    label: Option<String>,
+    /// Return `false` to reject a payload (suppresses highlight and drop).
+    /// Keep cheap; registry queries snapshot candidates before calling it.
+    #[props(default)]
+    accepts: Option<Callback<T, bool>>,
+    /// Rich acceptance predicate with source, effect, input mode, pointer
+    /// kind, and drag identity.
+    #[props(default)]
+    accepts_query: Option<Callback<DropQuery<T>, bool>>,
+    /// Effects this zone supports. Defaults to all effects for 3.x
+    /// compatibility; prefer `DropEffects::STANDARD` for new zones.
+    #[props(default)]
+    allowed_effects: DropEffects,
+    /// Nearest-edge tracking for `data-edge` during pointer hover and
+    /// [`DropOutcome::edge`] on drop. Disabled (`None`) by default.
+    #[props(default)]
+    edge: Option<EdgeSet>,
+    /// Collision priority for overlapping or competing zones (higher wins; default `0`).
+    #[props(default)]
+    priority: i32,
+    /// HTML element tag to render (defaults to [`ElementTag::Div`]).
+    #[props(default)]
+    as_tag: ElementTag,
+    /// Fired on a successful drop.
+    on_drop: EventHandler<DropOutcome<T>>,
+    #[props(extends = div, extends = GlobalAttributes)] attributes: Vec<Attribute>,
+    children: Element,
+) -> Element {
+    let auto_id = use_zone_id();
+    let zone_id = id.unwrap_or(auto_id);
+    let parent = use_parent_zone();
+    rsx! {
+        for keyed_zone_id in [zone_id] {
+            DropZoneInstance::<T> {
+                key: "{keyed_zone_id}",
+                zone_id: keyed_zone_id,
+                parent,
+                parent_scope: ParentScope::Provide,
+                label: label.clone(),
+                accepts,
+                accepts_query,
+                allowed_effects,
+                edge,
+                priority,
+                as_tag,
+                on_drop,
+                attributes: attributes.clone(),
+                {children.clone()}
+            }
+        }
+    }
+}
+
+#[component]
+fn DropZoneInstance<T: DndPayload>(
+    zone_id: ZoneId,
+    parent: Option<ZoneId>,
+    parent_scope: ParentScope,
+    label: Option<String>,
+    accepts: Option<Callback<T, bool>>,
+    accepts_query: Option<Callback<DropQuery<T>, bool>>,
+    allowed_effects: DropEffects,
+    edge: Option<EdgeSet>,
+    priority: i32,
+    as_tag: ElementTag,
+    on_drop: EventHandler<DropOutcome<T>>,
+    attributes: Vec<Attribute>,
+    children: Element,
+) -> Element {
+    let zone = use_drop_zone_attrs_with_parent(
+        DropZoneOptions {
+            id: Some(zone_id),
+            label,
+            accepts,
+            accepts_query,
+            allowed_effects,
+            edge,
+            priority,
+            on_drop,
+        },
+        parent,
+    );
     let mut attributes = attributes;
     super::protect_attributes(
         &mut attributes,
-        &["data-active", "data-over", "data-edge", "onmounted"],
+        &[
+            "data-active",
+            "data-over",
+            "data-rejected",
+            "data-edge",
+            "onmounted",
+        ],
     );
+    let mut merged_attrs = zone.attrs();
+    merged_attrs.extend(attributes);
+    merged_attrs.sort_by_key(|attr| (attr.name, attr.namespace));
 
     let content = match parent_scope {
         ParentScope::Provide => rsx! {
@@ -224,28 +507,19 @@ fn DropZoneInstance<T: Clone + PartialEq + 'static>(
         ParentScope::Inherit => children,
     };
 
-    rsx! {
-        div {
-            "data-active": if is_acceptable { "true" },
-            "data-over": if is_over && is_acceptable { "true" },
-            "data-edge": live_edge,
-            onmounted: move |evt: Event<MountedData>| {
-                crate::core::hooks::mount_and_measure_zone(registry, registration, evt.data());
-            },
-            ..attributes,
-            {content}
-        }
-    }
+    super::render_element_tag!(as_tag, ..merged_attrs, { content })
 }
 
 /// Internal flat target: registered like a `DropZone`, but it deliberately
 /// does not become the hierarchical parent of the zones rendered inside it.
 #[component]
-pub(crate) fn FlatDropZone<T: Clone + PartialEq + 'static>(
+pub(crate) fn FlatDropZone<T: DndPayload>(
     zone_id: ZoneId,
     #[props(default)] label: Option<String>,
     #[props(default)] accepts_query: Option<Callback<DropQuery<T>, bool>>,
     #[props(default)] edge: Option<EdgeSet>,
+    #[props(default)] priority: i32,
+    #[props(default)] as_tag: ElementTag,
     on_drop: EventHandler<DropOutcome<T>>,
     #[props(extends = div, extends = GlobalAttributes)] attributes: Vec<Attribute>,
     children: Element,
@@ -254,7 +528,7 @@ pub(crate) fn FlatDropZone<T: Clone + PartialEq + 'static>(
     rsx! {
         for keyed_zone_id in [zone_id] {
             DropZoneInstance::<T> {
-                key: "{keyed_zone_id.0}",
+                key: "{keyed_zone_id}",
                 zone_id: keyed_zone_id,
                 parent,
                 parent_scope: ParentScope::Inherit,
@@ -263,6 +537,8 @@ pub(crate) fn FlatDropZone<T: Clone + PartialEq + 'static>(
                 accepts_query,
                 allowed_effects: DropEffects::default(),
                 edge,
+                priority,
+                as_tag,
                 on_drop,
                 attributes: attributes.clone(),
                 {children.clone()}
@@ -281,7 +557,7 @@ pub(crate) fn FlatDropZone<T: Clone + PartialEq + 'static>(
 /// Sets `data-active="true"` and `data-over="true"` whenever an acceptable
 /// drag from either world qualifies.
 #[component]
-pub fn BridgeDropZone<A: Clone + PartialEq + 'static, B: Clone + PartialEq + 'static>(
+pub fn BridgeDropZone<A: DndPayload, B: DndPayload>(
     /// Stable identity for this zone, valid in both worlds. Auto-generated
     /// if omitted.
     #[props(default)]
@@ -308,7 +584,7 @@ pub fn BridgeDropZone<A: Clone + PartialEq + 'static, B: Clone + PartialEq + 'st
     rsx! {
         for keyed_zone_id in [zone_id] {
             BridgeDropZoneInstance::<A, B> {
-                key: "{keyed_zone_id.0}",
+                key: "{keyed_zone_id}",
                 zone_id: keyed_zone_id,
                 parent,
                 label: label.clone(),
@@ -324,7 +600,7 @@ pub fn BridgeDropZone<A: Clone + PartialEq + 'static, B: Clone + PartialEq + 'st
 }
 
 #[component]
-fn BridgeDropZoneInstance<A: Clone + PartialEq + 'static, B: Clone + PartialEq + 'static>(
+fn BridgeDropZoneInstance<A: DndPayload, B: DndPayload>(
     zone_id: ZoneId,
     parent: Option<ZoneId>,
     label: Option<String>,
@@ -459,7 +735,7 @@ macro_rules! bridge_drop_zone {
 
             rsx! {
                 $crate::core::BridgeParentZoneBoundary {
-                    key: "{zone_id.0}",
+                    key: "{zone_id}",
                     zone_id,
                     div {
                         "data-active": if active { "true" },
@@ -540,9 +816,9 @@ mod tests {
 
     fn dynamic_id_app(props: DynamicIdProps) -> Element {
         let id = if props.phase.get() {
-            ZoneId(2)
+            ZoneId::new(2)
         } else {
-            ZoneId(1)
+            ZoneId::new(1)
         };
         rsx! {
             DndProvider::<u8> {
@@ -558,10 +834,10 @@ mod tests {
     #[component]
     fn DynamicIdProbe(expected: ZoneId) -> Element {
         let registry = use_zone_registry::<u8>();
-        let stale = if expected == ZoneId(1) {
-            ZoneId(2)
+        let stale = if expected == ZoneId::new(1) {
+            ZoneId::new(2)
         } else {
-            ZoneId(1)
+            ZoneId::new(1)
         };
         assert!(registry.contains(expected));
         assert!(!registry.contains(stale));
@@ -610,7 +886,12 @@ mod tests {
             let registry = use_zone_registry::<u8>();
             let mut out = parents.borrow_mut();
             out.clear();
-            for id in [ZoneId(20), ZoneId(30), ZoneId(40), ZoneId(50)] {
+            for id in [
+                ZoneId::new(20),
+                ZoneId::new(30),
+                ZoneId::new(40),
+                ZoneId::new(50),
+            ] {
                 out.push((id, registry.parent_of(id)));
             }
             rsx! {}
@@ -620,18 +901,18 @@ mod tests {
             rsx! {
                 DndProvider::<u8> {
                     DndProvider::<String> {
-                        BridgeParentZoneBoundary { zone_id: ZoneId(10),
-                            DropZone::<u8> { id: ZoneId(20), on_drop: move |_| {},
-                                DropZone::<u8> { id: ZoneId(30), on_drop: move |_| {}, "leaf" }
+                        BridgeParentZoneBoundary { zone_id: ZoneId::new(10),
+                            DropZone::<u8> { id: ZoneId::new(20), on_drop: move |_| {},
+                                DropZone::<u8> { id: ZoneId::new(30), on_drop: move |_| {}, "leaf" }
                             }
                             BridgeDropZone::<u8, String> {
-                                id: ZoneId(21),
+                                id: ZoneId::new(21),
                                 on_drop_a: move |_| {},
                                 on_drop_b: move |_| {},
-                                DropZone::<u8> { id: ZoneId(40), on_drop: move |_| {}, "bridge-leaf" }
+                                DropZone::<u8> { id: ZoneId::new(40), on_drop: move |_| {}, "bridge-leaf" }
                             }
-                            CustomParentBoundary { zone_id: ZoneId(22),
-                                DropZone::<u8> { id: ZoneId(50), on_drop: move |_| {}, "custom-leaf" }
+                            CustomParentBoundary { zone_id: ZoneId::new(22),
+                                DropZone::<u8> { id: ZoneId::new(50), on_drop: move |_| {}, "custom-leaf" }
                             }
                         }
                         RecordParents { parents: props.parents }
@@ -652,10 +933,10 @@ mod tests {
         assert_eq!(
             parents.borrow().as_slice(),
             &[
-                (ZoneId(20), Some(ZoneId(10))),
-                (ZoneId(30), Some(ZoneId(20))),
-                (ZoneId(40), Some(ZoneId(21))),
-                (ZoneId(50), Some(ZoneId(22))),
+                (ZoneId::new(20), Some(ZoneId::new(10))),
+                (ZoneId::new(30), Some(ZoneId::new(20))),
+                (ZoneId::new(40), Some(ZoneId::new(21))),
+                (ZoneId::new(50), Some(ZoneId::new(22))),
             ]
         );
     }
@@ -664,7 +945,7 @@ mod tests {
     fn drop_zone_evaluates_accepts_once_per_render_and_syncs_parent_without_remounting() {
         let accepts_calls = Rc::new(Cell::new(0usize));
         let child_mounts = Rc::new(Cell::new(0usize));
-        let parent_id = Rc::new(Cell::new(ZoneId(100)));
+        let parent_id = Rc::new(Cell::new(ZoneId::new(100)));
         let registry_slot = Rc::new(Cell::new(None::<crate::core::ZoneRegistry<u8>>));
 
         #[derive(Clone, Props)]
@@ -705,12 +986,12 @@ mod tests {
                     crate::core::DropEffect::Move,
                     crate::core::DragMode::default(),
                 );
-                dnd.enter(ZoneId(200));
+                dnd.enter(ZoneId::new(200));
             });
             rsx! {
                 BridgeParentZoneBoundary { zone_id: zone_parent,
                     DropZone::<u8> {
-                        id: ZoneId(200),
+                        id: ZoneId::new(200),
                         edge: EdgeSet::All,
                         accepts: move |_: u8| {
                             accepts_calls.set(accepts_calls.get() + 1);
@@ -755,11 +1036,11 @@ mod tests {
         );
         assert_eq!(child_mounts.get(), 1);
         assert_eq!(
-            dom.in_runtime(|| registry.parent_of(ZoneId(200))),
-            Some(ZoneId(100))
+            dom.in_runtime(|| registry.parent_of(ZoneId::new(200))),
+            Some(ZoneId::new(100))
         );
 
-        parent_id.set(ZoneId(101));
+        parent_id.set(ZoneId::new(101));
         dom.mark_dirty(ScopeId::APP);
         for _ in 0..4 {
             dom.process_events();
@@ -771,8 +1052,169 @@ mod tests {
             "children must not remount on parent change"
         );
         assert_eq!(
-            dom.in_runtime(|| registry.parent_of(ZoneId(200))),
-            Some(ZoneId(101))
+            dom.in_runtime(|| registry.parent_of(ZoneId::new(200))),
+            Some(ZoneId::new(101))
         );
+    }
+
+    #[test]
+    fn rejecting_drop_zone_emits_data_rejected_only_when_hovered() {
+        use crate::core::Rect;
+        use crate::test::{drag_sim, rerender, DragSimProbe};
+
+        #[derive(Clone, PartialEq)]
+        struct RejectPayload(u8);
+
+        fn app() -> Element {
+            rsx! {
+                DndProvider::<RejectPayload> {
+                    DragSimProbe::<RejectPayload> {}
+                    DropZone::<RejectPayload> {
+                        id: ZoneId::new(1),
+                        accepts: move |p: RejectPayload| p.0 == 1,
+                        on_drop: move |_| {},
+                        "zone-one"
+                    }
+                    DropZone::<RejectPayload> {
+                        id: ZoneId::new(2),
+                        accepts: move |p: RejectPayload| p.0 == 2,
+                        on_drop: move |_| {},
+                        "zone-two"
+                    }
+                }
+            }
+        }
+
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        let mut sim = drag_sim::<RejectPayload>();
+        sim.place(&dom, ZoneId::new(1), Rect::new(0.0, 0.0, 100.0, 50.0));
+        sim.place(&dom, ZoneId::new(2), Rect::new(200.0, 0.0, 100.0, 50.0));
+
+        // Idle: neither zone emits data-rejected.
+        assert!(!dioxus_ssr::render(&dom).contains("data-rejected"));
+
+        // Pick up payload `1` (accepted by zone 1, rejected by zone 2).
+        sim.pick_up(&dom, RejectPayload(1));
+        rerender(&mut dom);
+        assert!(
+            !dioxus_ssr::render(&dom).contains("data-rejected"),
+            "not hovered yet -> data-rejected must be absent"
+        );
+
+        // Hover over accepting zone 1 -> data-over="true", no data-rejected.
+        sim.move_to(&dom, Point::new(50.0, 25.0));
+        rerender(&mut dom);
+        let html_accept = dioxus_ssr::render(&dom);
+        assert!(html_accept.contains(r#"data-over="true""#), "{html_accept}");
+        assert!(
+            !html_accept.contains("data-rejected"),
+            "accepted hover must not emit data-rejected: {html_accept}"
+        );
+
+        // Hover over rejecting zone 2 -> data-rejected="true", no data-over.
+        sim.move_to(&dom, Point::new(250.0, 25.0));
+        rerender(&mut dom);
+        let html_reject = dioxus_ssr::render(&dom);
+        assert!(
+            html_reject.contains(r#"data-rejected="true""#),
+            "rejected hover must emit data-rejected=\"true\": {html_reject}"
+        );
+        assert!(
+            !html_reject.contains("data-over"),
+            "rejected hover must not emit data-over: {html_reject}"
+        );
+
+        // Leave zone 2 -> data-rejected clears.
+        sim.move_to(&dom, Point::new(500.0, 500.0));
+        rerender(&mut dom);
+        assert!(
+            !dioxus_ssr::render(&dom).contains("data-rejected"),
+            "moving off rejecting zone must clear data-rejected"
+        );
+    }
+
+    #[test]
+    fn drop_zone_as_tag_priority_and_headless_hook_work() {
+        use crate::core::Rect;
+        use crate::test::{drag_sim, rerender, DragSimProbe};
+
+        #[derive(Clone, PartialEq)]
+        struct TagPayload(u8);
+
+        #[component]
+        fn HeadlessZone(dropped: Rc<Cell<u8>>) -> Element {
+            let zone = use_drop_zone_attrs(
+                DropZoneOptions::<TagPayload>::new(EventHandler::new(
+                    move |o: DropOutcome<TagPayload>| dropped.set(o.payload.0),
+                ))
+                .with_id(ZoneId::new(3))
+                .with_priority(20),
+            );
+            rsx! {
+                section {
+                    ..zone.attrs(),
+                    "headless"
+                }
+            }
+        }
+
+        #[derive(Clone, Props)]
+        struct TagProps {
+            dropped: Rc<Cell<u8>>,
+        }
+        impl PartialEq for TagProps {
+            fn eq(&self, other: &Self) -> bool {
+                Rc::ptr_eq(&self.dropped, &other.dropped)
+            }
+        }
+
+        fn app(props: TagProps) -> Element {
+            rsx! {
+                DndProvider::<TagPayload> {
+                    DragSimProbe::<TagPayload> {}
+                    DropZone::<TagPayload> {
+                        id: ZoneId::new(1),
+                        as_tag: ElementTag::Li,
+                        on_drop: move |_| {},
+                        "list-item"
+                    }
+                    DropZone::<TagPayload> {
+                        id: ZoneId::new(2),
+                        as_tag: ElementTag::Tr,
+                        on_drop: move |_| {},
+                        td { "row-cell" }
+                    }
+                    HeadlessZone { dropped: props.dropped }
+                }
+            }
+        }
+
+        let dropped = Rc::new(Cell::new(0));
+        let mut dom = VirtualDom::new_with_props(
+            app,
+            TagProps {
+                dropped: dropped.clone(),
+            },
+        );
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("<li"), "expected <li> tag: {html}");
+        assert!(html.contains("<tr"), "expected <tr> tag: {html}");
+        assert!(html.contains("<section"), "expected <section> tag: {html}");
+
+        let mut sim = drag_sim::<TagPayload>();
+        // Overlap headless zone 3 (priority 20) and later/earlier zones at the same rect.
+        let shared = Rect::new(0.0, 0.0, 100.0, 100.0);
+        sim.place(&dom, ZoneId::new(1), shared);
+        sim.place(&dom, ZoneId::new(2), shared);
+        sim.place(&dom, ZoneId::new(3), shared);
+
+        sim.pick_up(&dom, TagPayload(42));
+        sim.move_to(&dom, Point::new(50.0, 50.0));
+        rerender(&mut dom);
+        assert_eq!(sim.over(&dom), Some(ZoneId::new(3)));
+        assert_eq!(sim.release(&dom), Some(ZoneId::new(3)));
+        assert_eq!(dropped.get(), 42);
     }
 }

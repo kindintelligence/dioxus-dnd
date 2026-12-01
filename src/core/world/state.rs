@@ -117,6 +117,8 @@ pub struct DndWorld<T: Clone + 'static> {
     pub(super) global_pointer: Signal<Option<GlobalPoint>>,
     /// Window-qualified hover; `DragState` keeps the unqualified id for single-window callers.
     pub(super) over_location: Signal<Option<ZoneLocation>>,
+    /// Window-qualified zones under the pointer rejecting the active drag.
+    pub(super) rejected_locations: Signal<Vec<ZoneLocation>>,
     /// Paired presenter and generation so owner and freshness never disagree.
     pub(super) settle_claim: Signal<Option<SettleClaim>>,
     /// World-owned kill switch so custom hosts also respect `set_bridging(false)`.
@@ -159,6 +161,7 @@ impl<T: Clone + 'static> DndWorld<T> {
             modifiers: Signal::new(Modifiers::empty()),
             global_pointer: Signal::new(None),
             over_location: Signal::new(None),
+            rejected_locations: Signal::new(Vec::new()),
             settle_claim: Signal::new(None),
             bridging: Signal::new(default_bridging(
                 std::env::var("DIOXUS_DND_NO_BRIDGE").ok().as_deref(),
@@ -243,6 +246,38 @@ impl<T: Clone + 'static> DndWorld<T> {
         key
     }
 
+    /// Window-qualified drop zones under the pointer that rejected the active drag.
+    #[must_use]
+    pub fn rejected_locations(&self) -> Vec<ZoneLocation> {
+        if !self.ctx.dragging() {
+            return Vec::new();
+        }
+        let ctx_rejected = self.ctx.rejected_over();
+        if ctx_rejected.is_empty() {
+            return Vec::new();
+        }
+        self.rejected_locations
+            .try_read()
+            .map(|locs| {
+                locs.iter()
+                    .copied()
+                    .filter(|loc| ctx_rejected.contains(&loc.zone))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub(super) fn clear_rejected_locations(&self) {
+        if self
+            .rejected_locations
+            .try_peek()
+            .is_ok_and(|current| !current.is_empty())
+        {
+            let mut sig = self.rejected_locations;
+            let _ = sig.try_write().map(|mut w| w.clear());
+        }
+    }
+
     /// Resolve settle ownership when `leaving` unmounts. Returns `true` if a
     /// surviving presenter window still owns the in-flight settle.
     fn reconcile_settle_on_leave(&self, leaving: WindowKey) -> bool {
@@ -256,6 +291,7 @@ impl<T: Clone + 'static> DndWorld<T> {
                 // Claimless or presenter already gone: no surviving window can finish it.
                 let mut ctx = self.ctx;
                 ctx.finish_settle();
+                self.clear_rejected_locations();
                 self.clear_world_state();
                 false
             }
@@ -274,6 +310,28 @@ impl<T: Clone + 'static> DndWorld<T> {
             if let Ok(mut list) = windows.try_write() {
                 list.retain(|w| w.key != key);
             };
+        }
+        let remaining_rejected: Option<Vec<ZoneId>> = self
+            .rejected_locations
+            .try_peek()
+            .ok()
+            .filter(|locs| locs.iter().any(|loc| loc.window == key))
+            .map(|locs| {
+                let mut remaining: Vec<ZoneId> = locs
+                    .iter()
+                    .filter(|loc| loc.window != key)
+                    .map(|loc| loc.zone)
+                    .collect();
+                remaining.sort_unstable();
+                remaining.dedup();
+                remaining
+            });
+        if let Some(remaining_zones) = remaining_rejected {
+            let mut sig = self.rejected_locations;
+            if let Ok(mut locs) = sig.try_write() {
+                locs.retain(|loc| loc.window != key);
+            }
+            ctx.set_rejected_over(remaining_zones);
         }
         // Fall back to reachability when a keyboard/custom path set unqualified hover.
         let qualified_over = try_peek_copy(self.over_location).flatten();
@@ -321,6 +379,7 @@ impl<T: Clone + 'static> DndWorld<T> {
                             Some(WorldPhase::Dragging { generation: current, .. }) if current == generation
                         )
                     {
+                        self.clear_rejected_locations();
                         self.clear_world_state();
                     }
                     return;
@@ -342,6 +401,7 @@ impl<T: Clone + 'static> DndWorld<T> {
                     self.active_phase(),
                     Some(WorldPhase::Dragging { generation: current, .. }) if current == generation
                 ) {
+                    self.clear_rejected_locations();
                     self.clear_world_state();
                 }
                 return;
@@ -350,6 +410,7 @@ impl<T: Clone + 'static> DndWorld<T> {
                 if ctx.settling_peek() {
                     self.reconcile_settle_on_leave(key);
                 } else {
+                    self.clear_rejected_locations();
                     self.clear_world_state();
                 }
                 return;
@@ -358,6 +419,7 @@ impl<T: Clone + 'static> DndWorld<T> {
         }
         if self.settle_presenter_is(key) {
             // Elected overlay is unmounting, so no transition listener remains to finish the glide.
+            self.clear_rejected_locations();
             let _ = self.finish_settle_from(key);
         }
     }

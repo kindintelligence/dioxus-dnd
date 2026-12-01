@@ -1,9 +1,11 @@
+use std::fmt;
+use std::rc::Rc;
+use std::time::Duration;
+
 use dioxus::core::AttributeValue;
 use dioxus::html::MountedData;
 use dioxus::prelude::*;
 use futures_util::StreamExt;
-
-use std::rc::Rc;
 
 use crate::core::hooks::{use_dnd, use_zone_registry, SettleFlag};
 use crate::core::monitor::CancelReason;
@@ -11,8 +13,8 @@ use crate::core::session::DragCompletion;
 use crate::core::state::DragStart;
 use crate::core::strings::use_dnd_strings;
 use crate::core::types::{
-    effective_effect, Direction, DragId, DragMode, DragSessionId, DropEffect, Point, PointerId,
-    PointerKind, Rect, Step, TouchSense, ZoneId,
+    effective_effect, Direction, DndPayload, DragId, DragMode, DragSessionId, DropEffect,
+    ElementTag, Point, PointerId, PointerKind, Rect, Step, TouchSense, ZoneId,
 };
 use crate::core::world::use_joined_window;
 use crate::core::{
@@ -123,86 +125,394 @@ impl PressState {
     }
 }
 
-/// Wraps its children in a focusable pointer/keyboard drag source and pushes
-/// `payload` into the shared context on drag start.
-///
-/// Forwarded attributes apply to the wrapper div. Sets `data-dragging="true"`
-/// while this source's drag is in flight and `data-disabled="true"` when
-/// `disabled`; both attributes are omitted otherwise.
-#[component]
-pub fn Draggable<T: Clone + PartialEq + 'static>(
-    /// The value delivered to whichever `DropZone` receives this drag.
-    payload: T,
-    /// Stable source identity. Auto-generated once per mounted draggable.
-    #[props(default)]
-    drag_id: Option<DragId>,
+/// Configuration for [`use_draggable_attrs`].
+#[non_exhaustive]
+pub struct DraggableOptions<T: DndPayload> {
+    /// The value delivered to whichever drop zone receives this drag.
+    pub payload: T,
+    /// Stable source identity. Auto-generated once per mounted draggable if `None`.
+    pub drag_id: Option<DragId>,
     /// The zone this item currently lives in (reported in `DropOutcome::from`).
-    #[props(default)]
-    zone: Option<ZoneId>,
-    /// Drop effect. Defaults to `Move`.
-    #[props(default)]
-    effect: DropEffect,
+    pub zone: Option<ZoneId>,
+    /// Drop effect. Defaults to [`DropEffect::Move`].
+    pub effect: DropEffect,
     /// Disable dragging without unmounting.
-    #[props(default)]
-    disabled: bool,
+    pub disabled: bool,
     /// Composable activation policy (defaults to 8 px surface distance).
-    #[props(default)]
-    activation: ActivationPolicy,
+    pub activation: ActivationPolicy,
     /// Touch scroll-vs-drag policy ([`TouchSense::Auto`] default; pens follow
     /// touch rules, mice are unaffected).
-    #[props(default)]
-    touch: TouchSense,
+    pub touch: TouchSense,
     /// Human label used in screen-reader announcements ("Picked up {label}").
-    #[props(default)]
-    label: Option<String>,
+    pub label: Option<String>,
     /// Fired when a drag begins.
-    #[props(default)]
-    on_drag_start: Option<EventHandler<()>>,
+    pub on_drag_start: Option<EventHandler<()>>,
     /// Fired when the drag ends with a [`DragCompletion`] (`Dropped` or
     /// `Cancelled(CancelReason)`).
-    #[props(default)]
-    on_drag_end: Option<EventHandler<DragCompletion>>,
-    #[props(extends = div, extends = GlobalAttributes)] attributes: Vec<Attribute>,
-    children: Element,
-) -> Element {
-    let auto_drag_id = use_hook(DragId::auto);
-    let drag_id = drag_id.unwrap_or(auto_drag_id);
-    rsx! {
-        for keyed_drag_id in [drag_id] {
-            DraggableInstance::<T> {
-                key: "{keyed_drag_id.0}",
-                payload: payload.clone(),
-                drag_id: keyed_drag_id,
-                zone,
-                effect,
-                disabled,
-                activation: activation.clone(),
-                touch,
-                label: label.clone(),
-                on_drag_start,
-                on_drag_end,
-                attributes: attributes.clone(),
-                {children.clone()}
-            }
+    pub on_drag_end: Option<EventHandler<DragCompletion>>,
+}
+
+impl<T: DndPayload> Clone for DraggableOptions<T> {
+    fn clone(&self) -> Self {
+        Self {
+            payload: self.payload.clone(),
+            drag_id: self.drag_id,
+            zone: self.zone,
+            effect: self.effect,
+            disabled: self.disabled,
+            activation: self.activation.clone(),
+            touch: self.touch,
+            label: self.label.clone(),
+            on_drag_start: self.on_drag_start,
+            on_drag_end: self.on_drag_end,
         }
     }
 }
 
-#[component]
-fn DraggableInstance<T: Clone + PartialEq + 'static>(
-    payload: T,
-    drag_id: DragId,
-    zone: Option<ZoneId>,
-    effect: DropEffect,
-    disabled: bool,
-    activation: ActivationPolicy,
-    touch: TouchSense,
-    label: Option<String>,
-    on_drag_start: Option<EventHandler<()>>,
-    on_drag_end: Option<EventHandler<DragCompletion>>,
-    attributes: Vec<Attribute>,
-    children: Element,
-) -> Element {
+impl<T: DndPayload> PartialEq for DraggableOptions<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.payload == other.payload
+            && self.drag_id == other.drag_id
+            && self.zone == other.zone
+            && self.effect == other.effect
+            && self.disabled == other.disabled
+            && self.activation == other.activation
+            && self.touch == other.touch
+            && self.label == other.label
+            && self.on_drag_start == other.on_drag_start
+            && self.on_drag_end == other.on_drag_end
+    }
+}
+
+impl<T: DndPayload> fmt::Debug for DraggableOptions<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DraggableOptions")
+            .field("drag_id", &self.drag_id)
+            .field("zone", &self.zone)
+            .field("effect", &self.effect)
+            .field("disabled", &self.disabled)
+            .field("activation", &self.activation)
+            .field("touch", &self.touch)
+            .field("label", &self.label)
+            .field("has_on_drag_start", &self.on_drag_start.is_some())
+            .field("has_on_drag_end", &self.on_drag_end.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<T: DndPayload> DraggableOptions<T> {
+    /// Construct draggable options carrying `payload` with default activation,
+    /// move effect, and `TouchSense::Auto`.
+    #[must_use]
+    pub fn new(payload: T) -> Self {
+        Self {
+            payload,
+            drag_id: None,
+            zone: None,
+            effect: DropEffect::default(),
+            disabled: false,
+            activation: ActivationPolicy::default(),
+            touch: TouchSense::default(),
+            label: None,
+            on_drag_start: None,
+            on_drag_end: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_drag_id(mut self, drag_id: impl Into<Option<DragId>>) -> Self {
+        self.drag_id = drag_id.into();
+        self
+    }
+
+    #[must_use]
+    pub fn with_zone(mut self, zone: impl Into<Option<ZoneId>>) -> Self {
+        self.zone = zone.into();
+        self
+    }
+
+    #[must_use]
+    pub const fn with_effect(mut self, effect: DropEffect) -> Self {
+        self.effect = effect;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    #[must_use]
+    pub fn with_activation(mut self, activation: ActivationPolicy) -> Self {
+        self.activation = activation;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_touch(mut self, touch: TouchSense) -> Self {
+        self.touch = touch;
+        self
+    }
+
+    #[must_use]
+    pub fn with_label(mut self, label: impl Into<String>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    #[must_use]
+    pub fn with_on_drag_start(mut self, on_drag_start: EventHandler<()>) -> Self {
+        self.on_drag_start = Some(on_drag_start);
+        self
+    }
+
+    #[must_use]
+    pub fn with_on_drag_end(mut self, on_drag_end: EventHandler<DragCompletion>) -> Self {
+        self.on_drag_end = Some(on_drag_end);
+        self
+    }
+}
+
+/// Live draggable state, attributes, and auxiliary elements returned by
+/// [`use_draggable_attrs`].
+#[derive(Clone, PartialEq)]
+pub struct DraggableAttrs {
+    /// Stable source identity used for this draggable.
+    pub drag_id: DragId,
+    /// Whether this source's drag is currently in flight.
+    pub dragging: bool,
+    /// Whether dragging is currently disabled.
+    pub disabled: bool,
+    surface: bool,
+    base_style: &'static str,
+    show_shield: bool,
+    hold_pid: Option<PointerId>,
+    activation_delays: Vec<(Duration, f64)>,
+    on_legacy_hold: Callback<PointerId>,
+    on_constraint_hold: Callback<(PointerId, f64)>,
+    on_mounted_cb: Callback<Rc<MountedData>>,
+    on_pointer_down: Callback<PointerEvent>,
+    on_pointer_move: Callback<PointerEvent>,
+    on_pointer_up: Callback<PointerEvent>,
+    on_pointer_cancel: Callback<PointerEvent>,
+    on_lost_pointer_capture: Callback<PointerEvent>,
+    on_pointer_leave: Callback<PointerEvent>,
+    on_click: Callback<MouseEvent>,
+    on_focus: Callback<FocusEvent>,
+    on_blur: Callback<FocusEvent>,
+    on_touch_move: Callback<TouchEvent>,
+    on_context_menu: Callback<MouseEvent>,
+    on_key_down: Callback<KeyboardEvent>,
+    on_focus_out: Callback<FocusEvent>,
+}
+
+impl fmt::Debug for DraggableAttrs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DraggableAttrs")
+            .field("drag_id", &self.drag_id)
+            .field("dragging", &self.dragging)
+            .field("disabled", &self.disabled)
+            .finish_non_exhaustive()
+    }
+}
+
+impl DraggableAttrs {
+    /// Record the element's mounted handle for pointer capture and keyboard
+    /// focus restoration. Call manually when combining multiple `onmounted`
+    /// listeners on one element.
+    pub fn on_mounted(&self, mounted: Rc<MountedData>) {
+        self.on_mounted_cb.call(mounted);
+    }
+
+    /// Required invariant CSS declarations (`touch-action`, `user-select`, etc.).
+    #[must_use]
+    pub(crate) const fn base_style(&self) -> &'static str {
+        self.base_style
+    }
+
+    /// Draggable attributes and listeners omitting `onmounted` and `style`,
+    /// sorted by attribute name for composite wrappers.
+    #[must_use]
+    pub(crate) fn attrs_without_mounted_or_style(&self) -> Vec<Attribute> {
+        let on_pointer_down = self.on_pointer_down;
+        let on_pointer_move = self.on_pointer_move;
+        let on_pointer_up = self.on_pointer_up;
+        let on_pointer_cancel = self.on_pointer_cancel;
+        let on_lost_pointer_capture = self.on_lost_pointer_capture;
+        let on_pointer_leave = self.on_pointer_leave;
+        let on_click = self.on_click;
+        let on_focus = self.on_focus;
+        let on_blur = self.on_blur;
+        let on_touch_move = self.on_touch_move;
+        let on_context_menu = self.on_context_menu;
+        let on_key_down = self.on_key_down;
+        let on_focus_out = self.on_focus_out;
+
+        let mut attrs = Vec::with_capacity(20);
+        if self.surface {
+            attrs.push(Attribute::new(
+                "aria-roledescription",
+                "draggable",
+                None,
+                false,
+            ));
+        }
+        if self.disabled {
+            attrs.push(Attribute::new("data-disabled", "true", None, false));
+        }
+        if self.dragging {
+            attrs.push(Attribute::new("data-dragging", "true", None, false));
+        }
+        attrs.push(dioxus::html::events::onblur(move |evt| on_blur.call(evt)));
+        attrs.push(dioxus::html::events::onclick(move |evt| on_click.call(evt)));
+        attrs.push(dioxus::html::events::oncontextmenu(move |evt| {
+            on_context_menu.call(evt)
+        }));
+        attrs.push(dioxus::html::events::onfocus(move |evt| on_focus.call(evt)));
+        attrs.push(dioxus::html::events::onfocusout(move |evt| {
+            on_focus_out.call(evt)
+        }));
+        attrs.push(dioxus::html::events::onkeydown(move |evt| {
+            on_key_down.call(evt)
+        }));
+        attrs.push(dioxus::html::events::onlostpointercapture(move |evt| {
+            on_lost_pointer_capture.call(evt)
+        }));
+        attrs.push(dioxus::html::events::onpointercancel(move |evt| {
+            on_pointer_cancel.call(evt)
+        }));
+        attrs.push(dioxus::html::events::onpointerdown(move |evt| {
+            on_pointer_down.call(evt)
+        }));
+        attrs.push(dioxus::html::events::onpointerleave(move |evt| {
+            on_pointer_leave.call(evt)
+        }));
+        attrs.push(dioxus::html::events::onpointermove(move |evt| {
+            on_pointer_move.call(evt)
+        }));
+        attrs.push(dioxus::html::events::onpointerup(move |evt| {
+            on_pointer_up.call(evt)
+        }));
+        attrs.push(dioxus::html::events::ontouchmove(move |evt| {
+            on_touch_move.call(evt)
+        }));
+        if self.surface {
+            attrs.push(Attribute::new("role", "button", None, false));
+        }
+        attrs.push(Attribute::new(
+            "tabindex",
+            AttributeValue::Int(if self.disabled || !self.surface {
+                -1
+            } else {
+                0
+            }),
+            None,
+            false,
+        ));
+        attrs.sort_by_key(|attr| (attr.name, attr.namespace));
+        attrs
+    }
+
+    /// All draggable attributes (`data-dragging`, `data-disabled`, `style`,
+    /// `tabindex`, `role`, `aria-roledescription`, and pointer/keyboard/focus/
+    /// touch/click/contextmenu/mounted listeners), ready to spread via
+    /// `..drag.attrs()`.
+    #[must_use]
+    pub fn attrs(&self) -> Vec<Attribute> {
+        let mut attrs = self.attrs_without_mounted_or_style();
+        let on_mounted = self.on_mounted_cb;
+        attrs.push(dioxus::html::events::onmounted(
+            move |evt: Event<MountedData>| {
+                on_mounted.call(evt.data());
+            },
+        ));
+        attrs.push(Attribute::new("style", self.base_style, None, false));
+        attrs.sort_by_key(|attr| (attr.name, attr.namespace));
+        attrs
+    }
+
+    /// Auxiliary capture shield and hold-timer elements rendered as children
+    /// of the draggable element when active (adapting the capture shield tag
+    /// for `<tr>` containers).
+    pub(crate) fn aux_for_tag(&self, as_tag: ElementTag) -> Element {
+        let show_shield = self.show_shield;
+        let active_hold_pid = self.hold_pid;
+        let activation_delays = &self.activation_delays;
+        let on_legacy_hold = self.on_legacy_hold;
+        let on_constraint_hold = self.on_constraint_hold;
+        rsx! {
+            // Pointer-capture substitute: bubbles off-element pointer events to the
+            // handlers above when native capture is unavailable; gated on
+            // `dnd.dragging()` so external completion never strands an input shield.
+            if show_shield {
+                if as_tag == ElementTag::Tr {
+                    td {
+                        style: "position: fixed; inset: 0; z-index: {CAPTURE_SHIELD_Z_INDEX}; touch-action: none;",
+                        aria_hidden: true,
+                    }
+                } else {
+                    div {
+                        style: "position: fixed; inset: 0; z-index: {CAPTURE_SHIELD_Z_INDEX}; touch-action: none;",
+                        aria_hidden: true,
+                    }
+                }
+            }
+            if let Some(pid) = active_hold_pid {
+                if activation_delays.is_empty() {
+                    HoldTimer {
+                        pointer_id: pid,
+                        delay: HOLD_DELAY,
+                        on_hold: move |pid| on_legacy_hold.call(pid),
+                    }
+                } else {
+                    for (timer_index, (duration, tolerance)) in
+                        activation_delays.iter().copied().enumerate()
+                    {
+                        HoldTimer {
+                            key: "{timer_index}-{duration.as_millis()}",
+                            pointer_id: pid,
+                            delay: duration,
+                            on_hold: move |pid| on_constraint_hold.call((pid, tolerance)),
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Auxiliary capture shield and hold-timer elements to include inside the
+    /// element receiving `..drag.attrs()` (empty when idle).
+    pub fn aux(&self) -> Element {
+        self.aux_for_tag(ElementTag::Div)
+    }
+}
+
+/// Headless hook wiring pointer, touch, handle, and keyboard drag activation
+/// without introducing a wrapper element.
+///
+/// Spread `..drag.attrs()` onto the element you render and include
+/// `{drag.aux()}` inside its children for capture fallback and touch/delay hold
+/// timers. Provides drag-handle activation context automatically so nested
+/// [`crate::core::DragHandle`] components bind to this source.
+#[must_use]
+pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> DraggableAttrs {
+    let DraggableOptions {
+        payload,
+        drag_id,
+        zone,
+        effect,
+        disabled,
+        activation,
+        touch,
+        label,
+        on_drag_start,
+        on_drag_end,
+    } = options;
+
+    let auto_drag_id = use_hook(DragId::auto);
+    let drag_id = drag_id.unwrap_or(auto_drag_id);
+
     let mut dnd = use_dnd::<T>();
     let registry = use_zone_registry::<T>();
     let settle_flag = try_use_context::<SettleFlag<T>>();
@@ -229,7 +539,7 @@ fn DraggableInstance<T: Clone + PartialEq + 'static>(
     let pointer_payload = payload.clone();
     let attr_payload = payload.clone();
     let kb_label = label.clone();
-    let mount_payload = payload.clone();
+    let mount_payload = payload;
     let mut phase = use_signal(|| GesturePhase::Idle);
     // Local copy of the owned drag session; guards async measurements and teardown.
     let mut session = use_hook(|| CopyValue::new(None::<DragSessionId>));
@@ -270,43 +580,6 @@ fn DraggableInstance<T: Clone + PartialEq + 'static>(
     // Tracks focus on this element itself (not nested inputs), since `focus` does not bubble.
     let mut has_focus = use_hook(|| CopyValue::new(false));
     let mut cancel_watch = use_hook(|| CopyValue::new(None::<platform::CancelWatch>));
-    let mut attributes = attributes;
-    let tabindex = take_attribute(&mut attributes, "tabindex").unwrap_or(AttributeValue::Int(
-        if disabled || !surface { -1 } else { 0 },
-    ));
-    super::protect_attributes(
-        &mut attributes,
-        &[
-            "data-dragging",
-            "data-disabled",
-            "onmounted",
-            "onpointerdown",
-            "onpointermove",
-            "onpointerup",
-            "onpointercancel",
-            "onlostpointercapture",
-            "onpointerleave",
-            "onclick",
-            "onfocus",
-            "onblur",
-            "ontouchmove",
-            "oncontextmenu",
-            "role",
-            "aria-roledescription",
-            "onkeydown",
-            "onfocusout",
-        ],
-    );
-    let style = merge_style_invariant_last(
-        &mut attributes,
-        touch_style(touch),
-        &[
-            "touch-action",
-            "user-select",
-            "-webkit-user-select",
-            "-webkit-touch-callout",
-        ],
-    );
 
     let source_completion = use_callback(move |result: DragCompletion| {
         let pointer_id = phase.try_peek().ok().and_then(|p| match *p {
@@ -488,6 +761,7 @@ fn DraggableInstance<T: Clone + PartialEq + 'static>(
                 });
             }
         }
+        registry.warn_if_unmounted("started");
         match membership {
             Some(j) => {
                 j.world.begin_from(j.key);
@@ -601,6 +875,7 @@ fn DraggableInstance<T: Clone + PartialEq + 'static>(
                         })
                         .unwrap_or(DropDelivery::Rejected);
                     if delivery == DropDelivery::Rejected {
+                        rec.registry.warn_if_unmounted("cancelled with NoTarget");
                         finish_pointer_source(
                             Some(j),
                             &mut dnd,
@@ -637,6 +912,7 @@ fn DraggableInstance<T: Clone + PartialEq + 'static>(
                 None => DropDelivery::Rejected,
             };
             if delivery == DropDelivery::Rejected {
+                registry.warn_if_unmounted("cancelled with NoTarget");
                 finish_pointer_source(
                     membership,
                     &mut dnd,
@@ -647,533 +923,704 @@ fn DraggableInstance<T: Clone + PartialEq + 'static>(
         });
     };
 
-    rsx! {
-        div {
-            style: style,
-            "data-dragging": if dnd.dragging()
-                && (dnd.drag_id() == Some(drag_id)
-                    || (!dnd.has_explicit_drag_id()
-                        && dnd.payload().as_ref() == Some(&attr_payload)))
-            { "true" },
-            "data-disabled": if disabled { "true" },
-            onmounted: move |evt: Event<MountedData>| {
-                let m: Rc<MountedData> = evt.data();
-                node.set(Some(m.clone()));
-                if !disabled && dnd.claim_refocus(&mount_payload) {
-                    if uses_handle {
-                        activator_ctx.focus_or_defer();
-                    } else {
-                        spawn(async move {
-                            let _ = m.set_focus(true).await;
-                        });
-                    }
-                }
-            },
-            onpointerdown: move |evt: PointerEvent| {
-                let pid = PointerId(evt.pointer_id());
-                let handle_match = *pending_activation.read() == PendingActivation::Pointer(pid);
-                // Always consume the handle token before early returns so a rejected
-                // press cannot authorize a later mouse press reusing the same pointer id.
-                if *pending_activation.read() != PendingActivation::None {
-                    pending_activation.set(PendingActivation::None);
-                }
-                let kind = PointerKind::from_pointer_type(&evt.pointer_type());
-                if !primary_press(&evt) {
-                    // Second touch finger during a touch gesture is a pinch; cancel and yield to page.
-                    let gesture = *phase.peek();
-                    if gesture != GesturePhase::Idle
-                        && active_pointer_id(gesture) != Some(pid)
-                        && press.read().kind == PointerKind::Touch
-                        && kind == PointerKind::Touch
-                    {
-                        abort_pointer.call(CancelReason::PointerCancelled);
-                    }
-                    return;
-                }
-                swallow_click.set(false);
-                if disabled || is_manual_activation || (uses_handle && !handle_match) {
-                    return;
-                }
-                // Recover from a stale `Dragging` phase (e.g. untracked end); `(Dragging, Down)` is inert.
-                if !dnd.dragging_peek() && matches!(*phase.peek(), GesturePhase::Dragging { .. }) {
-                    let _ = step(GestureEvent::Cancel, activation_threshold);
-                }
-                // Retire any prior session still awaiting async release measurement,
-                // without letting a second primary device steal a live `Dragging` session.
-                if !matches!(*phase.peek(), GesturePhase::Dragging { .. }) {
-                    // Bind outside `if let` (edition 2021 keeps scrutinee temporaries alive);
-                    // `finish_pointer_source` synchronously runs `source_completion` -> `session.set(None)` (AlreadyBorrowed).
-                    let stale = *session.read();
-                    if let Some(id) = stale {
-                        finish_pointer_source(
-                            membership,
-                            &mut dnd,
-                            id,
-                            DragCompletion::Cancelled(CancelReason::Replaced),
-                        );
-                    }
-                }
-                // Ignore concurrent pointers before mutating press state or pointer capture.
-                if !matches!(*phase.peek(), GesturePhase::Idle) {
-                    return;
-                }
-                // Prevent `tabindex=0` from taking mouse focus (which lingers on reused
-                // nodes after drop); Tab focus and inner `click` events still fire.
-                evt.prevent_default();
-                evt.stop_propagation();
-                // Defer mouse capture until drag promotion/leave so child clicks work;
-                // capture touch/pen immediately while implicit capture is pending.
-                let mounted = node.read().clone();
-                captured.set(match (kind, mounted.as_ref()) {
-                    (PointerKind::Mouse, _) | (_, None) => false,
-                    (_, Some(n)) => platform::capture_pointer(n, pid),
+    let on_mounted_cb = use_callback(move |m: Rc<MountedData>| {
+        node.set(Some(m.clone()));
+        if !disabled && dnd.claim_refocus(&mount_payload) {
+            if uses_handle {
+                activator_ctx.focus_or_defer();
+            } else {
+                spawn(async move {
+                    let _ = m.set_focus(true).await;
                 });
-                let client_at = pointer_client(&evt);
-                let fallback_offset = {
-                    let o = evt.element_coordinates();
-                    Point::new(o.x, o.y)
-                };
-                // Measure the wrapper so `press.offset` is relative to this `Draggable`,
-                // not whichever nested child (`event.target`) received `pointerdown`.
-                let measurement_generation = {
-                    let mut p = press.write();
-                    p.measure_generation = p.measure_generation.wrapping_add(1);
-                    p.kind = kind;
-                    p.max_travel = 0.0;
-                    p.empty_held_moves = 0;
-                    p.mods = evt.modifiers();
-                    p.measure_generation
-                };
-                if let Some(m) = mounted {
-                    if let Some(rect) = platform::client_rect(&m) {
-                        let mut p = press.write();
-                        p.rect = Some(rect);
-                        p.offset = grab_offset_from_rect(client_at, rect, fallback_offset);
-                    } else {
-                        {
-                            let mut p = press.write();
-                            p.rect = None;
-                            p.offset = fallback_offset;
-                        }
-                        let mut dnd = dnd;
-                        spawn(async move {
-                            if let Ok(r) = m.get_client_rect().await {
-                                if !press
-                                    .try_read()
-                                    .is_ok_and(|p| p.measure_generation == measurement_generation)
-                                {
-                                    return;
-                                }
-                                let rect = Rect::new(
-                                    r.origin.x,
-                                    r.origin.y,
-                                    r.size.width,
-                                    r.size.height,
-                                );
-                                let grab = grab_offset_from_rect(client_at, rect, fallback_offset);
-                                {
-                                    let Ok(mut p) = press.try_write() else {
-                                        return;
-                                    };
-                                    p.rect = Some(rect);
-                                    p.offset = grab;
-                                }
-                                let active_id = session.try_read().ok().and_then(|s| *s);
-                                if let Some(active_id) = active_id {
-                                    if dnd.alive() && dnd.is_session(active_id) {
-                                        dnd.set_source_rect(Some(rect));
-                                        dnd.set_grab(grab);
-                                    }
-                                }
-                            }
-                        });
-                    }
-                } else {
+            }
+        }
+    });
+
+    let on_pointer_down = use_callback(move |evt: PointerEvent| {
+        let pid = PointerId(evt.pointer_id());
+        let handle_match = *pending_activation.read() == PendingActivation::Pointer(pid);
+        // Always consume the handle token before early returns so a rejected
+        // press cannot authorize a later mouse press reusing the same pointer id.
+        if *pending_activation.read() != PendingActivation::None {
+            pending_activation.set(PendingActivation::None);
+        }
+        let kind = PointerKind::from_pointer_type(&evt.pointer_type());
+        if !primary_press(&evt) {
+            // Second touch finger during a touch gesture is a pinch; cancel and yield to page.
+            let gesture = *phase.peek();
+            if gesture != GesturePhase::Idle
+                && active_pointer_id(gesture) != Some(pid)
+                && press.read().kind == PointerKind::Touch
+                && kind == PointerKind::Touch
+            {
+                abort_pointer.call(CancelReason::PointerCancelled);
+            }
+            return;
+        }
+        swallow_click.set(false);
+        if disabled || is_manual_activation || (uses_handle && !handle_match) {
+            return;
+        }
+        // Recover from a stale `Dragging` phase (e.g. untracked end); `(Dragging, Down)` is inert.
+        if !dnd.dragging_peek() && matches!(*phase.peek(), GesturePhase::Dragging { .. }) {
+            let _ = step(GestureEvent::Cancel, activation_threshold);
+        }
+        // Retire any prior session still awaiting async release measurement,
+        // without letting a second primary device steal a live `Dragging` session.
+        if !matches!(*phase.peek(), GesturePhase::Dragging { .. }) {
+            // Bind outside `if let` (edition 2021 keeps scrutinee temporaries alive);
+            // `finish_pointer_source` synchronously runs `source_completion` -> `session.set(None)` (AlreadyBorrowed).
+            let stale = *session.read();
+            if let Some(id) = stale {
+                finish_pointer_source(
+                    membership,
+                    &mut dnd,
+                    id,
+                    DragCompletion::Cancelled(CancelReason::Replaced),
+                );
+            }
+        }
+        // Ignore concurrent pointers before mutating press state or pointer capture.
+        if !matches!(*phase.peek(), GesturePhase::Idle) {
+            return;
+        }
+        // Prevent `tabindex=0` from taking mouse focus (which lingers on reused
+        // nodes after drop); Tab focus and inner `click` events still fire.
+        evt.prevent_default();
+        evt.stop_propagation();
+        // Defer mouse capture until drag promotion/leave so child clicks work;
+        // capture touch/pen immediately while implicit capture is pending.
+        let mounted = node.read().clone();
+        captured.set(match (kind, mounted.as_ref()) {
+            (PointerKind::Mouse, _) | (_, None) => false,
+            (_, Some(n)) => platform::capture_pointer(n, pid),
+        });
+        let client_at = pointer_client(&evt);
+        let fallback_offset = {
+            let o = evt.element_coordinates();
+            Point::new(o.x, o.y)
+        };
+        // Measure the wrapper so `press.offset` is relative to this `Draggable`,
+        // not whichever nested child (`event.target`) received `pointerdown`.
+        let measurement_generation = {
+            let mut p = press.write();
+            p.measure_generation = p.measure_generation.wrapping_add(1);
+            p.kind = kind;
+            p.max_travel = 0.0;
+            p.empty_held_moves = 0;
+            p.mods = evt.modifiers();
+            p.measure_generation
+        };
+        if let Some(m) = mounted {
+            if let Some(rect) = platform::client_rect(&m) {
+                let mut p = press.write();
+                p.rect = Some(rect);
+                p.offset = grab_offset_from_rect(client_at, rect, fallback_offset);
+            } else {
+                {
                     let mut p = press.write();
                     p.rect = None;
                     p.offset = fallback_offset;
                 }
-                let _ = step(
-                    GestureEvent::Down { at: client_at, pointer_id: pid },
-                    activation_threshold,
-                );
-                let legacy_touch_hold = !has_activation_delay
-                    && touch == TouchSense::Auto
-                    && kind != PointerKind::Mouse;
-                if (has_activation_delay || legacy_touch_hold)
-                    && matches!(*phase.peek(), GesturePhase::Pressed { pointer_id, .. } if pointer_id == pid)
-                {
-                    hold_pid.set(Some(pid));
-                }
-            },
-            onpointermove: move |evt: PointerEvent| {
-                let current_phase = *phase.peek();
-                let Some(owner_pid) = active_pointer_id(current_phase) else {
-                    return;
-                };
-                let pid = PointerId(evt.pointer_id());
-                if pid != owner_pid {
-                    return;
-                }
-                let at = pointer_client(&evt);
-                if let GesturePhase::Pressed { origin, .. } = current_phase {
-                    let travel = origin.distance_to(at);
-                    let max_travel = {
-                        let current_max = press.read().max_travel;
-                        if travel > current_max {
-                            press.write().max_travel = travel;
-                            travel
-                        } else {
-                            current_max
-                        }
-                    };
-                    if let Some(constraint) = &activation_constraint {
-                        if constraint.exceeded_delay_tolerance(max_travel, 0.0) {
-                            hold_pid.set(None);
-                            if constraint.distance().is_none() {
-                                let _ = step(GestureEvent::Cancel, activation_threshold);
-                                return;
-                            }
-                        }
-                    }
-                }
-                let current_mods = evt.modifiers();
-                if press.read().mods != current_mods {
-                    press.write().mods = current_mods;
-                }
-                if let Some(joined) = membership {
-                    joined.world.update_modifiers(current_mods);
-                }
-                let released = if matches!(*phase.peek(), GesturePhase::Dragging { .. })
-                    && evt.held_buttons().is_empty()
-                {
-                    let streak = press.read().empty_held_moves.saturating_add(1);
-                    press.write().empty_held_moves = streak;
-                    streak >= RELEASE_RECOVERY_MOVES
-                } else {
-                    if press.read().empty_held_moves != 0 {
-                        press.write().empty_held_moves = 0;
-                    }
-                    false
-                };
-                let event = if released {
-                    GestureEvent::Up { at, pointer_id: pid }
-                } else {
-                    GestureEvent::Move { at, pointer_id: pid }
-                };
-                match step(event, activation_threshold) {
-                    GestureEffect::Begin { at, .. } => begin_drag.call(at),
-                    GestureEffect::Track { at } => {
-                        let Some(id) = *session.read() else {
-                            return;
-                        };
-                        dnd.update_pointer(at);
-                        if !dnd.is_session(id) {
+                let mut dnd = dnd;
+                spawn(async move {
+                    if let Ok(r) = m.get_client_rect().await {
+                        if !press
+                            .try_read()
+                            .is_ok_and(|p| p.measure_generation == measurement_generation)
+                        {
                             return;
                         }
-                        let proposed = effective_effect(effect, current_mods);
-                        dnd.set_proposed_effect(proposed);
-                        update_drag_hover(registry, &mut dnd, membership, at, proposed);
-                    }
-                    GestureEffect::Drop { at: point } => finish_drop(point),
-                    _ => {}
-                }
-            },
-            onpointerup: move |evt: PointerEvent| {
-                let Some(owner_pid) = active_pointer_id(*phase.peek()) else {
-                    return;
-                };
-                let pid = PointerId(evt.pointer_id());
-                if pid != owner_pid {
-                    return;
-                }
-                let current_mods = evt.modifiers();
-                if press.read().mods != current_mods {
-                    press.write().mods = current_mods;
-                }
-                if let Some(joined) = membership {
-                    joined.world.update_modifiers(current_mods);
-                }
-                let GestureEffect::Drop { at: point } = step(
-                    GestureEvent::Up { at: pointer_client(&evt), pointer_id: pid },
-                    activation_threshold,
-                ) else {
-                    return;
-                };
-                finish_drop(point);
-            },
-            onpointercancel: move |evt: PointerEvent| {
-                if active_pointer_id(*phase.peek()) == Some(PointerId(evt.pointer_id())) {
-                    abort_pointer.call(CancelReason::PointerCancelled);
-                }
-            },
-            onlostpointercapture: move |evt: PointerEvent| {
-                if active_pointer_id(*phase.peek()) == Some(PointerId(evt.pointer_id())) {
-                    abort_pointer.call(CancelReason::PointerCancelled);
-                }
-            },
-            // Capture on early leave so moves/release still arrive; if capture fails,
-            // cancel so a later hover cannot start a drag with no button held.
-            onpointerleave: move |evt: PointerEvent| {
-                if let GesturePhase::Pressed { pointer_id, .. } = *phase.peek() {
-                    if pointer_id == PointerId(evt.pointer_id()) && !*captured.peek() {
-                        let mounted = node.read().clone();
-                        let held =
-                            mounted.is_some_and(|n| platform::capture_pointer(&n, pointer_id));
-                        if held {
-                            captured.set(true);
-                        } else {
-                            let _ = step(GestureEvent::Cancel, activation_threshold);
-                        }
-                    }
-                }
-            },
-            onclick: move |evt: MouseEvent| {
-                if *swallow_click.read() {
-                    swallow_click.set(false);
-                    evt.prevent_default();
-                    evt.stop_propagation();
-                }
-            },
-            onfocus: move |_| has_focus.set(true),
-            onblur: move |_| {
-                has_focus.set(false);
-                cancel_keyboard_drag.call(CancelReason::User);
-            },
-            // `touch-action` is only checked at gesture start; `prevent_default()` on
-            // non-passive `touchmove` keeps the browser from starting a pan mid-drag.
-            ontouchmove: move |evt: TouchEvent| {
-                if evt.touches().len() > 1 {
-                    if *phase.peek() != GesturePhase::Idle
-                        && press.read().kind == PointerKind::Touch
-                    {
-                        abort_pointer.call(CancelReason::PointerCancelled);
-                    }
-                    return;
-                }
-                if matches!(*phase.peek(), GesturePhase::Dragging { .. }) {
-                    evt.prevent_default();
-                }
-            },
-            // Suppress Android's long-press context menu during an active gesture.
-            oncontextmenu: move |evt: Event<MouseData>| {
-                if !matches!(*phase.peek(), GesturePhase::Idle) {
-                    evt.prevent_default();
-                }
-            },
-            // --- keyboard interaction ---------------------------------
-            tabindex,
-            role: if surface { Some("button") } else { None },
-            aria_roledescription: if surface { Some("draggable") } else { None },
-            onkeydown: move |evt: KeyboardEvent| {
-                // Disarm stale pointer click suppression so Enter/Space on inner buttons still clicks.
-                if *swallow_click.read() {
-                    swallow_click.set(false);
-                }
-                let from_handle = *pending_activation.read() == PendingActivation::Keyboard;
-                if from_handle {
-                    pending_activation.set(PendingActivation::None);
-                }
-                if disabled || evt.is_composing() || !evt.default_action_enabled() {
-                    return;
-                }
-                if is_manual_activation || (uses_handle && !from_handle) {
-                    return;
-                }
-                if !from_handle && !*has_focus.read() {
-                    return;
-                }
-                let registry = registry;
-                let key = evt.key();
-                let is_activate = crate::a11y::is_activation_key(&key);
-                // Ignore key-repeat so holding Enter/Space cannot pick up and immediately drop.
-                if is_activate && evt.is_auto_repeating() {
-                    evt.prevent_default();
-                    return;
-                }
-                let kb_drag = dnd.dragging_peek()
-                    && dnd.mode_peek() == DragMode::Keyboard
-                    && dnd.drag_id_peek() == Some(drag_id);
-
-                if !dnd.dragging_peek() && is_activate {
-                    evt.prevent_default();
-                    evt.stop_propagation();
-                    let id = dnd.start_tracked_with_metadata(
-                        drag_id,
-                        DragStart::new(kb_payload.clone(), Point::default())
-                            .with_source(zone)
-                            .with_effect(effect)
-                            .with_mode(DragMode::Keyboard),
-                        source_completion,
-                    );
-                    if !dnd.is_session(id)
-                        || !dnd.dragging_peek()
-                        || dnd.drag_id_peek() != Some(drag_id)
-                        || dnd.mode_peek() != DragMode::Keyboard
-                    {
-                        return;
-                    }
-                    session.set(Some(id));
-                    if let Some(joined) = membership {
-                        joined.world.begin_from(joined.key);
-                    }
-                    // Refresh rects so arrow-key order follows visual layout.
-                    registry.refresh_rects();
-                    let name = kb_label.clone().unwrap_or_else(|| (strings.item)());
-                    dnd.announce((strings.picked_up)(&name));
-                    if let Some(h) = &on_drag_start {
-                        h.call(());
-                    }
-                    return;
-                }
-
-                if !kb_drag {
-                    return;
-                }
-
-                let active_effect = dnd.effect_peek();
-
-                let nav = nav_key(&key, registry.direction());
-                if let (Some(nav), Some(p)) = (nav, dnd.payload_peek()) {
-                    evt.prevent_default();
-                    evt.stop_propagation();
-                    let over = dnd.over_peek();
-                    let query = drop_query(&dnd, p, active_effect);
-                    let next = match nav {
-                        NavKey::Next => registry.step_sibling_query(over, &query, Step::Next),
-                        NavKey::Prev => registry.step_sibling_query(over, &query, Step::Prev),
-                        NavKey::Descend => over
-                            .and_then(|z| registry.first_child_query(z, &query))
-                            .or_else(|| registry.step_sibling_query(over, &query, Step::Next)),
-                        NavKey::Ascend => over
-                            .and_then(|z| registry.ascend(z))
-                            .or_else(|| registry.step_sibling_query(over, &query, Step::Prev)),
-                    };
-                    if let Some(next) = next {
-                        match membership {
-                            Some(joined) => joined.enter(joined.location(next)),
-                            None => dnd.enter(next),
-                        }
-                        let record = registry.get(next);
-                        let name = record
-                            .as_ref()
-                            .and_then(|z| z.label.clone())
-                            .unwrap_or_else(|| (strings.zone)(next));
-                        let inside = record
-                            .as_ref()
-                            .and_then(|z| z.parent)
-                            .and_then(|pid| registry.get(pid))
-                            .and_then(|pz| pz.label);
-                        match inside {
-                            Some(parent) => dnd.announce((strings.over_inside)(&name, &parent)),
-                            None => dnd.announce((strings.over)(&name)),
-                        }
-                    } else {
-                        dnd.announce((strings.no_targets)());
-                    }
-                    return;
-                }
-
-                if is_activate {
-                    evt.prevent_default();
-                    evt.stop_propagation();
-                    // Guard against a custom source entering an id outside this registry.
-                    let target = dnd.over_peek().filter(|z| registry.contains(*z)).or_else(|| {
-                        dnd.payload_peek().and_then(|payload| {
-                            let query = drop_query(&dnd, payload, active_effect);
-                            registry.step_zone_query(None, &query, Step::Next)
-                        })
-                    });
-                    let Some(target) = target else {
-                        dnd.announce((strings.no_target_selected)());
-                        return;
-                    };
-                    if let Some(record) = registry.get(target) {
-                        if let Some(payload) = dnd.payload_peek() {
-                            let client = keyboard_drop_points(registry.cached_rect(target));
-                            let active_session = session.try_read().ok().and_then(|s| *s);
-                            let delivery = deliver_to(target, client, active_effect);
-                            if !delivery.is_delivered() {
-                                if delivery == DropDelivery::Rejected {
-                                    dnd.announce((strings.no_target_selected)());
-                                }
+                        let rect = Rect::new(r.origin.x, r.origin.y, r.size.width, r.size.height);
+                        let grab = grab_offset_from_rect(client_at, rect, fallback_offset);
+                        {
+                            let Ok(mut p) = press.try_write() else {
                                 return;
-                            }
-                            if !dnd.dragging_peek() {
-                                dnd.request_refocus(payload);
-                            }
-                            let name = record
-                                .label
-                                .unwrap_or_else(|| (strings.zone)(target));
-                            dnd.announce((strings.dropped_in)(&name));
-                            if active_session.is_none() {
-                                if let Some(h) = &on_drag_end {
-                                    h.call(DragCompletion::Dropped);
-                                }
+                            };
+                            p.rect = Some(rect);
+                            p.offset = grab;
+                        }
+                        let active_id = session.try_read().ok().and_then(|s| *s);
+                        if let Some(active_id) = active_id {
+                            if dnd.alive() && dnd.is_session(active_id) {
+                                dnd.set_source_rect(Some(rect));
+                                dnd.set_grab(grab);
                             }
                         }
                     }
-                    return;
-                }
+                });
+            }
+        } else {
+            let mut p = press.write();
+            p.rect = None;
+            p.offset = fallback_offset;
+        }
+        let _ = step(
+            GestureEvent::Down {
+                at: client_at,
+                pointer_id: pid,
+            },
+            activation_threshold,
+        );
+        let legacy_touch_hold =
+            !has_activation_delay && touch == TouchSense::Auto && kind != PointerKind::Mouse;
+        if (has_activation_delay || legacy_touch_hold)
+            && matches!(*phase.peek(), GesturePhase::Pressed { pointer_id, .. } if pointer_id == pid)
+        {
+            hold_pid.set(Some(pid));
+        }
+    });
 
-                if matches!(key, Key::Escape) {
-                    evt.prevent_default();
-                    evt.stop_propagation();
-                    cancel_keyboard_drag.call(CancelReason::User);
+    let on_pointer_move = use_callback(move |evt: PointerEvent| {
+        let current_phase = *phase.peek();
+        let Some(owner_pid) = active_pointer_id(current_phase) else {
+            return;
+        };
+        let pid = PointerId(evt.pointer_id());
+        if pid != owner_pid {
+            return;
+        }
+        let at = pointer_client(&evt);
+        if let GesturePhase::Pressed { origin, .. } = current_phase {
+            let travel = origin.distance_to(at);
+            let max_travel = {
+                let current_max = press.read().max_travel;
+                if travel > current_max {
+                    press.write().max_travel = travel;
+                    travel
+                } else {
+                    current_max
                 }
-            },
-            onfocusout: move |_| {
-                has_focus.set(false);
-                cancel_keyboard_drag.call(CancelReason::User);
-            },
-            ..attributes,
-            // Pointer-capture substitute: bubbles off-element pointer events to the
-            // handlers above when native capture is unavailable; gated on
-            // `dnd.dragging()` so external completion never strands an input shield.
-            if matches!(phase(), GesturePhase::Dragging { .. }) && dnd.dragging() && !captured() {
-                div {
-                    style: "position: fixed; inset: 0; z-index: {CAPTURE_SHIELD_Z_INDEX}; touch-action: none;",
-                    aria_hidden: true,
+            };
+            if let Some(constraint) = &activation_constraint {
+                if constraint.exceeded_delay_tolerance(max_travel, 0.0) {
+                    hold_pid.set(None);
+                    if constraint.distance().is_none() {
+                        let _ = step(GestureEvent::Cancel, activation_threshold);
+                        return;
+                    }
                 }
             }
-            if let Some(pid) = hold_pid() {
-                if activation_delays.is_empty() {
-                    HoldTimer {
-                        pointer_id: pid,
-                        delay: HOLD_DELAY,
-                        on_hold: move |pid| {
-                            if let GestureEffect::Begin { at, .. } =
-                                step(GestureEvent::Hold { pointer_id: pid }, activation_threshold)
-                            {
-                                begin_drag.call(at);
-                            }
-                        },
-                    }
+        }
+        let current_mods = evt.modifiers();
+        if press.read().mods != current_mods {
+            press.write().mods = current_mods;
+        }
+        if let Some(joined) = membership {
+            joined.world.update_modifiers(current_mods);
+        }
+        let released = if matches!(*phase.peek(), GesturePhase::Dragging { .. })
+            && evt.held_buttons().is_empty()
+        {
+            let streak = press.read().empty_held_moves.saturating_add(1);
+            press.write().empty_held_moves = streak;
+            streak >= RELEASE_RECOVERY_MOVES
+        } else {
+            if press.read().empty_held_moves != 0 {
+                press.write().empty_held_moves = 0;
+            }
+            false
+        };
+        let event = if released {
+            GestureEvent::Up {
+                at,
+                pointer_id: pid,
+            }
+        } else {
+            GestureEvent::Move {
+                at,
+                pointer_id: pid,
+            }
+        };
+        match step(event, activation_threshold) {
+            GestureEffect::Begin { at, .. } => begin_drag.call(at),
+            GestureEffect::Track { at } => {
+                let Some(id) = *session.read() else {
+                    return;
+                };
+                dnd.update_pointer(at);
+                if !dnd.is_session(id) {
+                    return;
+                }
+                let proposed = effective_effect(effect, current_mods);
+                dnd.set_proposed_effect(proposed);
+                update_drag_hover(registry, &mut dnd, membership, at, proposed);
+            }
+            GestureEffect::Drop { at: point } => finish_drop(point),
+            _ => {}
+        }
+    });
+
+    let on_pointer_up = use_callback(move |evt: PointerEvent| {
+        let Some(owner_pid) = active_pointer_id(*phase.peek()) else {
+            return;
+        };
+        let pid = PointerId(evt.pointer_id());
+        if pid != owner_pid {
+            return;
+        }
+        let current_mods = evt.modifiers();
+        if press.read().mods != current_mods {
+            press.write().mods = current_mods;
+        }
+        if let Some(joined) = membership {
+            joined.world.update_modifiers(current_mods);
+        }
+        let GestureEffect::Drop { at: point } = step(
+            GestureEvent::Up {
+                at: pointer_client(&evt),
+                pointer_id: pid,
+            },
+            activation_threshold,
+        ) else {
+            return;
+        };
+        finish_drop(point);
+    });
+
+    let on_pointer_cancel = use_callback(move |evt: PointerEvent| {
+        if active_pointer_id(*phase.peek()) == Some(PointerId(evt.pointer_id())) {
+            abort_pointer.call(CancelReason::PointerCancelled);
+        }
+    });
+
+    let on_lost_pointer_capture = use_callback(move |evt: PointerEvent| {
+        if active_pointer_id(*phase.peek()) == Some(PointerId(evt.pointer_id())) {
+            abort_pointer.call(CancelReason::PointerCancelled);
+        }
+    });
+
+    // Capture on early leave so moves/release still arrive; if capture fails,
+    // cancel so a later hover cannot start a drag with no button held.
+    let on_pointer_leave = use_callback(move |evt: PointerEvent| {
+        if let GesturePhase::Pressed { pointer_id, .. } = *phase.peek() {
+            if pointer_id == PointerId(evt.pointer_id()) && !*captured.peek() {
+                let mounted = node.read().clone();
+                let held = mounted.is_some_and(|n| platform::capture_pointer(&n, pointer_id));
+                if held {
+                    captured.set(true);
                 } else {
-                    for (timer_index, (duration, tolerance)) in
-                        activation_delays.iter().copied().enumerate()
-                    {
-                        HoldTimer {
-                            key: "{timer_index}-{duration.as_millis()}",
-                            pointer_id: pid,
-                            delay: duration,
-                            on_hold: move |pid| {
-                                if press.read().max_travel <= tolerance {
-                                    if let GestureEffect::Begin { at, .. } = step(
-                                        GestureEvent::Hold { pointer_id: pid },
-                                        activation_threshold,
-                                    ) {
-                                        begin_drag.call(at);
-                                    }
-                                }
-                            },
+                    let _ = step(GestureEvent::Cancel, activation_threshold);
+                }
+            }
+        }
+    });
+
+    let on_click = use_callback(move |evt: MouseEvent| {
+        if *swallow_click.read() {
+            swallow_click.set(false);
+            evt.prevent_default();
+            evt.stop_propagation();
+        }
+    });
+
+    let on_focus = use_callback(move |_: FocusEvent| {
+        has_focus.set(true);
+    });
+
+    let on_blur = use_callback(move |_: FocusEvent| {
+        has_focus.set(false);
+        cancel_keyboard_drag.call(CancelReason::User);
+    });
+
+    // `touch-action` is only checked at gesture start; `prevent_default()` on
+    // non-passive `touchmove` keeps the browser from starting a pan mid-drag.
+    let on_touch_move = use_callback(move |evt: TouchEvent| {
+        if evt.touches().len() > 1 {
+            if *phase.peek() != GesturePhase::Idle && press.read().kind == PointerKind::Touch {
+                abort_pointer.call(CancelReason::PointerCancelled);
+            }
+            return;
+        }
+        if matches!(*phase.peek(), GesturePhase::Dragging { .. }) {
+            evt.prevent_default();
+        }
+    });
+
+    // Suppress Android's long-press context menu during an active gesture.
+    let on_context_menu = use_callback(move |evt: MouseEvent| {
+        if !matches!(*phase.peek(), GesturePhase::Idle) {
+            evt.prevent_default();
+        }
+    });
+
+    let on_key_down = use_callback(move |evt: KeyboardEvent| {
+        // Disarm stale pointer click suppression so Enter/Space on inner buttons still clicks.
+        if *swallow_click.read() {
+            swallow_click.set(false);
+        }
+        let from_handle = *pending_activation.read() == PendingActivation::Keyboard;
+        if from_handle {
+            pending_activation.set(PendingActivation::None);
+        }
+        if disabled || evt.is_composing() || !evt.default_action_enabled() {
+            return;
+        }
+        if is_manual_activation || (uses_handle && !from_handle) {
+            return;
+        }
+        if !from_handle && !*has_focus.read() {
+            return;
+        }
+        let registry = registry;
+        let key = evt.key();
+        let is_activate = crate::a11y::is_activation_key(&key);
+        // Ignore key-repeat so holding Enter/Space cannot pick up and immediately drop.
+        if is_activate && evt.is_auto_repeating() {
+            evt.prevent_default();
+            return;
+        }
+        let kb_drag = dnd.dragging_peek()
+            && dnd.mode_peek() == DragMode::Keyboard
+            && dnd.drag_id_peek() == Some(drag_id);
+
+        if !dnd.dragging_peek() && is_activate {
+            evt.prevent_default();
+            evt.stop_propagation();
+            let id = dnd.start_tracked_with_metadata(
+                drag_id,
+                DragStart::new(kb_payload.clone(), Point::default())
+                    .with_source(zone)
+                    .with_effect(effect)
+                    .with_mode(DragMode::Keyboard),
+                source_completion,
+            );
+            if !dnd.is_session(id)
+                || !dnd.dragging_peek()
+                || dnd.drag_id_peek() != Some(drag_id)
+                || dnd.mode_peek() != DragMode::Keyboard
+            {
+                return;
+            }
+            session.set(Some(id));
+            if let Some(joined) = membership {
+                joined.world.begin_from(joined.key);
+            }
+            // Refresh rects so arrow-key order follows visual layout.
+            registry.refresh_rects();
+            let name = kb_label.clone().unwrap_or_else(|| (strings.item)());
+            dnd.announce((strings.picked_up)(&name));
+            if let Some(h) = &on_drag_start {
+                h.call(());
+            }
+            return;
+        }
+
+        if !kb_drag {
+            return;
+        }
+
+        let active_effect = dnd.effect_peek();
+
+        let nav = nav_key(&key, registry.direction());
+        if let (Some(nav), Some(p)) = (nav, dnd.payload_peek()) {
+            evt.prevent_default();
+            evt.stop_propagation();
+            let over = dnd.over_peek();
+            let query = drop_query(&dnd, p, active_effect);
+            let next = match nav {
+                NavKey::Next => registry.step_sibling_query(over, &query, Step::Next),
+                NavKey::Prev => registry.step_sibling_query(over, &query, Step::Prev),
+                NavKey::Descend => over
+                    .and_then(|z| registry.first_child_query(z, &query))
+                    .or_else(|| registry.step_sibling_query(over, &query, Step::Next)),
+                NavKey::Ascend => over
+                    .and_then(|z| registry.ascend(z))
+                    .or_else(|| registry.step_sibling_query(over, &query, Step::Prev)),
+            };
+            if let Some(next) = next {
+                match membership {
+                    Some(joined) => joined.enter(joined.location(next)),
+                    None => dnd.enter(next),
+                }
+                let record = registry.get(next);
+                let name = record
+                    .as_ref()
+                    .and_then(|z| z.label.clone())
+                    .unwrap_or_else(|| (strings.zone)(next));
+                let inside = record
+                    .as_ref()
+                    .and_then(|z| z.parent)
+                    .and_then(|pid| registry.get(pid))
+                    .and_then(|pz| pz.label);
+                match inside {
+                    Some(parent) => dnd.announce((strings.over_inside)(&name, &parent)),
+                    None => dnd.announce((strings.over)(&name)),
+                }
+            } else {
+                dnd.announce((strings.no_targets)());
+            }
+            return;
+        }
+
+        if is_activate {
+            evt.prevent_default();
+            evt.stop_propagation();
+            // Guard against a custom source entering an id outside this registry.
+            let target = dnd
+                .over_peek()
+                .filter(|z| registry.contains(*z))
+                .or_else(|| {
+                    dnd.payload_peek().and_then(|payload| {
+                        let query = drop_query(&dnd, payload, active_effect);
+                        registry.step_zone_query(None, &query, Step::Next)
+                    })
+                });
+            let Some(target) = target else {
+                dnd.announce((strings.no_target_selected)());
+                return;
+            };
+            if let Some(record) = registry.get(target) {
+                if let Some(payload) = dnd.payload_peek() {
+                    let client = keyboard_drop_points(registry.cached_rect(target));
+                    let active_session = session.try_read().ok().and_then(|s| *s);
+                    let delivery = deliver_to(target, client, active_effect);
+                    if !delivery.is_delivered() {
+                        if delivery == DropDelivery::Rejected {
+                            dnd.announce((strings.no_target_selected)());
+                        }
+                        return;
+                    }
+                    if !dnd.dragging_peek() {
+                        dnd.request_refocus(payload);
+                    }
+                    let name = record.label.unwrap_or_else(|| (strings.zone)(target));
+                    dnd.announce((strings.dropped_in)(&name));
+                    if active_session.is_none() {
+                        if let Some(h) = &on_drag_end {
+                            h.call(DragCompletion::Dropped);
                         }
                     }
                 }
             }
-            {children}
+            return;
+        }
+
+        if matches!(key, Key::Escape) {
+            evt.prevent_default();
+            evt.stop_propagation();
+            cancel_keyboard_drag.call(CancelReason::User);
+        }
+    });
+
+    let on_focus_out = use_callback(move |_: FocusEvent| {
+        has_focus.set(false);
+        cancel_keyboard_drag.call(CancelReason::User);
+    });
+
+    let on_legacy_hold = use_callback(move |pid: PointerId| {
+        if let GestureEffect::Begin { at, .. } =
+            step(GestureEvent::Hold { pointer_id: pid }, activation_threshold)
+        {
+            begin_drag.call(at);
+        }
+    });
+
+    let on_constraint_hold = use_callback(move |(pid, tolerance): (PointerId, f64)| {
+        if press.read().max_travel <= tolerance {
+            if let GestureEffect::Begin { at, .. } =
+                step(GestureEvent::Hold { pointer_id: pid }, activation_threshold)
+            {
+                begin_drag.call(at);
+            }
+        }
+    });
+
+    let dnd_dragging = dnd.dragging();
+    let is_dragging = dnd_dragging
+        && (dnd.drag_id() == Some(drag_id)
+            || (!dnd.has_explicit_drag_id() && dnd.payload().as_ref() == Some(&attr_payload)));
+    let show_shield =
+        matches!(phase(), GesturePhase::Dragging { .. }) && dnd_dragging && !captured();
+    let active_hold_pid = hold_pid();
+
+    DraggableAttrs {
+        drag_id,
+        dragging: is_dragging,
+        disabled,
+        surface,
+        base_style: touch_style(touch),
+        show_shield,
+        hold_pid: active_hold_pid,
+        activation_delays,
+        on_legacy_hold,
+        on_constraint_hold,
+        on_mounted_cb,
+        on_pointer_down,
+        on_pointer_move,
+        on_pointer_up,
+        on_pointer_cancel,
+        on_lost_pointer_capture,
+        on_pointer_leave,
+        on_click,
+        on_focus,
+        on_blur,
+        on_touch_move,
+        on_context_menu,
+        on_key_down,
+        on_focus_out,
+    }
+}
+
+/// Wraps its children in a focusable pointer/keyboard drag source and pushes
+/// `payload` into the shared context on drag start.
+///
+/// Forwarded attributes apply to the wrapper element (defaults to `div`; set
+/// `as_tag` for semantic elements such as `li` or `tr`). Sets
+/// `data-dragging="true"` while this source's drag is in flight and
+/// `data-disabled="true"` when `disabled`; both attributes are omitted
+/// otherwise.
+#[component]
+pub fn Draggable<T: DndPayload>(
+    /// The value delivered to whichever `DropZone` receives this drag.
+    payload: T,
+    /// Stable source identity. Auto-generated once per mounted draggable.
+    #[props(default)]
+    drag_id: Option<DragId>,
+    /// The zone this item currently lives in (reported in `DropOutcome::from`).
+    #[props(default)]
+    zone: Option<ZoneId>,
+    /// Drop effect. Defaults to `Move`.
+    #[props(default)]
+    effect: DropEffect,
+    /// Disable dragging without unmounting.
+    #[props(default)]
+    disabled: bool,
+    /// Composable activation policy (defaults to 8 px surface distance).
+    #[props(default)]
+    activation: ActivationPolicy,
+    /// Touch scroll-vs-drag policy ([`TouchSense::Auto`] default; pens follow
+    /// touch rules, mice are unaffected).
+    #[props(default)]
+    touch: TouchSense,
+    /// Human label used in screen-reader announcements ("Picked up {label}").
+    #[props(default)]
+    label: Option<String>,
+    /// HTML element tag to render (defaults to [`ElementTag::Div`]).
+    #[props(default)]
+    as_tag: ElementTag,
+    /// Fired when a drag begins.
+    #[props(default)]
+    on_drag_start: Option<EventHandler<()>>,
+    /// Fired when the drag ends with a [`DragCompletion`] (`Dropped` or
+    /// `Cancelled(CancelReason)`).
+    #[props(default)]
+    on_drag_end: Option<EventHandler<DragCompletion>>,
+    #[props(extends = div, extends = GlobalAttributes)] attributes: Vec<Attribute>,
+    children: Element,
+) -> Element {
+    let auto_drag_id = use_hook(DragId::auto);
+    let drag_id = drag_id.unwrap_or(auto_drag_id);
+    rsx! {
+        for keyed_drag_id in [drag_id] {
+            DraggableInstance::<T> {
+                key: "{keyed_drag_id}",
+                payload: payload.clone(),
+                drag_id: keyed_drag_id,
+                zone,
+                effect,
+                disabled,
+                activation: activation.clone(),
+                touch,
+                label: label.clone(),
+                as_tag,
+                on_drag_start,
+                on_drag_end,
+                attributes: attributes.clone(),
+                {children.clone()}
+            }
         }
     }
+}
+
+#[component]
+fn DraggableInstance<T: DndPayload>(
+    payload: T,
+    drag_id: DragId,
+    zone: Option<ZoneId>,
+    effect: DropEffect,
+    disabled: bool,
+    activation: ActivationPolicy,
+    touch: TouchSense,
+    label: Option<String>,
+    as_tag: ElementTag,
+    on_drag_start: Option<EventHandler<()>>,
+    on_drag_end: Option<EventHandler<DragCompletion>>,
+    attributes: Vec<Attribute>,
+    children: Element,
+) -> Element {
+    let drag = use_draggable_attrs(DraggableOptions {
+        payload,
+        drag_id: Some(drag_id),
+        zone,
+        effect,
+        disabled,
+        activation,
+        touch,
+        label,
+        on_drag_start,
+        on_drag_end,
+    });
+    let mut attributes = attributes;
+    let custom_tabindex = take_attribute(&mut attributes, "tabindex");
+    super::protect_attributes(
+        &mut attributes,
+        &[
+            "data-dragging",
+            "data-disabled",
+            "onmounted",
+            "onpointerdown",
+            "onpointermove",
+            "onpointerup",
+            "onpointercancel",
+            "onlostpointercapture",
+            "onpointerleave",
+            "onclick",
+            "onfocus",
+            "onblur",
+            "ontouchmove",
+            "oncontextmenu",
+            "role",
+            "aria-roledescription",
+            "onkeydown",
+            "onfocusout",
+        ],
+    );
+    let style = merge_style_invariant_last(
+        &mut attributes,
+        drag.base_style(),
+        &[
+            "touch-action",
+            "user-select",
+            "-webkit-user-select",
+            "-webkit-touch-callout",
+        ],
+    );
+    let mut merged_attrs = drag.attrs_without_mounted_or_style();
+    if let Some(tabindex) = custom_tabindex {
+        if let Some(slot) = merged_attrs.iter_mut().find(|attr| attr.name == "tabindex") {
+            slot.value = tabindex;
+        } else {
+            merged_attrs.push(Attribute::new("tabindex", tabindex, None, false));
+        }
+    }
+    merged_attrs.push(Attribute::new("style", style, None, false));
+    let on_mounted = drag.on_mounted_cb;
+    merged_attrs.push(dioxus::html::events::onmounted(
+        move |evt: Event<MountedData>| {
+            on_mounted.call(evt.data());
+        },
+    ));
+    merged_attrs.extend(attributes);
+    merged_attrs.sort_by_key(|attr| (attr.name, attr.namespace));
+    let aux = drag.aux_for_tag(as_tag);
+
+    super::render_element_tag!(
+        as_tag,
+        ..merged_attrs,
+        {aux}
+        {children}
+    )
 }
 
 #[cfg(test)]
@@ -1242,5 +1689,454 @@ mod tests {
             ),
             child_relative_fallback
         );
+    }
+
+    #[test]
+    fn draggable_as_tag_and_headless_hook_render_semantic_elements() {
+        use crate::core::DndProvider;
+
+        #[component]
+        fn HeadlessCard() -> Element {
+            let drag = use_draggable_attrs(
+                DraggableOptions::new(9u8)
+                    .with_drag_id(DragId::new(77))
+                    .with_label("card"),
+            );
+            assert_eq!(drag.drag_id, DragId::new(77));
+            assert!(!drag.dragging);
+            assert!(!drag.disabled);
+            rsx! {
+                article {
+                    ..drag.attrs(),
+                    {drag.aux()}
+                    "headless-card"
+                }
+            }
+        }
+
+        fn app() -> Element {
+            rsx! {
+                DndProvider::<u8> {
+                    table {
+                        tbody {
+                            Draggable::<u8> {
+                                payload: 1u8,
+                                as_tag: ElementTag::Tr,
+                                td { "table-row" }
+                            }
+                        }
+                    }
+                    ul {
+                        Draggable::<u8> {
+                            payload: 2u8,
+                            as_tag: ElementTag::Li,
+                            "list-row"
+                        }
+                    }
+                    HeadlessCard {}
+                }
+            }
+        }
+
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("<tr"), "expected <tr> tag: {html}");
+        assert!(html.contains("<li"), "expected <li> tag: {html}");
+        assert!(html.contains("<article"), "expected <article> tag: {html}");
+        assert!(
+            html.contains(r#"aria-roledescription="draggable""#),
+            "headless draggable must emit accessibility attributes: {html}"
+        );
+    }
+
+    #[test]
+    fn tr_draggable_uses_td_capture_shield_and_headless_pointer_drag_delivers_drop() {
+        use std::cell::Cell;
+        use std::collections::HashMap;
+
+        use dioxus::core::{ElementId, Event as CoreEvent, WriteMutations};
+        use dioxus::html::geometry::{ClientPoint, ElementPoint, PagePoint, ScreenPoint};
+        use dioxus::html::input_data::{MouseButton, MouseButtonSet};
+        use dioxus::html::{
+            HasPointerData, InteractionElementOffset, InteractionLocation, ModifiersInteraction,
+            PlatformEventData, PointerInteraction,
+        };
+
+        use crate::core::components::{use_drop_zone_attrs, DropZoneOptions};
+        use crate::core::{DndProvider, DropOutcome, ZoneRegistry};
+
+        #[derive(Default)]
+        struct IdTracker {
+            by_id: HashMap<String, ElementId>,
+        }
+        impl WriteMutations for IdTracker {
+            fn append_children(&mut self, _: ElementId, _: usize) {}
+            fn assign_node_id(&mut self, _: &'static [u8], _: ElementId) {}
+            fn create_placeholder(&mut self, _: ElementId) {}
+            fn create_text_node(&mut self, _: &str, _: ElementId) {}
+            fn load_template(&mut self, _: dioxus::core::Template, _: usize, _: ElementId) {}
+            fn replace_node_with(&mut self, _: ElementId, _: usize) {}
+            fn replace_placeholder_with_nodes(&mut self, _: &'static [u8], _: usize) {}
+            fn insert_nodes_after(&mut self, _: ElementId, _: usize) {}
+            fn insert_nodes_before(&mut self, _: ElementId, _: usize) {}
+            fn set_attribute(
+                &mut self,
+                name: &'static str,
+                _: Option<&'static str>,
+                value: &AttributeValue,
+                id: ElementId,
+            ) {
+                if name == "id" {
+                    if let AttributeValue::Text(text) = value {
+                        self.by_id.insert(text.clone(), id);
+                    }
+                }
+            }
+            fn set_node_text(&mut self, _: &str, _: ElementId) {}
+            fn create_event_listener(&mut self, _: &'static str, _: ElementId) {}
+            fn remove_event_listener(&mut self, _: &'static str, _: ElementId) {}
+            fn remove_node(&mut self, _: ElementId) {}
+            fn push_root(&mut self, _: ElementId) {}
+        }
+
+        #[derive(Clone)]
+        struct SimPointer {
+            client: Point,
+            held: MouseButtonSet,
+            trigger: Option<MouseButton>,
+        }
+        impl InteractionLocation for SimPointer {
+            fn client_coordinates(&self) -> ClientPoint {
+                ClientPoint::new(self.client.x, self.client.y)
+            }
+            fn screen_coordinates(&self) -> ScreenPoint {
+                ScreenPoint::new(self.client.x, self.client.y)
+            }
+            fn page_coordinates(&self) -> PagePoint {
+                PagePoint::new(self.client.x, self.client.y)
+            }
+        }
+        impl InteractionElementOffset for SimPointer {
+            fn element_coordinates(&self) -> ElementPoint {
+                ElementPoint::new(0.0, 0.0)
+            }
+        }
+        impl ModifiersInteraction for SimPointer {
+            fn modifiers(&self) -> Modifiers {
+                Modifiers::empty()
+            }
+        }
+        impl PointerInteraction for SimPointer {
+            fn held_buttons(&self) -> MouseButtonSet {
+                self.held
+            }
+            fn trigger_button(&self) -> Option<MouseButton> {
+                self.trigger
+            }
+        }
+        impl HasPointerData for SimPointer {
+            fn pointer_id(&self) -> i32 {
+                1
+            }
+            fn width(&self) -> f64 {
+                1.0
+            }
+            fn height(&self) -> f64 {
+                1.0
+            }
+            fn pressure(&self) -> f32 {
+                0.5
+            }
+            fn tangential_pressure(&self) -> f32 {
+                0.0
+            }
+            fn tilt_x(&self) -> i32 {
+                0
+            }
+            fn tilt_y(&self) -> i32 {
+                0
+            }
+            fn twist(&self) -> i32 {
+                0
+            }
+            fn pointer_type(&self) -> String {
+                "mouse".to_string()
+            }
+            fn is_primary(&self) -> bool {
+                true
+            }
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+        }
+
+        struct SimEventConverter;
+        impl dioxus::html::HtmlEventConverter for SimEventConverter {
+            fn convert_animation_data(&self, _: &PlatformEventData) -> dioxus::html::AnimationData {
+                unimplemented!()
+            }
+            fn convert_before_input_data(
+                &self,
+                _: &PlatformEventData,
+            ) -> dioxus::html::BeforeInputData {
+                unimplemented!()
+            }
+            fn convert_cancel_data(&self, _: &PlatformEventData) -> dioxus::html::CancelData {
+                unimplemented!()
+            }
+            fn convert_clipboard_data(&self, _: &PlatformEventData) -> dioxus::html::ClipboardData {
+                unimplemented!()
+            }
+            fn convert_composition_data(
+                &self,
+                _: &PlatformEventData,
+            ) -> dioxus::html::CompositionData {
+                unimplemented!()
+            }
+            fn convert_drag_data(&self, _: &PlatformEventData) -> dioxus::html::DragData {
+                unimplemented!()
+            }
+            fn convert_focus_data(&self, _: &PlatformEventData) -> dioxus::html::FocusData {
+                unimplemented!()
+            }
+            fn convert_form_data(&self, _: &PlatformEventData) -> dioxus::html::FormData {
+                unimplemented!()
+            }
+            fn convert_image_data(&self, _: &PlatformEventData) -> dioxus::html::ImageData {
+                unimplemented!()
+            }
+            fn convert_keyboard_data(&self, _: &PlatformEventData) -> dioxus::html::KeyboardData {
+                unimplemented!()
+            }
+            fn convert_media_data(&self, _: &PlatformEventData) -> dioxus::html::MediaData {
+                unimplemented!()
+            }
+            fn convert_mounted_data(&self, _: &PlatformEventData) -> MountedData {
+                unimplemented!()
+            }
+            fn convert_mouse_data(&self, _: &PlatformEventData) -> dioxus::html::MouseData {
+                unimplemented!()
+            }
+            fn convert_pointer_data(&self, event: &PlatformEventData) -> dioxus::html::PointerData {
+                let data = event
+                    .downcast::<SimPointer>()
+                    .expect("SimPointer payload")
+                    .clone();
+                dioxus::html::PointerData::new(data)
+            }
+            fn convert_resize_data(&self, _: &PlatformEventData) -> dioxus::html::ResizeData {
+                unimplemented!()
+            }
+            fn convert_scroll_data(&self, _: &PlatformEventData) -> dioxus::html::ScrollData {
+                unimplemented!()
+            }
+            fn convert_selection_data(&self, _: &PlatformEventData) -> dioxus::html::SelectionData {
+                unimplemented!()
+            }
+            fn convert_toggle_data(&self, _: &PlatformEventData) -> dioxus::html::ToggleData {
+                unimplemented!()
+            }
+            fn convert_touch_data(&self, _: &PlatformEventData) -> dioxus::html::TouchData {
+                unimplemented!()
+            }
+            fn convert_transition_data(
+                &self,
+                _: &PlatformEventData,
+            ) -> dioxus::html::TransitionData {
+                unimplemented!()
+            }
+            fn convert_visible_data(&self, _: &PlatformEventData) -> dioxus::html::VisibleData {
+                unimplemented!()
+            }
+            fn convert_wheel_data(&self, _: &PlatformEventData) -> dioxus::html::WheelData {
+                unimplemented!()
+            }
+        }
+
+        fn fire_pointer(dom: &mut VirtualDom, id: ElementId, name: &'static str, data: SimPointer) {
+            static INIT: std::sync::Once = std::sync::Once::new();
+            INIT.call_once(|| {
+                dioxus::html::set_event_converter(Box::new(SimEventConverter));
+            });
+            let evt = CoreEvent::new(
+                Rc::new(PlatformEventData::new(Box::new(data))) as Rc<dyn std::any::Any>,
+                true,
+            );
+            dom.runtime().handle_event(name, evt, id);
+            dom.process_events();
+        }
+
+        #[derive(Clone, Props)]
+        struct SceneProps {
+            dropped: Rc<Cell<u8>>,
+            registry: Rc<Cell<Option<ZoneRegistry<u8>>>>,
+        }
+        impl PartialEq for SceneProps {
+            fn eq(&self, other: &Self) -> bool {
+                Rc::ptr_eq(&self.dropped, &other.dropped)
+                    && Rc::ptr_eq(&self.registry, &other.registry)
+            }
+        }
+
+        #[component]
+        fn HeadlessScene(props: SceneProps) -> Element {
+            let reg = use_zone_registry::<u8>();
+            props.registry.set(Some(reg));
+            let dropped = props.dropped.clone();
+            let zone = use_drop_zone_attrs(
+                DropZoneOptions::<u8>::new(EventHandler::new(move |o: DropOutcome<u8>| {
+                    dropped.set(o.payload);
+                }))
+                .with_id(ZoneId::new(90)),
+            );
+            let drag = use_draggable_attrs(DraggableOptions::new(55u8));
+            let headless_drag_id = "headless-drag";
+            let headless_zone_id = "headless-zone";
+            rsx! {
+                table {
+                    tbody {
+                        Draggable::<u8> {
+                            id: "tr-drag",
+                            payload: 11u8,
+                            as_tag: ElementTag::Tr,
+                            td { "row-cell" }
+                        }
+                    }
+                }
+                article {
+                    id: "{headless_drag_id}",
+                    ..drag.attrs(),
+                    {drag.aux()}
+                    "drag-me"
+                }
+                section {
+                    id: "{headless_zone_id}",
+                    ..zone.attrs(),
+                    "drop-here"
+                }
+            }
+        }
+
+        fn app(props: SceneProps) -> Element {
+            rsx! {
+                DndProvider::<u8> {
+                    HeadlessScene {
+                        dropped: props.dropped,
+                        registry: props.registry,
+                    }
+                }
+            }
+        }
+
+        let dropped = Rc::new(Cell::new(0));
+        let registry_slot = Rc::new(Cell::new(None));
+        let mut dom = VirtualDom::new_with_props(
+            app,
+            SceneProps {
+                dropped: dropped.clone(),
+                registry: registry_slot.clone(),
+            },
+        );
+        let mut ids = IdTracker::default();
+        dom.rebuild(&mut ids);
+        let mut reg = registry_slot.get().expect("registry mounted");
+        dom.in_runtime(|| reg.set_rect(ZoneId::new(90), Rect::new(200.0, 0.0, 100.0, 100.0)));
+
+        let primary_held = MouseButtonSet::from(MouseButton::Primary);
+        let tr_id = *ids.by_id.get("tr-drag").expect("tr draggable id");
+        fire_pointer(
+            &mut dom,
+            tr_id,
+            "pointerdown",
+            SimPointer {
+                client: Point::new(0.0, 0.0),
+                held: primary_held,
+                trigger: Some(MouseButton::Primary),
+            },
+        );
+        fire_pointer(
+            &mut dom,
+            tr_id,
+            "pointermove",
+            SimPointer {
+                client: Point::new(20.0, 0.0),
+                held: primary_held,
+                trigger: None,
+            },
+        );
+        dom.render_immediate(&mut ids);
+        let html_tr_dragging = dioxus_ssr::render(&dom);
+        assert!(
+            html_tr_dragging.contains(r#"data-dragging="true""#),
+            "{html_tr_dragging}"
+        );
+        assert!(
+            html_tr_dragging.contains("<td") && html_tr_dragging.contains("z-index: 9998"),
+            "tr draggable must render td capture shield: {html_tr_dragging}"
+        );
+        // Cancel the tr drag by releasing outside.
+        fire_pointer(
+            &mut dom,
+            tr_id,
+            "pointerup",
+            SimPointer {
+                client: Point::new(500.0, 500.0),
+                held: MouseButtonSet::empty(),
+                trigger: Some(MouseButton::Primary),
+            },
+        );
+        dom.render_immediate(&mut ids);
+
+        // Now run a full headless pointer drag from `use_draggable_attrs` into `use_drop_zone_attrs`.
+        let headless_id = *ids.by_id.get("headless-drag").expect("headless drag id");
+        fire_pointer(
+            &mut dom,
+            headless_id,
+            "pointerdown",
+            SimPointer {
+                client: Point::new(0.0, 0.0),
+                held: primary_held,
+                trigger: Some(MouseButton::Primary),
+            },
+        );
+        fire_pointer(
+            &mut dom,
+            headless_id,
+            "pointermove",
+            SimPointer {
+                client: Point::new(25.0, 0.0),
+                held: primary_held,
+                trigger: None,
+            },
+        );
+        fire_pointer(
+            &mut dom,
+            headless_id,
+            "pointermove",
+            SimPointer {
+                client: Point::new(250.0, 50.0),
+                held: primary_held,
+                trigger: None,
+            },
+        );
+        dom.render_immediate(&mut ids);
+        let html_over = dioxus_ssr::render(&dom);
+        assert!(
+            html_over.contains(r#"data-over="true""#),
+            "headless zone must highlight on hover: {html_over}"
+        );
+        fire_pointer(
+            &mut dom,
+            headless_id,
+            "pointerup",
+            SimPointer {
+                client: Point::new(250.0, 50.0),
+                held: MouseButtonSet::empty(),
+                trigger: Some(MouseButton::Primary),
+            },
+        );
+        dom.render_immediate(&mut ids);
+        assert_eq!(dropped.get(), 55);
     }
 }

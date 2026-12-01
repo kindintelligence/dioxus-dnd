@@ -14,12 +14,15 @@ use crate::a11y::use_reduced_motion_css;
 use crate::core::activation::DEFAULT_DRAG_THRESHOLD_PX;
 use crate::core::components::{merge_style_user_last, pointer_client, primary_press};
 use crate::core::hooks::use_rect_refresh_thunk;
-use crate::core::{platform, GestureEffect, GestureEvent, GesturePhase, Point, PointerId, Rect};
+use crate::core::{
+    platform, ElementTag, GestureEffect, GestureEvent, GesturePhase, Point, PointerId, Rect,
+};
 use crate::sortable::{
     build_render_keys, capture_anchor, check_release_recovery, checked_sort_event,
     find_containing_rect, has_any_rect, list_bounds_from_signals, measure_rect, mounted_at,
-    reanchor_rects, rect_at, refresh_rects, release_mounted_pointer, retain_sortable_keys,
-    AnchorAction, AnchorContext, CaptureShield, RenderKey, ReorderMode, SortEvent,
+    reanchor_rects, rect_at, refresh_rects, release_mounted_pointer, render_element_tag,
+    retain_sortable_keys, use_sort_sim_registration, AnchorAction, AnchorContext, CaptureShield,
+    RenderKey, ReorderMode, SortEvent,
 };
 
 /// 2D cell coordinate within a [`SortableGrid`].
@@ -243,10 +246,19 @@ pub fn SortableGrid(
     /// hook state or focus and the backing collection can reorder.
     #[props(default)]
     item_key: Option<Callback<usize, String>>,
+    /// Semantic HTML tag for the grid container (defaults to [`ElementTag::Div`],
+    /// e.g. [`ElementTag::Ul`], [`ElementTag::Ol`], or [`ElementTag::Section`]).
+    #[props(default)]
+    as_tag: ElementTag,
+    /// Semantic HTML tag for each rendered tile wrapper (defaults to
+    /// [`ElementTag::Div`], e.g. [`ElementTag::Li`]).
+    #[props(default)]
+    item_tag: ElementTag,
     #[props(extends = div, extends = GlobalAttributes)] attributes: Vec<Attribute>,
 ) -> Element {
     let render_keys = build_render_keys(len, item_key);
     let index_keys = use_signal(|| render_keys.clone());
+    use_sort_sim_registration(len, on_sort);
     // Exposed as data-mode for styling; mode itself does not change emitted SortEvents.
     let mode_str = mode.as_str();
     let mut drag_state = use_signal(GridDragState::default);
@@ -380,102 +392,144 @@ pub fn SortableGrid(
     let reduced_motion_css = use_reduced_motion_css();
     let current_drag = drag_state();
 
-    rsx! {
-        // Placed outside the grid container so <style> is not counted as a grid child.
-        {reduced_motion_css}
-        div {
-            style: style,
-            "data-mode": mode_str,
-            onmounted: move |evt: Event<MountedData>| {
-                let mut container = container;
-                container.set(Some(evt.data()));
-            },
-            onpointermove: move |evt: PointerEvent| {
-                let at = pointer_client(&evt);
-                let pid = PointerId::new(evt.pointer_id());
-                if check_release_recovery(
-                    &evt,
-                    drag_state.peek().drag_from(),
-                    pid,
-                    empty_held_moves,
-                    index_keys,
-                    mounteds,
-                ) {
-                    feed(GestureEvent::Up { at, pointer_id: pid });
+    let on_container_mounted = move |evt: Event<MountedData>| {
+        let mut container = container;
+        container.set(Some(evt.data()));
+    };
+    let on_pointer_move = move |evt: PointerEvent| {
+        let at = pointer_client(&evt);
+        let pid = PointerId::new(evt.pointer_id());
+        if check_release_recovery(
+            &evt,
+            drag_state.peek().drag_from(),
+            pid,
+            empty_held_moves,
+            index_keys,
+            mounteds,
+        ) {
+            feed(GestureEvent::Up {
+                at,
+                pointer_id: pid,
+            });
+            return;
+        }
+        feed(GestureEvent::Move {
+            at,
+            pointer_id: pid,
+        });
+    };
+    let on_pointer_up = move |evt: PointerEvent| {
+        let pid = PointerId::new(evt.pointer_id());
+        release_mounted_pointer(
+            drag_state.peek().pressed_or_dragging_from(),
+            pid,
+            index_keys,
+            mounteds,
+        );
+        feed(GestureEvent::Up {
+            at: pointer_client(&evt),
+            pointer_id: pid,
+        });
+    };
+    let on_pointer_cancel = move |evt: PointerEvent| {
+        let pid = PointerId::new(evt.pointer_id());
+        release_mounted_pointer(
+            drag_state.peek().pressed_or_dragging_from(),
+            pid,
+            index_keys,
+            mounteds,
+        );
+        feed(GestureEvent::Cancel);
+    };
+    let on_lost_pointer_capture = move |_| feed(GestureEvent::Cancel);
+    // Block long-press context menu mid-gesture (Android); allow when idle.
+    let on_context_menu = move |evt: Event<MouseData>| {
+        if !matches!(*gesture.peek(), GesturePhase::Idle) {
+            evt.prevent_default();
+        }
+    };
+
+    let tiles: Vec<Element> = (0..len)
+        .zip(render_keys)
+        .map(|(ix, render_key)| {
+            let key_str = render_key.to_string();
+            let tile_class = item_class.clone();
+            let tile_style = grid_tile_style_with(
+                ix,
+                current_drag,
+                |i| rect_at(i, index_keys, rects),
+                mode,
+                live_preview,
+                transition,
+            );
+            let is_dragging = current_drag.drag_from() == Some(ix);
+            let is_drop_target =
+                current_drag.over() == Some(ix) && current_drag.drag_from() != Some(ix);
+            let on_tile_mounted = move |evt: Event<MountedData>| {
+                let m: Rc<MountedData> = evt.data();
+                let mut mounteds = mounteds;
+                mounteds.write().insert(render_key.clone(), m.clone());
+                measure_rect(render_key.clone(), m, mounteds, rects, generations);
+            };
+            let on_tile_down = move |evt: PointerEvent| {
+                if !primary_press(&evt) {
                     return;
                 }
-                feed(GestureEvent::Move { at, pointer_id: pid });
-            },
-            onpointerup: move |evt: PointerEvent| {
+                // Suppress focus, text selection, and native <img>/<a> drag hijack (mirrors Draggable).
+                evt.prevent_default();
+                evt.stop_propagation();
+                empty_held_moves.set(0);
+                refresh_rects(mounteds, rects, generations);
+                capture_anchor(anchor_ctx);
                 let pid = PointerId::new(evt.pointer_id());
-                release_mounted_pointer(
-                    drag_state.peek().pressed_or_dragging_from(),
-                    pid,
-                    index_keys,
-                    mounteds,
-                );
-                feed(GestureEvent::Up { at: pointer_client(&evt), pointer_id: pid });
-            },
-            onpointercancel: move |evt: PointerEvent| {
-                let pid = PointerId::new(evt.pointer_id());
-                release_mounted_pointer(
-                    drag_state.peek().pressed_or_dragging_from(),
-                    pid,
-                    index_keys,
-                    mounteds,
-                );
-                feed(GestureEvent::Cancel);
-            },
-            onlostpointercapture: move |_| feed(GestureEvent::Cancel),
-            // Block long-press context menu mid-gesture (Android); allow when idle.
-            oncontextmenu: move |evt: Event<MouseData>| {
-                if !matches!(*gesture.peek(), GesturePhase::Idle) {
-                    evt.prevent_default();
-                }
-            },
-            ..attributes,
-            if current_drag.is_dragging() && !captured() {
-                CaptureShield {}
-            }
-            for (ix, render_key) in (0..len).zip(render_keys) {
-                div {
-                    key: "{render_key}",
-                    class: item_class.clone(),
-                    "data-dnd-motion": true,
-                    style: grid_tile_style_with(
-                        ix,
-                        current_drag,
-                        |i| rect_at(i, index_keys, rects),
-                        mode,
-                        live_preview,
-                        transition,
-                    ),
-                    "data-dragging": if current_drag.drag_from() == Some(ix) { "true" },
-                    "data-drop-target": if current_drag.over() == Some(ix) && current_drag.drag_from() != Some(ix) { "true" },
-                    onmounted: move |evt: Event<MountedData>| {
-                        let m: Rc<MountedData> = evt.data();
-                        let mut mounteds = mounteds;
-                        mounteds.write().insert(render_key.clone(), m.clone());
-                        measure_rect(render_key.clone(), m, mounteds, rects, generations);
-                    },
-                    onpointerdown: move |evt: PointerEvent| {
-                        if !primary_press(&evt) { return; }
-                        // Suppress focus, text selection, and native <img>/<a> drag hijack (mirrors Draggable).
-                        evt.prevent_default();
-                        evt.stop_propagation();
-                        empty_held_moves.set(0);
-                        refresh_rects(mounteds, rects, generations);
-                        capture_anchor(anchor_ctx);
-                        let pid = PointerId::new(evt.pointer_id());
-                        drag_state.set(GridDragState::Pressed { from: ix });
-                        captured.set(match mounted_at(ix, index_keys, mounteds) {
-                            Some(n) => platform::capture_pointer(&n, pid),
-                            None => false,
-                        });
-                        feed(GestureEvent::Down { at: pointer_client(&evt), pointer_id: pid });
-                    },
-                    {render.call(ix)}
-                }
+                drag_state.set(GridDragState::Pressed { from: ix });
+                captured.set(match mounted_at(ix, index_keys, mounteds) {
+                    Some(n) => platform::capture_pointer(&n, pid),
+                    None => false,
+                });
+                feed(GestureEvent::Down {
+                    at: pointer_client(&evt),
+                    pointer_id: pid,
+                });
+            };
+            let tile_content = render.call(ix);
+            render_element_tag!(item_tag, key: key_str, {
+                class: tile_class,
+                "data-dnd-motion": true,
+                style: tile_style,
+                "data-dragging": if is_dragging { "true" },
+                "data-drop-target": if is_drop_target { "true" },
+                onmounted: on_tile_mounted,
+                onpointerdown: on_tile_down,
+                {tile_content}
+            })
+        })
+        .collect();
+
+    let grid_node = render_element_tag!(as_tag, {
+        style: style,
+        "data-mode": mode_str,
+        onmounted: on_container_mounted,
+        onpointermove: on_pointer_move,
+        onpointerup: on_pointer_up,
+        onpointercancel: on_pointer_cancel,
+        onlostpointercapture: on_lost_pointer_capture,
+        oncontextmenu: on_context_menu,
+        ..attributes,
+        {tiles.into_iter()}
+    });
+
+    rsx! {
+        // Placed outside the grid container so <style> is not counted as a grid child
+        // or injected into restricted parent tags (<ul>, <ol>, <tbody>).
+        {reduced_motion_css}
+        {grid_node}
+        if current_drag.is_dragging() && !captured() {
+            CaptureShield {
+                on_pointer_move,
+                on_pointer_up,
+                on_pointer_cancel,
+                on_context_menu,
             }
         }
     }
@@ -620,5 +674,220 @@ mod tests {
 
         let disabled = grid_tile_style(3, drag, &rects, ReorderMode::Swap, false, dur);
         assert!(disabled.contains("translate(0px, 0px); transition: none;"));
+    }
+
+    #[test]
+    fn sortable_grid_renders_ul_and_li_semantic_tags() {
+        fn app() -> Element {
+            rsx! {
+                SortableGrid {
+                    len: 3,
+                    cols: 2,
+                    as_tag: ElementTag::Ul,
+                    item_tag: ElementTag::Li,
+                    class: "tile-grid",
+                    item_class: "tile-cell".to_string(),
+                    render: move |ix| rsx! { "tile-{ix}" },
+                    on_sort: move |_| {},
+                }
+            }
+        }
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(
+            html.contains(r#"<ul style="display: grid; grid-template-columns: repeat(2, 1fr);" data-mode="insert" class="tile-grid">"#),
+            "root container must render <ul> with grid style, mode, and forwarded class: {html}"
+        );
+        assert_eq!(
+            html.matches("<li ").count(),
+            3,
+            "each tile must render <li>: {html}"
+        );
+        assert_eq!(
+            html.matches(r#"class="tile-cell""#).count(),
+            3,
+            "each <li> must carry item_class: {html}"
+        );
+        assert!(
+            html.contains("tile-0</li>") && html.contains("tile-2</li>"),
+            "tiles must render inside <li> elements: {html}"
+        );
+        assert!(html.contains("</ul>"), "closing </ul> tag missing: {html}");
+        assert!(
+            !html.contains("<div"),
+            "no <div> wrapper should render for Ul/Li grid at rest: {html}"
+        );
+    }
+
+    #[test]
+    fn sortable_grid_registers_updates_invokes_and_unregisters_in_sort_sim_registry() {
+        use std::cell::{Cell, RefCell};
+
+        use crate::sortable::SortSimRegistry;
+
+        #[derive(Clone, Props)]
+        struct ProbeProps {
+            registry: Rc<Cell<Option<SortSimRegistry>>>,
+            mounted: Rc<Cell<bool>>,
+            len: Rc<Cell<usize>>,
+            events: Rc<RefCell<Vec<SortEvent>>>,
+        }
+        impl PartialEq for ProbeProps {
+            fn eq(&self, other: &Self) -> bool {
+                Rc::ptr_eq(&self.registry, &other.registry)
+            }
+        }
+
+        fn app(props: ProbeProps) -> Element {
+            let reg = use_context_provider(SortSimRegistry::new);
+            props.registry.set(Some(reg));
+            let events = props.events.clone();
+            rsx! {
+                if props.mounted.get() {
+                    SortableGrid {
+                        len: props.len.get(),
+                        cols: 2,
+                        render: move |ix| rsx! { "tile-{ix}" },
+                        on_sort: move |ev| events.borrow_mut().push(ev),
+                    }
+                }
+            }
+        }
+
+        let registry_slot = Rc::new(Cell::new(None));
+        let mounted = Rc::new(Cell::new(true));
+        let len = Rc::new(Cell::new(4));
+        let events = Rc::new(RefCell::new(Vec::new()));
+
+        let mut dom = VirtualDom::new_with_props(
+            app,
+            ProbeProps {
+                registry: registry_slot.clone(),
+                mounted: mounted.clone(),
+                len: len.clone(),
+                events: events.clone(),
+            },
+        );
+        dom.rebuild_in_place();
+
+        let reg = registry_slot.get().expect("SortSimRegistry mounted");
+        dom.in_runtime(|| {
+            assert_eq!(reg.entries().len(), 1);
+            let (registered_len, cb) = reg.latest().expect("SortableGrid registered");
+            assert_eq!(registered_len, 4);
+            cb.call(SortEvent::new(1, 3));
+        });
+        assert_eq!(*events.borrow(), vec![SortEvent::new(1, 3)]);
+
+        // Updating `len` updates the registered CopyValue synchronously on re-render.
+        len.set(6);
+        dom.mark_dirty(ScopeId::APP);
+        dom.process_events();
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        dom.in_runtime(|| {
+            let (registered_len, cb) = reg.latest().expect("SortableGrid still registered");
+            assert_eq!(registered_len, 6);
+            cb.call(SortEvent::new(5, 0));
+        });
+        assert_eq!(
+            *events.borrow(),
+            vec![SortEvent::new(1, 3), SortEvent::new(5, 0)]
+        );
+
+        // Unmounting SortableGrid unregisters it from SortSimRegistry.
+        mounted.set(false);
+        dom.mark_dirty(ScopeId::APP);
+        dom.process_events();
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        dom.in_runtime(|| {
+            assert!(reg.latest().is_none());
+            assert!(reg.entries().is_empty());
+        });
+    }
+
+    #[test]
+    fn sort_sim_registry_tracks_multiple_lists_and_grids_and_falls_back_on_unmount() {
+        use std::cell::{Cell, RefCell};
+
+        use crate::sortable::{SortSimRegistry, SortableList};
+
+        #[derive(Clone, Props)]
+        struct MultiProps {
+            registry: Rc<Cell<Option<SortSimRegistry>>>,
+            show_grid: Rc<Cell<bool>>,
+            list_events: Rc<RefCell<Vec<SortEvent>>>,
+            grid_events: Rc<RefCell<Vec<SortEvent>>>,
+        }
+        impl PartialEq for MultiProps {
+            fn eq(&self, other: &Self) -> bool {
+                Rc::ptr_eq(&self.registry, &other.registry)
+            }
+        }
+
+        fn app(props: MultiProps) -> Element {
+            let reg = use_context_provider(SortSimRegistry::new);
+            props.registry.set(Some(reg));
+            let list_events = props.list_events.clone();
+            let grid_events = props.grid_events.clone();
+            rsx! {
+                SortableList {
+                    len: 2,
+                    render: move |ix| rsx! { "row-{ix}" },
+                    on_sort: move |ev| list_events.borrow_mut().push(ev),
+                }
+                if props.show_grid.get() {
+                    SortableGrid {
+                        len: 4,
+                        cols: 2,
+                        render: move |ix| rsx! { "tile-{ix}" },
+                        on_sort: move |ev| grid_events.borrow_mut().push(ev),
+                    }
+                }
+            }
+        }
+
+        let registry_slot = Rc::new(Cell::new(None));
+        let show_grid = Rc::new(Cell::new(true));
+        let list_events = Rc::new(RefCell::new(Vec::new()));
+        let grid_events = Rc::new(RefCell::new(Vec::new()));
+
+        let mut dom = VirtualDom::new_with_props(
+            app,
+            MultiProps {
+                registry: registry_slot.clone(),
+                show_grid: show_grid.clone(),
+                list_events: list_events.clone(),
+                grid_events: grid_events.clone(),
+            },
+        );
+        dom.rebuild_in_place();
+
+        let reg = registry_slot.get().expect("SortSimRegistry mounted");
+        dom.in_runtime(|| {
+            let all = reg.entries();
+            assert_eq!(all.len(), 2);
+            assert_eq!(all[0].0, 2);
+            assert_eq!(all[1].0, 4);
+
+            let (latest_len, latest_cb) = reg.latest().expect("latest registered");
+            assert_eq!(latest_len, 4);
+            latest_cb.call(SortEvent::new(0, 3));
+        });
+        assert_eq!(*grid_events.borrow(), vec![SortEvent::new(0, 3)]);
+        assert!(list_events.borrow().is_empty());
+
+        show_grid.set(false);
+        dom.mark_dirty(ScopeId::APP);
+        dom.process_events();
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+
+        dom.in_runtime(|| {
+            assert_eq!(reg.entries().len(), 1);
+            let (latest_len, latest_cb) = reg.latest().expect("list fallback after grid unmount");
+            assert_eq!(latest_len, 2);
+            latest_cb.call(SortEvent::new(1, 0));
+        });
+        assert_eq!(*list_events.borrow(), vec![SortEvent::new(1, 0)]);
     }
 }

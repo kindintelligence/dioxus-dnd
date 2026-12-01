@@ -23,7 +23,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-const BOARD: ZoneId = ZoneId(1);
+const BOARD: ZoneId = ZoneId::new(1);
 
 #[derive(Clone, Debug, PartialEq)]
 struct Card {

@@ -533,7 +533,7 @@ struct Chip {
     dot: &'static str,
 }
 
-const HERO_BOARD: ZoneId = ZoneId(4200);
+const HERO_BOARD: ZoneId = ZoneId::new(4200);
 const HERO_BOUNDS: Bounds = Bounds {
     width: 348.0,
     height: 296.0,

@@ -64,7 +64,7 @@ fn from_parts_preserves_shared_store_behavior() {
 
         first.start(
             9,
-            Some(ZoneId(4)),
+            Some(ZoneId::new(4)),
             Point::new(2.0, 3.0),
             Point::default(),
             DropEffect::Move,
@@ -97,7 +97,7 @@ fn dnd_context_lifecycle() {
 
         dnd.start(
             "cargo".to_string(),
-            Some(ZoneId(7)),
+            Some(ZoneId::new(7)),
             Point::new(3.0, 4.0),
             Point::new(1.0, 1.0),
             DropEffect::Move,
@@ -105,7 +105,7 @@ fn dnd_context_lifecycle() {
         );
         assert!(dnd.dragging());
         assert_eq!(dnd.payload().as_deref(), Some("cargo"));
-        assert_eq!(dnd.source(), Some(ZoneId(7)));
+        assert_eq!(dnd.source(), Some(ZoneId::new(7)));
         assert_eq!(dnd.pointer(), Point::new(3.0, 4.0));
         assert_eq!(dnd.grab(), Point::new(1.0, 1.0));
         assert_eq!(dnd.mode(), DragMode::Pointer(PointerKind::Mouse));
@@ -124,18 +124,18 @@ fn dnd_context_lifecycle() {
         assert_eq!(dnd.pointer(), Point::new(9.0, 9.0));
 
         // leave() only clears the hover if that zone is still hovered.
-        dnd.enter(ZoneId(1));
-        dnd.enter(ZoneId(2)); // moved to an adjacent zone…
-        dnd.leave(ZoneId(1)); // …then the stale leave for zone 1 arrives
-        assert_eq!(dnd.over(), Some(ZoneId(2)));
-        dnd.leave(ZoneId(2));
+        dnd.enter(ZoneId::new(1));
+        dnd.enter(ZoneId::new(2)); // moved to an adjacent zone…
+        dnd.leave(ZoneId::new(1)); // …then the stale leave for zone 1 arrives
+        assert_eq!(dnd.over(), Some(ZoneId::new(2)));
+        dnd.leave(ZoneId::new(2));
         assert_eq!(dnd.over(), None);
 
         // take() hands back payload+source and resets everything.
-        dnd.enter(ZoneId(2));
+        dnd.enter(ZoneId::new(2));
         let (payload, source) = dnd.take().expect("payload present");
         assert_eq!(payload, "cargo");
-        assert_eq!(source, Some(ZoneId(7)));
+        assert_eq!(source, Some(ZoneId::new(7)));
         assert!(!dnd.dragging());
         assert_eq!(dnd.over(), None);
         assert!(dnd.take().is_none(), "second take yields nothing");
@@ -169,19 +169,22 @@ fn registry_register_replace_unregister_and_labels() {
         use_dnd_provider::<u32>();
         let mut reg = use_zone_registry::<u32>();
 
-        let record = |id: u64, label: &str| {
-            let mut record = ZoneRecord::<u32>::new(ZoneId(id), Callback::new(|_| {}));
+        let record = |id: u32, label: &str| {
+            let mut record = ZoneRecord::<u32>::new(ZoneId::new(id), Callback::new(|_| {}));
             record.label = Some(label.to_string());
             record
         };
 
         let first_registration = reg.register(record(1, "one"));
         reg.register(record(2, "two"));
-        assert_eq!(reg.get(ZoneId(1)).unwrap().label.as_deref(), Some("one"));
+        assert_eq!(
+            reg.get(ZoneId::new(1)).unwrap().label.as_deref(),
+            Some("one")
+        );
 
         reg.set_rect_if_present(first_registration, Rect::new(0.0, 0.0, 100.0, 40.0));
         assert_eq!(
-            reg.cached_rect(ZoneId(1)),
+            reg.cached_rect(ZoneId::new(1)),
             Some(Rect::new(0.0, 0.0, 100.0, 40.0))
         );
 
@@ -192,33 +195,39 @@ fn registry_register_replace_unregister_and_labels() {
                 .iter()
                 .map(|zone| zone.id)
                 .collect::<Vec<_>>(),
-            vec![ZoneId(1), ZoneId(2)],
+            vec![ZoneId::new(1), ZoneId::new(2)],
             "same-id replacement retains its registry slot"
         );
-        assert_eq!(reg.get(ZoneId(1)).unwrap().label.as_deref(), Some("uno"));
+        assert_eq!(
+            reg.get(ZoneId::new(1)).unwrap().label.as_deref(),
+            Some("uno")
+        );
 
         // A measurement captured by the first registration cannot land in
         // its same-id replacement. The current generation still can.
         reg.set_rect_if_present(first_registration, Rect::new(0.0, 0.0, 999.0, 999.0));
-        assert_eq!(reg.cached_rect(ZoneId(1)), None);
+        assert_eq!(reg.cached_rect(ZoneId::new(1)), None);
         reg.set_rect_if_present(replacement, Rect::new(5.0, 6.0, 70.0, 30.0));
         assert_eq!(
-            reg.cached_rect(ZoneId(1)),
+            reg.cached_rect(ZoneId::new(1)),
             Some(Rect::new(5.0, 6.0, 70.0, 30.0))
         );
 
         // sync_label updates in place, and is a no-op for unknown ids
-        reg.sync_label(ZoneId(2), Some("zwei".into()));
-        assert_eq!(reg.get(ZoneId(2)).unwrap().label.as_deref(), Some("zwei"));
-        reg.sync_label(ZoneId(99), Some("ghost".into()));
-        assert!(reg.get(ZoneId(99)).is_none());
+        reg.sync_label(ZoneId::new(2), Some("zwei".into()));
+        assert_eq!(
+            reg.get(ZoneId::new(2)).unwrap().label.as_deref(),
+            Some("zwei")
+        );
+        reg.sync_label(ZoneId::new(99), Some("ghost".into()));
+        assert!(reg.get(ZoneId::new(99)).is_none());
 
-        reg.unregister(ZoneId(1));
-        assert!(reg.get(ZoneId(1)).is_none());
+        reg.unregister(ZoneId::new(1));
+        assert!(reg.get(ZoneId::new(1)).is_none());
         assert_eq!(reg.acceptable_query(&DropQuery::new(0)).len(), 1);
         reg.set_rect_if_present(replacement, Rect::new(1.0, 2.0, 3.0, 4.0));
         assert!(
-            reg.get(ZoneId(1)).is_none(),
+            reg.get(ZoneId::new(1)).is_none(),
             "a stale write must not resurrect"
         );
 
@@ -233,8 +242,8 @@ fn registry_spatial_step_accepts_and_hit_test() {
         use_dnd_provider::<u32>();
         let mut reg = use_zone_registry::<u32>();
 
-        let record = |id: u64, rect: Option<Rect>, accepts: Option<Callback<u32, bool>>| {
-            let mut record = ZoneRecord::<u32>::new(ZoneId(id), Callback::new(|_| {}));
+        let record = |id: u32, rect: Option<Rect>, accepts: Option<Callback<u32, bool>>| {
+            let mut record = ZoneRecord::<u32>::new(ZoneId::new(id), Callback::new(|_| {}));
             record.accepts = accepts;
             record.rect = rect;
             record
@@ -251,24 +260,24 @@ fn registry_spatial_step_accepts_and_hit_test() {
         // step_zone follows visual order: C → B → A → wraps to C
         assert_eq!(
             reg.step_zone_query(None, &DropQuery::new(0), Step::Next),
-            Some(ZoneId(3))
+            Some(ZoneId::new(3))
         );
         assert_eq!(
-            reg.step_zone_query(Some(ZoneId(3)), &DropQuery::new(0), Step::Next),
-            Some(ZoneId(2))
+            reg.step_zone_query(Some(ZoneId::new(3)), &DropQuery::new(0), Step::Next),
+            Some(ZoneId::new(2))
         );
         assert_eq!(
-            reg.step_zone_query(Some(ZoneId(2)), &DropQuery::new(0), Step::Next),
-            Some(ZoneId(1))
+            reg.step_zone_query(Some(ZoneId::new(2)), &DropQuery::new(0), Step::Next),
+            Some(ZoneId::new(1))
         );
         assert_eq!(
-            reg.step_zone_query(Some(ZoneId(1)), &DropQuery::new(0), Step::Next),
-            Some(ZoneId(3))
+            reg.step_zone_query(Some(ZoneId::new(1)), &DropQuery::new(0), Step::Next),
+            Some(ZoneId::new(3))
         );
         // and backwards
         assert_eq!(
-            reg.step_zone_query(Some(ZoneId(3)), &DropQuery::new(0), Step::Prev),
-            Some(ZoneId(1))
+            reg.step_zone_query(Some(ZoneId::new(3)), &DropQuery::new(0), Step::Prev),
+            Some(ZoneId::new(1))
         );
 
         // acceptance filtering removes zones from the cycle
@@ -281,10 +290,10 @@ fn registry_spatial_step_accepts_and_hit_test() {
         assert_eq!(reg.acceptable_query(&DropQuery::new(10)).len(), 4);
 
         // hit_test: point inside C only
-        assert_eq!(reg.hit_test(Point::new(10.0, 10.0)), Some(ZoneId(3)));
+        assert_eq!(reg.hit_test(Point::new(10.0, 10.0)), Some(ZoneId::new(3)));
         // overlapping zones: the later registry record wins
         reg.register(record(5, Some(Rect::new(0.0, 0.0, 40.0, 40.0)), None));
-        assert_eq!(reg.hit_test(Point::new(10.0, 10.0)), Some(ZoneId(5)));
+        assert_eq!(reg.hit_test(Point::new(10.0, 10.0)), Some(ZoneId::new(5)));
         // outside everything
         assert_eq!(reg.hit_test(Point::new(500.0, 500.0)), None);
 
@@ -296,25 +305,25 @@ fn registry_spatial_step_accepts_and_hit_test() {
             Some(Callback::new(|v: u32| v >= 10)),
         ));
         // Topmost by geometry is the rejecting zone 6...
-        assert_eq!(reg.hit_test(Point::new(10.0, 10.0)), Some(ZoneId(6)));
+        assert_eq!(reg.hit_test(Point::new(10.0, 10.0)), Some(ZoneId::new(6)));
         // ...but a small payload falls through to accepting zone 5 beneath it.
         assert_eq!(
             reg.resolve(&DropQuery::new(5), Point::new(10.0, 10.0), None, 48.0)
                 .map(|(zone, _)| zone),
-            Some(ZoneId(5))
+            Some(ZoneId::new(5))
         );
         // A large payload is accepted by zone 6 directly.
         assert_eq!(
             reg.resolve(&DropQuery::new(10), Point::new(10.0, 10.0), None, 48.0)
                 .map(|(zone, _)| zone),
-            Some(ZoneId(6))
+            Some(ZoneId::new(6))
         );
         // Gutter drop just above zone 1 (outside every rect): the nearest
         // acceptable zone within max_distance wins.
         assert_eq!(
             reg.resolve(&DropQuery::new(5), Point::new(20.0, 95.0), None, 48.0)
                 .map(|(zone, _)| zone),
-            Some(ZoneId(1))
+            Some(ZoneId::new(1))
         );
         // The snap measures to the rect, not its center: a large zone whose
         // center sits 500px away still catches a release 10px from its edge.
@@ -326,7 +335,7 @@ fn registry_spatial_step_accepts_and_hit_test() {
         assert_eq!(
             reg.resolve(&DropQuery::new(5), Point::new(190.0, 500.0), None, 48.0)
                 .map(|(zone, _)| zone),
-            Some(ZoneId(7))
+            Some(ZoneId::new(7))
         );
 
         rsx! { div {} }
@@ -346,8 +355,8 @@ fn registry_resolve_miss_evaluates_once_and_breaks_ties_to_later_record() {
         use_dnd_provider::<u32>();
         let mut reg = use_zone_registry::<u32>();
         let calls = Rc::new(Cell::new(0));
-        let record = |id: u64, x: f64, calls: Rc<Cell<usize>>| {
-            let mut record = ZoneRecord::<u32>::new(ZoneId(id), Callback::new(|_| {}));
+        let record = |id: u32, x: f64, calls: Rc<Cell<usize>>| {
+            let mut record = ZoneRecord::<u32>::new(ZoneId::new(id), Callback::new(|_| {}));
             record.label = Some(format!("zone-{id}"));
             record.accepts = Some(Callback::new(move |_: u32| {
                 calls.set(calls.get() + 1);
@@ -363,7 +372,7 @@ fn registry_resolve_miss_evaluates_once_and_breaks_ties_to_later_record() {
         assert_eq!(
             reg.resolve(&DropQuery::new(7), Point::new(50.0, 20.0), None, 20.0)
                 .map(|(zone, _)| zone),
-            Some(ZoneId(82))
+            Some(ZoneId::new(82))
         );
         assert_eq!(calls.get(), 2, "each accepts callback runs exactly once");
 
@@ -379,8 +388,8 @@ fn registry_spatial_rows_tolerate_subpixel_jitter() {
     fn app() -> Element {
         use_dnd_provider::<u32>();
         let mut reg = use_zone_registry::<u32>();
-        let record = |id: u64, x: f64, y: f64| {
-            let mut record = ZoneRecord::<u32>::new(ZoneId(id), Callback::new(|_| {}));
+        let record = |id: u32, x: f64, y: f64| {
+            let mut record = ZoneRecord::<u32>::new(ZoneId::new(id), Callback::new(|_| {}));
             record.rect = Some(Rect::new(x, y, 40.0, 40.0));
             record
         };
@@ -393,37 +402,37 @@ fn registry_spatial_rows_tolerate_subpixel_jitter() {
 
         assert_eq!(
             reg.step_zone_query(None, &DropQuery::new(0), Step::Next),
-            Some(ZoneId(1))
+            Some(ZoneId::new(1))
         );
         assert_eq!(
-            reg.step_zone_query(Some(ZoneId(1)), &DropQuery::new(0), Step::Next),
-            Some(ZoneId(2))
+            reg.step_zone_query(Some(ZoneId::new(1)), &DropQuery::new(0), Step::Next),
+            Some(ZoneId::new(2))
         );
         assert_eq!(
-            reg.step_zone_query(Some(ZoneId(2)), &DropQuery::new(0), Step::Next),
-            Some(ZoneId(4))
+            reg.step_zone_query(Some(ZoneId::new(2)), &DropQuery::new(0), Step::Next),
+            Some(ZoneId::new(4))
         );
         assert_eq!(
-            reg.step_zone_query(Some(ZoneId(4)), &DropQuery::new(0), Step::Next),
-            Some(ZoneId(3))
+            reg.step_zone_query(Some(ZoneId::new(4)), &DropQuery::new(0), Step::Next),
+            Some(ZoneId::new(3))
         );
 
         reg.set_direction(Direction::Rtl);
         assert_eq!(
             reg.step_zone_query(None, &DropQuery::new(0), Step::Next),
-            Some(ZoneId(2))
+            Some(ZoneId::new(2))
         );
         assert_eq!(
-            reg.step_zone_query(Some(ZoneId(2)), &DropQuery::new(0), Step::Next),
-            Some(ZoneId(1))
+            reg.step_zone_query(Some(ZoneId::new(2)), &DropQuery::new(0), Step::Next),
+            Some(ZoneId::new(1))
         );
         assert_eq!(
-            reg.step_zone_query(Some(ZoneId(1)), &DropQuery::new(0), Step::Next),
-            Some(ZoneId(3))
+            reg.step_zone_query(Some(ZoneId::new(1)), &DropQuery::new(0), Step::Next),
+            Some(ZoneId::new(3))
         );
         assert_eq!(
-            reg.step_zone_query(Some(ZoneId(3)), &DropQuery::new(0), Step::Next),
-            Some(ZoneId(4))
+            reg.step_zone_query(Some(ZoneId::new(3)), &DropQuery::new(0), Step::Next),
+            Some(ZoneId::new(4))
         );
 
         rsx! { div {} }
@@ -985,9 +994,9 @@ fn nested_zone_traversal() {
         use_dnd_provider::<u32>();
         let mut reg = use_zone_registry::<u32>();
 
-        let record = |id: u64, parent: Option<u64>, y: f64| {
-            let mut record = ZoneRecord::<u32>::new(ZoneId(id), Callback::new(|_| {}));
-            record.parent = parent.map(ZoneId);
+        let record = |id: u32, parent: Option<u32>, y: f64| {
+            let mut record = ZoneRecord::<u32>::new(ZoneId::new(id), Callback::new(|_| {}));
+            record.parent = parent.map(ZoneId::new);
             record.rect = Some(Rect::new(0.0, y, 100.0, 40.0));
             record
         };
@@ -1001,52 +1010,55 @@ fn nested_zone_traversal() {
         // Root siblings cycle among boards only - columns don't leak up.
         assert_eq!(
             reg.step_sibling_query(None, &DropQuery::new(0), Step::Next),
-            Some(ZoneId(1))
+            Some(ZoneId::new(1))
         );
         assert_eq!(
-            reg.step_sibling_query(Some(ZoneId(1)), &DropQuery::new(0), Step::Next),
-            Some(ZoneId(2))
+            reg.step_sibling_query(Some(ZoneId::new(1)), &DropQuery::new(0), Step::Next),
+            Some(ZoneId::new(2))
         );
         assert_eq!(
-            reg.step_sibling_query(Some(ZoneId(2)), &DropQuery::new(0), Step::Next),
-            Some(ZoneId(1))
+            reg.step_sibling_query(Some(ZoneId::new(2)), &DropQuery::new(0), Step::Next),
+            Some(ZoneId::new(1))
         );
 
         // Descend into board A → first column spatially; siblings cycle
         // within the level; ascend returns to the board.
         assert_eq!(
-            reg.first_child_query(ZoneId(1), &DropQuery::new(0)),
-            Some(ZoneId(10))
+            reg.first_child_query(ZoneId::new(1), &DropQuery::new(0)),
+            Some(ZoneId::new(10))
         );
         assert_eq!(
-            reg.step_sibling_query(Some(ZoneId(10)), &DropQuery::new(0), Step::Next),
-            Some(ZoneId(11))
+            reg.step_sibling_query(Some(ZoneId::new(10)), &DropQuery::new(0), Step::Next),
+            Some(ZoneId::new(11))
         );
         assert_eq!(
-            reg.step_sibling_query(Some(ZoneId(11)), &DropQuery::new(0), Step::Next),
-            Some(ZoneId(10))
+            reg.step_sibling_query(Some(ZoneId::new(11)), &DropQuery::new(0), Step::Next),
+            Some(ZoneId::new(10))
         );
-        assert_eq!(reg.parent_of(ZoneId(11)), Some(ZoneId(1)));
+        assert_eq!(reg.parent_of(ZoneId::new(11)), Some(ZoneId::new(1)));
 
         // Leaves and roots have no further depth.
-        assert_eq!(reg.first_child_query(ZoneId(10), &DropQuery::new(0)), None);
-        assert_eq!(reg.parent_of(ZoneId(1)), None);
+        assert_eq!(
+            reg.first_child_query(ZoneId::new(10), &DropQuery::new(0)),
+            None
+        );
+        assert_eq!(reg.parent_of(ZoneId::new(1)), None);
 
         // ascend resolves a registered parent, and refuses one that only
         // exists in another type's registry (the parent context is shared
         // across payload types, so records can carry foreign parent ids).
-        assert_eq!(reg.ascend(ZoneId(11)), Some(ZoneId(1)));
-        assert_eq!(reg.ascend(ZoneId(1)), None, "roots have nowhere to go");
+        assert_eq!(reg.ascend(ZoneId::new(11)), Some(ZoneId::new(1)));
+        assert_eq!(reg.ascend(ZoneId::new(1)), None, "roots have nowhere to go");
         reg.register(record(20, Some(99), 300.0)); // parent 99 lives elsewhere
-        assert_eq!(reg.parent_of(ZoneId(20)), Some(ZoneId(99)));
-        assert!(!reg.contains(ZoneId(99)));
-        assert_eq!(reg.ascend(ZoneId(20)), None);
+        assert_eq!(reg.parent_of(ZoneId::new(20)), Some(ZoneId::new(99)));
+        assert!(!reg.contains(ZoneId::new(99)));
+        assert_eq!(reg.ascend(ZoneId::new(20)), None);
         // Sibling grouping under the foreign parent still works: it only
         // compares parent ids, never resolves the parent record.
         reg.register(record(21, Some(99), 340.0));
         assert_eq!(
-            reg.step_sibling_query(Some(ZoneId(20)), &DropQuery::new(0), Step::Next),
-            Some(ZoneId(21))
+            reg.step_sibling_query(Some(ZoneId::new(20)), &DropQuery::new(0), Step::Next),
+            Some(ZoneId::new(21))
         );
 
         rsx! { div {} }
@@ -1064,8 +1076,8 @@ fn cross_type_nested_zone_ascend_stays_in_its_own_world() {
         rsx! {
             DndProvider::<u8> {
                 DndProvider::<u16> {
-                    DropZone::<u8> { id: ZoneId(1), on_drop: move |_: DropOutcome<u8>| {},
-                        DropZone::<u16> { id: ZoneId(2), on_drop: move |_: DropOutcome<u16>| {},
+                    DropZone::<u8> { id: ZoneId::new(1), on_drop: move |_: DropOutcome<u8>| {},
+                        DropZone::<u16> { id: ZoneId::new(2), on_drop: move |_: DropOutcome<u16>| {},
                             CrossWorldProbe {}
                         }
                     }
@@ -1078,12 +1090,12 @@ fn cross_type_nested_zone_ascend_stays_in_its_own_world() {
         let reg8 = use_zone_registry::<u8>();
         let reg16 = use_zone_registry::<u16>();
         // The u16 zone discovered the u8 zone as its parent...
-        assert_eq!(reg16.parent_of(ZoneId(2)), Some(ZoneId(1)));
+        assert_eq!(reg16.parent_of(ZoneId::new(2)), Some(ZoneId::new(1)));
         // ...but that parent lives in the other world's registry,
-        assert!(reg8.contains(ZoneId(1)));
-        assert!(!reg16.contains(ZoneId(1)));
+        assert!(reg8.contains(ZoneId::new(1)));
+        assert!(!reg16.contains(ZoneId::new(1)));
         // ...so ascent refuses it (the Draggable then falls back to a sibling).
-        assert_eq!(reg16.ascend(ZoneId(2)), None);
+        assert_eq!(reg16.ascend(ZoneId::new(2)), None);
         rsx! { div {} }
     }
     run(app);
@@ -1094,8 +1106,8 @@ fn nested_dropzones_discover_parents_from_context() {
     fn app() -> Element {
         rsx! {
             DndProvider::<u8> {
-                DropZone::<u8> { id: ZoneId(1), on_drop: move |_| {},
-                    DropZone::<u8> { id: ZoneId(2), on_drop: move |_| {},
+                DropZone::<u8> { id: ZoneId::new(1), on_drop: move |_| {},
+                    DropZone::<u8> { id: ZoneId::new(2), on_drop: move |_| {},
                         NestingProbe {}
                     }
                 }
@@ -1106,8 +1118,8 @@ fn nested_dropzones_discover_parents_from_context() {
     fn NestingProbe() -> Element {
         let reg = use_zone_registry::<u8>();
         // The inner zone should have registered with the outer as parent.
-        assert_eq!(reg.parent_of(ZoneId(2)), Some(ZoneId(1)));
-        assert_eq!(reg.parent_of(ZoneId(1)), None);
+        assert_eq!(reg.parent_of(ZoneId::new(2)), Some(ZoneId::new(1)));
+        assert_eq!(reg.parent_of(ZoneId::new(1)), None);
         rsx! { div {} }
     }
     run(app);
@@ -1119,7 +1131,7 @@ fn canvas_dropzone_registers_with_label() {
         rsx! {
             DndProvider::<u8> {
                 CanvasDropZone::<u8> {
-                    id: ZoneId(7),
+                    id: ZoneId::new(7),
                     label: "canvas",
                     on_drop: move |_| {},
                     CanvasProbe {}
@@ -1130,7 +1142,10 @@ fn canvas_dropzone_registers_with_label() {
     #[component]
     fn CanvasProbe() -> Element {
         let reg = use_zone_registry::<u8>();
-        assert_eq!(reg.get(ZoneId(7)).unwrap().label.as_deref(), Some("canvas"));
+        assert_eq!(
+            reg.get(ZoneId::new(7)).unwrap().label.as_deref(),
+            Some("canvas")
+        );
         rsx! { div {} }
     }
     run(app);
@@ -1171,7 +1186,7 @@ fn dynamic_canvas_app(props: DynamicCanvasProps) -> Element {
     rsx! {
         DndProvider::<u8> {
             CanvasDropZone::<u8> {
-                id: ZoneId(7),
+                id: ZoneId::new(7),
                 snap,
                 bounds,
                 on_drop: move |drop: CanvasDrop<u8>| drops.lock().unwrap().push(drop.position),
@@ -1186,11 +1201,11 @@ fn DynamicCanvasProbe(phase: u8) -> Element {
     let reg = use_zone_registry::<u8>();
 
     if phase == 0 || phase == 2 {
-        reg.get(ZoneId(7))
+        reg.get(ZoneId::new(7))
             .expect("canvas zone registered")
             .on_drop
             .call(
-                DropOutcome::new(1, ZoneId(7))
+                DropOutcome::new(1, ZoneId::new(7))
                     .with_client(Point::new(107.0, 46.0))
                     .with_element(Point::new(107.0, 46.0))
                     .with_grab(Point::new(9.0, 8.0)),
@@ -1253,7 +1268,7 @@ fn keyboard_policy_canvas_app(props: KeyboardPolicyCanvasProps) -> Element {
     rsx! {
         DndProvider::<u8> {
             CanvasDropZone::<u8> {
-                id: ZoneId(77),
+                id: ZoneId::new(77),
                 keyboard: props.policy,
                 on_drop: move |drop: CanvasDrop<u8>| drops.lock().unwrap().push(drop.position),
                 KeyboardPolicyProbe { mode: props.mode }
@@ -1265,11 +1280,11 @@ fn keyboard_policy_canvas_app(props: KeyboardPolicyCanvasProps) -> Element {
 #[component]
 fn KeyboardPolicyProbe(mode: DragMode) -> Element {
     let reg = use_zone_registry::<u8>();
-    reg.get(ZoneId(77))
+    reg.get(ZoneId::new(77))
         .expect("canvas zone registered")
         .on_drop
         .call(
-            DropOutcome::new(1, ZoneId(77))
+            DropOutcome::new(1, ZoneId::new(77))
                 .with_mode(mode)
                 .with_client(Point::new(100.0, 80.0))
                 .with_element(Point::new(80.0, 60.0)),
@@ -1354,7 +1369,7 @@ fn dynamic_keyboard_policy_app(props: DynamicKeyboardPolicyProps) -> Element {
     rsx! {
         DndProvider::<u8> {
             CanvasDropZone::<u8> {
-                id: ZoneId(78),
+                id: ZoneId::new(78),
                 keyboard,
                 on_drop: move |drop: CanvasDrop<u8>| drops.lock().unwrap().push(drop.position),
                 DynamicKeyboardPolicyProbe { phase }
@@ -1367,11 +1382,11 @@ fn dynamic_keyboard_policy_app(props: DynamicKeyboardPolicyProps) -> Element {
 fn DynamicKeyboardPolicyProbe(phase: u8) -> Element {
     let reg = use_zone_registry::<u8>();
     if phase == 0 || phase == 2 {
-        reg.get(ZoneId(78))
+        reg.get(ZoneId::new(78))
             .expect("canvas zone registered")
             .on_drop
             .call(
-                DropOutcome::new(1, ZoneId(78))
+                DropOutcome::new(1, ZoneId::new(78))
                     .with_mode(DragMode::Keyboard)
                     .with_client(Point::new(100.0, 80.0))
                     .with_element(Point::new(80.0, 60.0)),
@@ -2031,7 +2046,7 @@ fn ReentrantMonitorProbe() -> Element {
 
 #[test]
 fn monitor_observes_shared_delivery_lifecycle() {
-    const TARGET: ZoneId = ZoneId(9_001);
+    const TARGET: ZoneId = ZoneId::new(9_001);
     fn app() -> Element {
         rsx! {
             DndProvider::<String> {
@@ -2067,7 +2082,7 @@ fn monitor_observes_shared_delivery_lifecycle() {
 fn disabled_drop_effect_skips_acceptance_hover_and_delivery() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    const TARGET: ZoneId = ZoneId(9_000);
+    const TARGET: ZoneId = ZoneId::new(9_000);
     static LEGACY_ACCEPTS: AtomicUsize = AtomicUsize::new(0);
     static RICH_ACCEPTS: AtomicUsize = AtomicUsize::new(0);
     static DELIVERIES: AtomicUsize = AtomicUsize::new(0);
@@ -2131,7 +2146,7 @@ fn disabled_drop_effect_skips_acceptance_hover_and_delivery() {
 
 #[test]
 fn settled_drop_has_exactly_one_terminal_monitor_event() {
-    const TARGET: ZoneId = ZoneId(9_002);
+    const TARGET: ZoneId = ZoneId::new(9_002);
     fn app() -> Element {
         rsx! {
             DndProvider::<String> {
@@ -2275,17 +2290,17 @@ fn state_attributes_present_mid_drag() {
             DropEffect::Move,
             DragMode::Pointer(PointerKind::Mouse),
         );
-        dnd.enter(ZoneId(9));
+        dnd.enter(ZoneId::new(9));
         rsx! {
             // the dragged payload lights up; the other one doesn't
             Draggable::<String> { payload: "x".to_string(), "dragged" }
             Draggable::<String> { payload: "y".to_string(), "bystander" }
             // hovered zone: data-active + data-over; other zone: active only
-            DropZone::<String> { id: ZoneId(9), on_drop: move |_: DropOutcome<String>| {}, "over" }
-            DropZone::<String> { id: ZoneId(10), on_drop: move |_: DropOutcome<String>| {}, "idle" }
+            DropZone::<String> { id: ZoneId::new(9), on_drop: move |_: DropOutcome<String>| {}, "over" }
+            DropZone::<String> { id: ZoneId::new(10), on_drop: move |_: DropOutcome<String>| {}, "idle" }
             // a zone that rejects the payload stays dark entirely
             DropZone::<String> {
-                id: ZoneId(11),
+                id: ZoneId::new(11),
                 accepts: move |_: String| false,
                 on_drop: move |_: DropOutcome<String>| {},
                 "reject"
@@ -2332,7 +2347,7 @@ fn forwarded_attributes_cannot_replace_component_invariants() {
                 "drag"
             }
             DropZone::<u8> {
-                id: ZoneId(42),
+                id: ZoneId::new(42),
                 "data-active": "caller-value",
                 on_drop: move |_| {},
                 "drop"
@@ -2707,8 +2722,8 @@ fn rtl_spatial_order_follows_reading_direction() {
         use_dnd_provider::<u32>();
         let mut reg = use_zone_registry::<u32>();
 
-        let record = |id: u64, x: f64, y: f64| {
-            let mut record = ZoneRecord::<u32>::new(ZoneId(id), Callback::new(|_| {}));
+        let record = |id: u32, x: f64, y: f64| {
+            let mut record = ZoneRecord::<u32>::new(ZoneId::new(id), Callback::new(|_| {}));
             record.rect = Some(Rect::new(x, y, 40.0, 40.0));
             record
         };
@@ -2722,39 +2737,39 @@ fn rtl_spatial_order_follows_reading_direction() {
         assert_eq!(reg.direction(), Direction::Ltr);
         assert_eq!(
             reg.step_zone_query(None, &DropQuery::new(0), Step::Next),
-            Some(ZoneId(1))
+            Some(ZoneId::new(1))
         );
         assert_eq!(
-            reg.step_zone_query(Some(ZoneId(1)), &DropQuery::new(0), Step::Next),
-            Some(ZoneId(2))
+            reg.step_zone_query(Some(ZoneId::new(1)), &DropQuery::new(0), Step::Next),
+            Some(ZoneId::new(2))
         );
         assert_eq!(
-            reg.step_zone_query(Some(ZoneId(3)), &DropQuery::new(0), Step::Next),
-            Some(ZoneId(4))
+            reg.step_zone_query(Some(ZoneId::new(3)), &DropQuery::new(0), Step::Next),
+            Some(ZoneId::new(4))
         );
 
         // RTL: the rightmost zone comes first; rows still top-to-bottom.
         reg.set_direction(Direction::Rtl);
         assert_eq!(
             reg.step_zone_query(None, &DropQuery::new(0), Step::Next),
-            Some(ZoneId(3))
+            Some(ZoneId::new(3))
         );
         assert_eq!(
-            reg.step_zone_query(Some(ZoneId(3)), &DropQuery::new(0), Step::Next),
-            Some(ZoneId(2))
+            reg.step_zone_query(Some(ZoneId::new(3)), &DropQuery::new(0), Step::Next),
+            Some(ZoneId::new(2))
         );
         assert_eq!(
-            reg.step_zone_query(Some(ZoneId(2)), &DropQuery::new(0), Step::Next),
-            Some(ZoneId(1))
+            reg.step_zone_query(Some(ZoneId::new(2)), &DropQuery::new(0), Step::Next),
+            Some(ZoneId::new(1))
         );
         assert_eq!(
-            reg.step_zone_query(Some(ZoneId(1)), &DropQuery::new(0), Step::Next),
-            Some(ZoneId(4))
+            reg.step_zone_query(Some(ZoneId::new(1)), &DropQuery::new(0), Step::Next),
+            Some(ZoneId::new(4))
         );
         // Sibling stepping (the arrow-key path) mirrors the same way.
         assert_eq!(
             reg.step_sibling_query(None, &DropQuery::new(0), Step::Next),
-            Some(ZoneId(3))
+            Some(ZoneId::new(3))
         );
 
         rsx! { div {} }
@@ -2843,7 +2858,7 @@ fn bridge_app(props: BridgeProps) -> Element {
     let mut reg_a = use_zone_registry::<&'static str>();
     let mut reg_b = use_zone_registry::<u32>();
 
-    let id = ZoneId(500);
+    let id = ZoneId::new(500);
     let ticket_drops = props.ticket_drops.clone();
     let person_drops = props.person_drops.clone();
     use_hook(move || {
@@ -2872,7 +2887,7 @@ fn bridge_app(props: BridgeProps) -> Element {
 fn BridgeProbe() -> Element {
     let mut reg_a = use_zone_registry::<&'static str>();
     let mut reg_b = use_zone_registry::<u32>();
-    let id = ZoneId(500);
+    let id = ZoneId::new(500);
 
     // The same id resolves in both worlds.
     assert!(reg_a.contains(id) && reg_b.contains(id));
@@ -2960,7 +2975,7 @@ fn bridge_component_app(props: BridgeProps) -> Element {
         DndProvider::<&'static str> {
             DndProvider::<u32> {
                 BridgeDropZone::<&'static str, u32> {
-                    id: ZoneId(600),
+                    id: ZoneId::new(600),
                     label: "agenda",
                     accepts_a: move |t: &'static str| t != "done",
                     on_drop_a: move |o: DropOutcome<&'static str>| {
@@ -2981,7 +2996,7 @@ fn bridge_component_app(props: BridgeProps) -> Element {
 fn BridgeComponentProbe() -> Element {
     let reg_a = use_zone_registry::<&'static str>();
     let reg_b = use_zone_registry::<u32>();
-    let id = ZoneId(600);
+    let id = ZoneId::new(600);
 
     // One component, registered in both worlds, label synced to each.
     assert!(reg_a.contains(id) && reg_b.contains(id));
@@ -3066,7 +3081,7 @@ fn dynamic_bridge_accepts_app(props: DynamicBridgeAcceptsProps) -> Element {
         DndProvider::<u8> {
             DndProvider::<u16> {
                 BridgeDropZone::<u8, u16> {
-                    id: ZoneId(601),
+                    id: ZoneId::new(601),
                     accepts_a: move |_: u8| allowed,
                     on_drop_a: move |_: DropOutcome<u8>| {},
                     on_drop_b: move |_: DropOutcome<u16>| {},
@@ -3095,7 +3110,7 @@ fn DynamicBridgeAcceptsProbe(props: DynamicBridgeAcceptsProbeProps) -> Element {
     let accepted = registry
         .acceptable_query(&DropQuery::new(7))
         .iter()
-        .any(|zone| zone.id == ZoneId(601));
+        .any(|zone| zone.id == ZoneId::new(601));
     props.observed.lock().unwrap().push(accepted);
     assert_eq!(accepted, props.allowed);
     rsx! {}
@@ -3141,7 +3156,7 @@ thread_local! {
     static DYNAMIC_BRIDGE_PARENT: RefCell<Option<ZoneId>> = const { RefCell::new(None) };
 }
 
-const DYNAMIC_TRI_CHILD: ZoneId = ZoneId(704);
+const DYNAMIC_TRI_CHILD: ZoneId = ZoneId::new(704);
 
 fn tri_bridge_app() -> Element {
     rsx! {
@@ -3149,7 +3164,7 @@ fn tri_bridge_app() -> Element {
             DndProvider::<u32> {
                 DndProvider::<i8> {
                     TriBridgeZone {
-                        id: ZoneId(700),
+                        id: ZoneId::new(700),
                         label: "agenda",
                         accepts_ticket: move |t: &'static str| t != "done",
                         on_drop_ticket: move |o: DropOutcome<&'static str>| {
@@ -3175,7 +3190,7 @@ fn TriBridgeProbe() -> Element {
     let mut reg_a = use_zone_registry::<&'static str>();
     let mut reg_b = use_zone_registry::<u32>();
     let mut reg_c = use_zone_registry::<i8>();
-    let id = ZoneId(700);
+    let id = ZoneId::new(700);
 
     // One component, registered in all three worlds, label synced to each.
     assert!(reg_a.contains(id) && reg_b.contains(id) && reg_c.contains(id));
@@ -3249,7 +3264,7 @@ fn bridge_drop_zone_macro_registers_three_worlds_with_typed_callbacks() {
 }
 
 fn dynamic_tri_bridge_app() -> Element {
-    let id = use_signal(|| ZoneId(701));
+    let id = use_signal(|| ZoneId::new(701));
     use_hook(move || DYNAMIC_TRI_ID.with_borrow_mut(|slot| *slot = Some(id)));
     rsx! {
         DndProvider::<&'static str> {
@@ -3294,26 +3309,26 @@ fn bridge_macro_remounts_nested_context_when_its_id_changes() {
     let registry = DYNAMIC_TRI_REGISTRY.with_borrow(|slot| slot.expect("nested probe mounted"));
     assert_eq!(
         dom.in_runtime(|| registry.get(DYNAMIC_TRI_CHILD).and_then(|zone| zone.parent)),
-        Some(ZoneId(701))
+        Some(ZoneId::new(701))
     );
 
     let mut id = DYNAMIC_TRI_ID.with_borrow(|slot| slot.expect("dynamic id captured"));
-    dom.in_runtime(|| id.set(ZoneId(702)));
+    dom.in_runtime(|| id.set(ZoneId::new(702)));
     for _ in 0..3 {
         dom.process_events();
         dom.render_immediate(&mut dioxus::core::NoOpMutations);
     }
 
-    assert!(!dom.in_runtime(|| registry.contains(ZoneId(701))));
-    assert!(dom.in_runtime(|| registry.contains(ZoneId(702))));
+    assert!(!dom.in_runtime(|| registry.contains(ZoneId::new(701))));
+    assert!(dom.in_runtime(|| registry.contains(ZoneId::new(702))));
     assert_eq!(
         DYNAMIC_BRIDGE_PARENT.with_borrow(|parent| *parent),
-        Some(ZoneId(702)),
+        Some(ZoneId::new(702)),
         "the bridge boundary must publish its current id"
     );
     assert_eq!(
         dom.in_runtime(|| registry.get(DYNAMIC_TRI_CHILD).and_then(|zone| zone.parent)),
-        Some(ZoneId(702))
+        Some(ZoneId::new(702))
     );
 }
 
@@ -3328,8 +3343,16 @@ fn dynamic_identity_app() -> Element {
     let phase = use_signal(|| false);
     use_hook(move || DYNAMIC_ID_PHASE.with_borrow_mut(|slot| *slot = Some(phase)));
     let second = phase();
-    let drag_id = if second { DragId(802) } else { DragId(801) };
-    let canvas_id = if second { ZoneId(812) } else { ZoneId(811) };
+    let drag_id = if second {
+        DragId::new(802)
+    } else {
+        DragId::new(801)
+    };
+    let canvas_id = if second {
+        ZoneId::new(812)
+    } else {
+        ZoneId::new(811)
+    };
     let group_id = SortableGroupId::new(if second { 32 } else { 31 });
     rsx! {
         DndProvider::<u8> {
@@ -3383,7 +3406,7 @@ fn public_identity_props_replace_their_keyed_dioxus_instances() {
     let canvas = DYNAMIC_CANVAS_REGISTRY.with_borrow(|slot| slot.expect("canvas registry"));
     let sortable =
         DYNAMIC_SORTABLE_ID_REGISTRY.with_borrow(|slot| slot.expect("sortable registry"));
-    assert!(dom.in_runtime(|| canvas.contains(ZoneId(811))));
+    assert!(dom.in_runtime(|| canvas.contains(ZoneId::new(811))));
     let first_group_zone = dom.in_runtime(|| sortable.records()[0].id);
 
     let mut phase = DYNAMIC_ID_PHASE.with_borrow(|slot| slot.expect("identity phase signal"));
@@ -3400,7 +3423,7 @@ fn public_identity_props_replace_their_keyed_dioxus_instances() {
             .map(|record| record.id)
             .collect::<Vec<_>>()
     });
-    assert_eq!(canvas_ids, [ZoneId(812)]);
+    assert_eq!(canvas_ids, [ZoneId::new(812)]);
     let group_records = dom.in_runtime(|| sortable.records());
     assert_eq!(group_records.len(), 1);
     assert_ne!(group_records[0].id, first_group_zone);
@@ -3421,7 +3444,7 @@ fn drag_sim_drives_a_full_pointer_arc() {
             DndProvider::<String> {
                 DragSimProbe::<String> {}
                 DropZone::<String> {
-                    id: ZoneId(71),
+                    id: ZoneId::new(71),
                     label: "Reading",
                     on_drop: move |o: DropOutcome<String>| {
                         LANDED.lock().unwrap().push((o.payload, o.from))
@@ -3429,7 +3452,7 @@ fn drag_sim_drives_a_full_pointer_arc() {
                     "reading"
                 }
                 DropZone::<String> {
-                    id: ZoneId(72),
+                    id: ZoneId::new(72),
                     label: "Finished",
                     on_drop: move |o: DropOutcome<String>| {
                         LANDED.lock().unwrap().push((o.payload, o.from))
@@ -3446,10 +3469,10 @@ fn drag_sim_drives_a_full_pointer_arc() {
     let mut sim = drag_sim::<String>();
 
     // Headless layout: the test owns the geometry.
-    sim.place(&dom, ZoneId(71), Rect::new(0.0, 0.0, 100.0, 40.0));
-    sim.place(&dom, ZoneId(72), Rect::new(0.0, 60.0, 100.0, 40.0));
+    sim.place(&dom, ZoneId::new(71), Rect::new(0.0, 0.0, 100.0, 40.0));
+    sim.place(&dom, ZoneId::new(72), Rect::new(0.0, 60.0, 100.0, 40.0));
 
-    sim.pick_up_from(&dom, "book".to_string(), Some(ZoneId(71)));
+    sim.pick_up_from(&dom, "book".to_string(), Some(ZoneId::new(71)));
     assert!(sim.dragging(&dom));
     rerender(&mut dom);
     assert!(
@@ -3458,14 +3481,14 @@ fn drag_sim_drives_a_full_pointer_arc() {
     );
 
     sim.move_to(&dom, Point::new(50.0, 80.0));
-    assert_eq!(sim.over(&dom), Some(ZoneId(72)));
+    assert_eq!(sim.over(&dom), Some(ZoneId::new(72)));
     rerender(&mut dom);
     assert!(
         dioxus_ssr::render(&dom).contains("data-over"),
         "hovered zone highlighted"
     );
 
-    assert_eq!(sim.release(&dom), Some(ZoneId(72)));
+    assert_eq!(sim.release(&dom), Some(ZoneId::new(72)));
     assert!(!sim.dragging(&dom));
     rerender(&mut dom);
     assert!(
@@ -3474,7 +3497,7 @@ fn drag_sim_drives_a_full_pointer_arc() {
     );
     assert_eq!(
         *LANDED.lock().unwrap(),
-        vec![("book".to_string(), Some(ZoneId(71)))]
+        vec![("book".to_string(), Some(ZoneId::new(71)))]
     );
 }
 
@@ -3490,13 +3513,13 @@ fn drag_sim_release_respects_acceptance_and_snap() {
             DndProvider::<u32> {
                 DragSimProbe::<u32> {}
                 DropZone::<u32> {
-                    id: ZoneId(73),
+                    id: ZoneId::new(73),
                     accepts: move |_p: u32| false,
                     on_drop: move |o: DropOutcome<u32>| TAKEN.lock().unwrap().push(o.payload),
                     "rejects"
                 }
                 DropZone::<u32> {
-                    id: ZoneId(74),
+                    id: ZoneId::new(74),
                     on_drop: move |o: DropOutcome<u32>| TAKEN.lock().unwrap().push(o.payload),
                     "accepts"
                 }
@@ -3508,8 +3531,8 @@ fn drag_sim_release_respects_acceptance_and_snap() {
     let mut dom = VirtualDom::new(app);
     dom.rebuild_in_place();
     let mut sim = drag_sim::<u32>();
-    sim.place(&dom, ZoneId(73), Rect::new(0.0, 0.0, 100.0, 40.0));
-    sim.place(&dom, ZoneId(74), Rect::new(0.0, 100.0, 100.0, 40.0));
+    sim.place(&dom, ZoneId::new(73), Rect::new(0.0, 0.0, 100.0, 40.0));
+    sim.place(&dom, ZoneId::new(74), Rect::new(0.0, 100.0, 100.0, 40.0));
 
     // Over the rejecting zone, 80px from the accepting one: cancels.
     sim.pick_up(&dom, 5);
@@ -3522,7 +3545,7 @@ fn drag_sim_release_respects_acceptance_and_snap() {
     sim.pick_up(&dom, 5);
     sim.move_to(&dom, Point::new(50.0, 80.0));
     assert_eq!(sim.over(&dom), None, "gap hovers nothing");
-    assert_eq!(sim.release(&dom), Some(ZoneId(74)), "48px snap");
+    assert_eq!(sim.release(&dom), Some(ZoneId::new(74)), "48px snap");
     assert_eq!(*TAKEN.lock().unwrap(), vec![5]);
 }
 
@@ -3537,12 +3560,12 @@ fn drag_sim_release_falls_through_overlapping_rejector() {
             DndProvider::<u32> {
                 DragSimProbe::<u32> {}
                 DropZone::<u32> {
-                    id: ZoneId(83),
-                    on_drop: move |_: DropOutcome<u32>| TAKEN.lock().unwrap().push(ZoneId(83)),
+                    id: ZoneId::new(83),
+                    on_drop: move |_: DropOutcome<u32>| TAKEN.lock().unwrap().push(ZoneId::new(83)),
                     "accepts"
                 }
                 DropZone::<u32> {
-                    id: ZoneId(84),
+                    id: ZoneId::new(84),
                     accepts: move |_: u32| false,
                     on_drop: move |_: DropOutcome<u32>| -> () {
                         panic!("rejecting zone received drop");
@@ -3558,13 +3581,13 @@ fn drag_sim_release_falls_through_overlapping_rejector() {
     dom.rebuild_in_place();
     let mut sim = drag_sim::<u32>();
     let overlap = Rect::new(0.0, 0.0, 100.0, 40.0);
-    sim.place(&dom, ZoneId(83), overlap);
-    sim.place(&dom, ZoneId(84), overlap);
+    sim.place(&dom, ZoneId::new(83), overlap);
+    sim.place(&dom, ZoneId::new(84), overlap);
 
     sim.pick_up(&dom, 5);
     sim.move_to(&dom, Point::new(50.0, 20.0));
-    assert_eq!(sim.release(&dom), Some(ZoneId(83)));
-    assert_eq!(*TAKEN.lock().unwrap(), vec![ZoneId(83)]);
+    assert_eq!(sim.release(&dom), Some(ZoneId::new(83)));
+    assert_eq!(*TAKEN.lock().unwrap(), vec![ZoneId::new(83)]);
 }
 
 /// The one-line arc, and proof the driver ends in the production drop
@@ -3579,7 +3602,7 @@ fn simulate_drag_delivers_production_outcomes() {
             DndProvider::<u32> {
                 DragSimProbe::<u32> {}
                 DropZone::<u32> {
-                    id: ZoneId(75),
+                    id: ZoneId::new(75),
                     edge: EdgeSet::Vertical,
                     on_drop: move |o: DropOutcome<u32>| {
                         GOT.lock().unwrap().push((o.payload, o.edge, o.effect))
@@ -3594,16 +3617,19 @@ fn simulate_drag_delivers_production_outcomes() {
     let mut dom = VirtualDom::new(app);
     dom.rebuild_in_place();
     let mut sim = drag_sim::<u32>();
-    sim.place(&dom, ZoneId(75), Rect::new(0.0, 0.0, 200.0, 50.0));
+    sim.place(&dom, ZoneId::new(75), Rect::new(0.0, 0.0, 200.0, 50.0));
 
     // One line, low in the zone: lands with the edge the zone computed.
     let landed = simulate_drag(&mut dom, 9u32, None, &[Point::new(100.0, 45.0)]);
-    assert_eq!(landed, Some(ZoneId(75)));
+    assert_eq!(landed, Some(ZoneId::new(75)));
 
     // Granular arc with a forced copy effect.
     sim.pick_up(&dom, 10);
     sim.move_to(&dom, Point::new(100.0, 5.0));
-    assert_eq!(sim.release_as(&dom, DropEffect::Copy), Some(ZoneId(75)));
+    assert_eq!(
+        sim.release_as(&dom, DropEffect::Copy),
+        Some(ZoneId::new(75))
+    );
 
     assert_eq!(
         *GOT.lock().unwrap(),
@@ -3625,20 +3651,20 @@ fn debug_overlay_draws_measured_zones_with_live_state() {
         rsx! {
             DndProvider::<u32> {
                 DropZone::<u32> {
-                    id: ZoneId(61),
+                    id: ZoneId::new(61),
                     label: "Inbox",
                     on_drop: move |_: DropOutcome<u32>| {},
                     "a"
                 }
                 DropZone::<u32> {
-                    id: ZoneId(62),
+                    id: ZoneId::new(62),
                     label: "Archive",
                     accepts: move |_p: u32| false,
                     on_drop: move |_: DropOutcome<u32>| {},
                     "b"
                 }
                 DropZone::<u32> {
-                    id: ZoneId(63),
+                    id: ZoneId::new(63),
                     label: "Unmeasured",
                     on_drop: move |_: DropOutcome<u32>| {},
                     "c"
@@ -3655,8 +3681,8 @@ fn debug_overlay_draws_measured_zones_with_live_state() {
         let mut dnd = use_dnd::<u32>();
         use_hook(move || {
             // Measure two zones; leave 63 rect-less.
-            reg.set_rect(ZoneId(61), Rect::new(0.0, 0.0, 100.0, 40.0));
-            reg.set_rect(ZoneId(62), Rect::new(0.0, 60.0, 100.0, 40.0));
+            reg.set_rect(ZoneId::new(61), Rect::new(0.0, 0.0, 100.0, 40.0));
+            reg.set_rect(ZoneId::new(62), Rect::new(0.0, 60.0, 100.0, 40.0));
             // A drag in flight, hovering Inbox.
             dnd.start(
                 5,
@@ -3666,7 +3692,7 @@ fn debug_overlay_draws_measured_zones_with_live_state() {
                 DropEffect::Move,
                 DragMode::Pointer(PointerKind::Mouse),
             );
-            dnd.enter(ZoneId(61));
+            dnd.enter(ZoneId::new(61));
         });
         rsx! {
             div {}
@@ -3707,7 +3733,7 @@ fn debug_overlay_idle_reports_census() {
         rsx! {
             DndProvider::<u32> {
                 DropZone::<u32> {
-                    id: ZoneId(64),
+                    id: ZoneId::new(64),
                     label: "Inbox",
                     on_drop: move |_: DropOutcome<u32>| {},
                     "a"
@@ -3825,13 +3851,13 @@ fn drop_zone_edge_prop_enriches_pointer_outcomes() {
             DndProvider::<u32> {
                 DragSimProbe::<u32> {}
                 DropZone::<u32> {
-                    id: ZoneId(41),
+                    id: ZoneId::new(41),
                     edge: EdgeSet::Vertical,
                     on_drop: move |o: DropOutcome<u32>| RECEIVED.lock().unwrap().push(o.edge),
                     "tracked"
                 }
                 DropZone::<u32> {
-                    id: ZoneId(42),
+                    id: ZoneId::new(42),
                     on_drop: move |o: DropOutcome<u32>| RECEIVED.lock().unwrap().push(o.edge),
                     "plain"
                 }
@@ -3843,16 +3869,16 @@ fn drop_zone_edge_prop_enriches_pointer_outcomes() {
     let mut dom = VirtualDom::new(app);
     dom.rebuild_in_place();
     let mut sim = drag_sim::<u32>();
-    sim.place(&dom, ZoneId(41), Rect::new(0.0, 0.0, 300.0, 40.0));
-    sim.place(&dom, ZoneId(42), Rect::new(0.0, 100.0, 300.0, 40.0));
+    sim.place(&dom, ZoneId::new(41), Rect::new(0.0, 0.0, 300.0, 40.0));
+    sim.place(&dom, ZoneId::new(42), Rect::new(0.0, 100.0, 300.0, 40.0));
 
     sim.pick_up(&dom, 1);
     sim.move_to(&dom, Point::new(150.0, 31.0));
-    assert_eq!(sim.release(&dom), Some(ZoneId(41)));
+    assert_eq!(sim.release(&dom), Some(ZoneId::new(41)));
 
     sim.pick_up(&dom, 2);
     sim.move_to(&dom, Point::new(150.0, 131.0));
-    assert_eq!(sim.release(&dom), Some(ZoneId(42)));
+    assert_eq!(sim.release(&dom), Some(ZoneId::new(42)));
 
     assert_eq!(*RECEIVED.lock().unwrap(), vec![Some(Edge::Bottom), None]);
 }
@@ -3889,20 +3915,20 @@ fn drop_settle_state_machine() {
         let mut dnd = use_dnd_provider::<String>();
         dnd.start(
             "book".to_string(),
-            Some(ZoneId(1)),
+            Some(ZoneId::new(1)),
             Point::new(50.0, 60.0),
             Point::new(5.0, 5.0),
             DropEffect::Move,
             DragMode::Pointer(PointerKind::Mouse),
         );
-        dnd.enter(ZoneId(2));
+        dnd.enter(ZoneId::new(2));
 
         // A settling take hands the payload to the drop handler but keeps
         // it readable, records the destination, and ends the drag.
         let to = Rect::new(100.0, 100.0, 80.0, 40.0);
         let (p, from) = dnd.take_settling(to).expect("payload present");
         assert_eq!(p, "book");
-        assert_eq!(from, Some(ZoneId(1)));
+        assert_eq!(from, Some(ZoneId::new(1)));
         assert!(!dnd.dragging(), "settling is not dragging");
         assert_eq!(
             dnd.payload().as_deref(),
@@ -4858,7 +4884,7 @@ fn settling_blocks_double_consume_and_mints_monotonic_generations() {
 
         dnd.start(
             "item-1".to_string(),
-            Some(ZoneId(1)),
+            Some(ZoneId::new(1)),
             Point::new(20.0, 20.0),
             Point::default(),
             DropEffect::Move,
@@ -4869,7 +4895,7 @@ fn settling_blocks_double_consume_and_mints_monotonic_generations() {
 
         let (p, from) = dnd.take_settling(to_a).expect("first settle succeeds");
         assert_eq!(p, "item-1");
-        assert_eq!(from, Some(ZoneId(1)));
+        assert_eq!(from, Some(ZoneId::new(1)));
         let gen1 = dnd.settle_generation().expect("generation minted");
 
         // Double-consume attempts during settle must fail and leave settle intact.
@@ -4946,7 +4972,7 @@ fn settling_and_idle_suppress_late_hover_pointer_dupes_and_preserve_refocus() {
         use_hook(move || {
             // Idle enter/leave are no-ops and idle cancel preserves refocus.
             dnd.request_refocus("keep-me".to_string());
-            dnd.enter(ZoneId(1));
+            dnd.enter(ZoneId::new(1));
             assert_eq!(dnd.over(), None);
             dnd.cancel();
             assert!(
@@ -4970,9 +4996,9 @@ fn settling_and_idle_suppress_late_hover_pointer_dupes_and_preserve_refocus() {
             // Enter settle: late pointer moves and enter/leave emit nothing.
             assert!(dnd.take_settling(Rect::new(0.0, 0.0, 50.0, 50.0)).is_some());
             dnd.update_pointer(Point::new(99.0, 99.0));
-            dnd.enter(ZoneId(2));
+            dnd.enter(ZoneId::new(2));
             assert_eq!(dnd.over(), None);
-            dnd.leave(ZoneId(2));
+            dnd.leave(ZoneId::new(2));
             dnd.finish_settle();
         });
         rsx! {}
@@ -5026,7 +5052,7 @@ fn deliver_drop_rejects_second_delivery_during_settle_and_reentrant_replacement(
             DragSimProbe::<String> {}
             DragOverlay::<String> { settle: SettleConfig::default(), "ghost" }
             DropZone::<String> {
-                id: ZoneId(1),
+                id: ZoneId::new(1),
                 accepts: move |payload: String| {
                     let count = calls.get() + 1;
                     calls.set(count);
@@ -5074,10 +5100,10 @@ fn deliver_drop_rejects_second_delivery_during_settle_and_reentrant_replacement(
     );
     dom.rebuild_in_place();
     let mut sim = drag_sim::<String>();
-    sim.place(&dom, ZoneId(1), Rect::new(0.0, 0.0, 100.0, 100.0));
+    sim.place(&dom, ZoneId::new(1), Rect::new(0.0, 0.0, 100.0, 100.0));
     sim.pick_up(&dom, "card".to_string());
     sim.move_to(&dom, Point::new(50.0, 50.0));
-    assert_eq!(sim.release(&dom), Some(ZoneId(1)));
+    assert_eq!(sim.release(&dom), Some(ZoneId::new(1)));
     assert_eq!(
         sim.release(&dom),
         None,
@@ -5097,9 +5123,9 @@ fn deliver_drop_rejects_second_delivery_during_settle_and_reentrant_replacement(
     );
     dom.rebuild_in_place();
     let mut sim = drag_sim::<String>();
-    sim.place(&dom, ZoneId(1), Rect::new(0.0, 0.0, 100.0, 100.0));
+    sim.place(&dom, ZoneId::new(1), Rect::new(0.0, 0.0, 100.0, 100.0));
     sim.pick_up(&dom, "first".to_string());
-    // Release directly at (0, 0) (inside ZoneId(1)) without calling `move_to`,
+    // Release directly at (0, 0) (inside ZoneId::new(1)) without calling `move_to`,
     // so call #1 is resolve_drag_target and call #2 is deliver_drop's negotiate_zone.
     assert_eq!(
         sim.release(&dom),
@@ -5224,7 +5250,7 @@ fn keyboard_drag_tracks_unmount_disable_external_cancel_and_prevents_sibling_hij
             if show_a {
                 Draggable::<String> {
                     id: "drag-a",
-                    drag_id: DragId(1),
+                    drag_id: DragId::new(1),
                     payload: "alpha".to_string(),
                     disabled: disable_a,
                     on_drag_end: move |completion| ends_a.borrow_mut().push(completion),
@@ -5233,13 +5259,13 @@ fn keyboard_drag_tracks_unmount_disable_external_cancel_and_prevents_sibling_hij
             }
             Draggable::<String> {
                 id: "drag-b",
-                drag_id: DragId(2),
+                drag_id: DragId::new(2),
                 payload: "beta".to_string(),
                 on_drag_end: move |completion| ends_b.borrow_mut().push(completion),
                 "B"
             }
             DropZone::<String> {
-                id: ZoneId(10),
+                id: ZoneId::new(10),
                 on_drop: move |_| {},
                 "target"
             }
@@ -5284,7 +5310,7 @@ fn keyboard_drag_tracks_unmount_disable_external_cancel_and_prevents_sibling_hij
     dispatch_focus(&mut dom, drag_a);
     dispatch_key(&mut dom, drag_a, Key::Enter);
     dom.render_immediate(&mut ids);
-    assert!(dom.in_runtime(|| dnd.dragging() && dnd.drag_id() == Some(DragId(1))));
+    assert!(dom.in_runtime(|| dnd.dragging() && dnd.drag_id() == Some(DragId::new(1))));
 
     dispatch_focus(&mut dom, drag_b);
     dispatch_key(&mut dom, drag_b, Key::ArrowDown);
@@ -5292,7 +5318,7 @@ fn keyboard_drag_tracks_unmount_disable_external_cancel_and_prevents_sibling_hij
     dispatch_key(&mut dom, drag_b, Key::Escape);
     dom.render_immediate(&mut ids);
     assert!(
-        dom.in_runtime(|| dnd.dragging() && dnd.drag_id() == Some(DragId(1))),
+        dom.in_runtime(|| dnd.dragging() && dnd.drag_id() == Some(DragId::new(1))),
         "sibling Draggable must not hijack or cancel A's keyboard drag"
     );
     assert!(ends_a.borrow().is_empty());
@@ -5545,7 +5571,7 @@ fn rect_refresh_does_not_clobber_keyboard_hover_and_bridge_skips_accepts_while_s
         let mut reg = use_zone_registry::<String>();
         let refresh = use_rect_refresh();
         use_hook(|| {
-            // Start a keyboard drag hovering ZoneId(2), with ZoneId(1) covering (0, 0).
+            // Start a keyboard drag hovering ZoneId::new(2), with ZoneId::new(1) covering (0, 0).
             dnd.start(
                 "kb-item".to_string(),
                 None,
@@ -5554,7 +5580,7 @@ fn rect_refresh_does_not_clobber_keyboard_hover_and_bridge_skips_accepts_while_s
                 DropEffect::Move,
                 DragMode::Keyboard,
             );
-            dnd.enter(ZoneId(2));
+            dnd.enter(ZoneId::new(2));
         });
         let mut ran = use_signal(|| false);
         use_effect(move || {
@@ -5562,12 +5588,12 @@ fn rect_refresh_does_not_clobber_keyboard_hover_and_bridge_skips_accepts_while_s
                 return;
             }
             ran.set(true);
-            reg.set_rect(ZoneId(1), Rect::new(0.0, 0.0, 100.0, 100.0));
-            reg.set_rect(ZoneId(2), Rect::new(200.0, 0.0, 100.0, 100.0));
+            reg.set_rect(ZoneId::new(1), Rect::new(0.0, 0.0, 100.0, 100.0));
+            reg.set_rect(ZoneId::new(2), Rect::new(200.0, 0.0, 100.0, 100.0));
             refresh.refresh_all();
             assert_eq!(
                 dnd.over(),
-                Some(ZoneId(2)),
+                Some(ZoneId::new(2)),
                 "rect refresh during keyboard drag must not clobber keyboard hover"
             );
             // Transition to settling: bridge zone must not invoke accepts while settling.
@@ -5575,10 +5601,10 @@ fn rect_refresh_does_not_clobber_keyboard_hover_and_bridge_skips_accepts_while_s
         });
         let calls = bridge_accepts_calls.clone();
         rsx! {
-            DropZone::<String> { id: ZoneId(1), on_drop: move |_| {}, "z1" }
-            DropZone::<String> { id: ZoneId(2), on_drop: move |_| {}, "z2" }
+            DropZone::<String> { id: ZoneId::new(1), on_drop: move |_| {}, "z1" }
+            DropZone::<String> { id: ZoneId::new(2), on_drop: move |_| {}, "z2" }
             BridgeDropZone::<String, u8> {
-                id: ZoneId(3),
+                id: ZoneId::new(3),
                 accepts_a: move |_: String| {
                     calls.set(calls.get() + 1);
                     true
@@ -5671,7 +5697,7 @@ fn keyboard_drag_cancels_on_focusout() {
         rsx! {
             Draggable::<String> {
                 id: "kb-focus-drag",
-                drag_id: DragId(77),
+                drag_id: DragId::new(77),
                 payload: "item".to_string(),
                 on_drag_end: move |completion| ends.borrow_mut().push(completion),
                 "Item"
@@ -6299,17 +6325,17 @@ fn nested_draggables_do_not_double_fire_keyboard_pickup_or_drop() {
         rsx! {
             Draggable::<String> {
                 id: "outer-item",
-                drag_id: DragId(1),
+                drag_id: DragId::new(1),
                 payload: "outer".to_string(),
                 Draggable::<String> {
                     id: "inner-item",
-                    drag_id: DragId(2),
+                    drag_id: DragId::new(2),
                     payload: "inner".to_string(),
                     "Inner"
                 }
             }
             DropZone::<String> {
-                id: ZoneId(10),
+                id: ZoneId::new(10),
                 on_drop: move |o: DropOutcome<String>| drops.borrow_mut().push(o.payload),
                 "Target"
             }
@@ -6343,7 +6369,7 @@ fn nested_draggables_do_not_double_fire_keyboard_pickup_or_drop() {
     dispatch_focus(&mut dom, inner);
     dispatch_key(&mut dom, inner, Key::Enter);
     dom.render_immediate(&mut ids);
-    assert!(dom.in_runtime(|| dnd.dragging() && dnd.drag_id() == Some(DragId(2))));
+    assert!(dom.in_runtime(|| dnd.dragging() && dnd.drag_id() == Some(DragId::new(2))));
 
     // Drop inner via Enter -> must drop inner and stay idle (NOT immediately pick up outer).
     dispatch_key(&mut dom, inner, Key::Enter);
@@ -6936,7 +6962,7 @@ fn canvas_drop_zone_accepts_and_effect_negotiation_gate_state_and_drop() {
             DndProvider::<u8> {
                 DragSimProbe::<u8> {}
                 CanvasDropZone::<u8> {
-                    id: ZoneId(9001),
+                    id: ZoneId::new(9001),
                     accepts: move |v: u8| v >= 10,
                     on_drop: move |d: CanvasDrop<u8>| drops.borrow_mut().push(d),
                     "canvas"
@@ -6955,7 +6981,7 @@ fn canvas_drop_zone_accepts_and_effect_negotiation_gate_state_and_drop() {
     dom.rebuild_in_place();
 
     let mut sim = drag_sim::<u8>();
-    sim.place(&dom, ZoneId(9001), Rect::new(0.0, 0.0, 200.0, 200.0));
+    sim.place(&dom, ZoneId::new(9001), Rect::new(0.0, 0.0, 200.0, 200.0));
 
     sim.pick_up(&dom, 5u8);
     sim.move_to(&dom, Point::new(50.0, 50.0));
@@ -6973,13 +6999,13 @@ fn canvas_drop_zone_accepts_and_effect_negotiation_gate_state_and_drop() {
     sim.move_to(&dom, Point::new(50.0, 50.0));
     rerender(&mut dom);
     let accepted_html = dioxus_ssr::render(&dom);
-    assert_eq!(sim.over(&dom), Some(ZoneId(9001)));
+    assert_eq!(sim.over(&dom), Some(ZoneId::new(9001)));
     assert!(
         accepted_html.contains(r#"data-active="true""#)
             && accepted_html.contains(r#"data-over="true""#),
         "accepted payload must set data-active and data-over: {accepted_html}"
     );
-    assert_eq!(sim.release(&dom), Some(ZoneId(9001)));
+    assert_eq!(sim.release(&dom), Some(ZoneId::new(9001)));
     assert_eq!(drops.borrow().len(), 1);
     assert_eq!(drops.borrow()[0].payload, 12);
 
@@ -7008,7 +7034,7 @@ fn canvas_drop_zone_accepts_and_effect_negotiation_gate_state_and_drop() {
         rsx! {
             DragSimProbe::<u8> {}
             CanvasDropZone::<u8> {
-                id: ZoneId(9002),
+                id: ZoneId::new(9002),
                 allowed_effects: DropEffects::COPY,
                 accepts: move |_: u8| {
                     accepts_calls.set(accepts_calls.get() + 1);
@@ -7054,7 +7080,7 @@ fn canvas_drop_zone_accepts_and_effect_negotiation_gate_state_and_drop() {
 
     let mut sim = drag_sim::<u8>();
     let mut dnd = dnd_slot.get().expect("dnd");
-    sim.place(&dom, ZoneId(9002), Rect::new(0.0, 0.0, 200.0, 200.0));
+    sim.place(&dom, ZoneId::new(9002), Rect::new(0.0, 0.0, 200.0, 200.0));
 
     sim.pick_up(&dom, 7u8);
     sim.move_to(&dom, Point::new(50.0, 50.0));
@@ -7067,7 +7093,10 @@ fn canvas_drop_zone_accepts_and_effect_negotiation_gate_state_and_drop() {
 
     sim.pick_up(&dom, 7u8);
     sim.move_to(&dom, Point::new(50.0, 50.0));
-    assert_eq!(sim.release_as(&dom, DropEffect::Copy), Some(ZoneId(9002)));
+    assert_eq!(
+        sim.release_as(&dom, DropEffect::Copy),
+        Some(ZoneId::new(9002))
+    );
     assert_eq!(copy_drops.borrow().len(), 1);
     assert_eq!(copy_drops.borrow()[0].payload, 7);
 
@@ -7122,7 +7151,7 @@ fn canvas_drop_zone_reactive_policy_preserves_rect_and_viewport_reports_world_co
         rsx! {
             DragSimProbe::<u8> {}
             CanvasDropZone::<u8> {
-                id: ZoneId(9003),
+                id: ZoneId::new(9003),
                 viewport: Some(CanvasViewport::new(Point::new(100.0, 50.0), 2.0)),
                 snap: Some(SnapGrid::new(16.0)),
                 accepts: move |_: u8| allow,
@@ -7164,7 +7193,7 @@ fn canvas_drop_zone_reactive_policy_preserves_rect_and_viewport_reports_world_co
     let mut sim = drag_sim::<u8>();
     let registry = registry_slot.get().expect("registry");
     let canvas_rect = Rect::new(20.0, 10.0, 400.0, 300.0);
-    sim.place(&dom, ZoneId(9003), canvas_rect);
+    sim.place(&dom, ZoneId::new(9003), canvas_rect);
 
     sim.pick_up(&dom, 9u8);
     sim.move_to(&dom, Point::new(340.0, 210.0));
@@ -7182,7 +7211,7 @@ fn canvas_drop_zone_reactive_policy_preserves_rect_and_viewport_reports_world_co
     rerender(&mut dom);
     rerender(&mut dom);
     assert_eq!(
-        dom.in_runtime(|| registry.cached_rect(ZoneId(9003))),
+        dom.in_runtime(|| registry.cached_rect(ZoneId::new(9003))),
         Some(canvas_rect),
         "reactive accepts/allowed_effects updates must not remount or clear cached rect"
     );
@@ -7191,11 +7220,11 @@ fn canvas_drop_zone_reactive_policy_preserves_rect_and_viewport_reports_world_co
     sim.move_to(&dom, Point::new(340.0, 210.0));
     rerender(&mut dom);
     let open_html = dioxus_ssr::render(&dom);
-    assert_eq!(sim.over(&dom), Some(ZoneId(9003)));
+    assert_eq!(sim.over(&dom), Some(ZoneId::new(9003)));
     assert!(
         open_html.contains(r#"data-active="true""#) && open_html.contains(r#"data-over="true""#)
     );
-    assert_eq!(sim.release(&dom), Some(ZoneId(9003)));
+    assert_eq!(sim.release(&dom), Some(ZoneId::new(9003)));
 
     assert_eq!(
         drops.borrow().as_slice(),
@@ -7211,7 +7240,7 @@ fn canvas_drop_zone_reactive_policy_preserves_rect_and_viewport_reports_world_co
     rerender(&mut dom);
     rerender(&mut dom);
     assert_eq!(
-        dom.in_runtime(|| registry.cached_rect(ZoneId(9003))),
+        dom.in_runtime(|| registry.cached_rect(ZoneId::new(9003))),
         Some(canvas_rect)
     );
     sim.pick_up(&dom, 9u8);
@@ -7462,35 +7491,35 @@ fn zone_registry_resolve_hover_sticky_retention() {
 
         let allow_zone_one = std::rc::Rc::new(Cell::new(true));
         let flag = allow_zone_one.clone();
-        let mut zone_one = ZoneRecord::<u32>::new(ZoneId(1), Callback::new(|_| {}));
+        let mut zone_one = ZoneRecord::<u32>::new(ZoneId::new(1), Callback::new(|_| {}));
         zone_one.rect = Some(Rect::new(0.0, 0.0, 100.0, 100.0));
         zone_one.accepts = Some(Callback::new(move |_: u32| flag.get()));
         reg.register(zone_one);
 
-        let mut zone_two = ZoneRecord::<u32>::new(ZoneId(2), Callback::new(|_| {}));
+        let mut zone_two = ZoneRecord::<u32>::new(ZoneId::new(2), Callback::new(|_| {}));
         zone_two.rect = Some(Rect::new(200.0, 0.0, 100.0, 100.0));
         reg.register(zone_two);
 
         let query = DropQuery::new(1u32);
 
         assert_eq!(
-            reg.resolve_hover(&query, Point::new(250.0, 50.0), None, Some(ZoneId(1))),
-            Some((ZoneId(2), DropEffect::Move))
+            reg.resolve_hover(&query, Point::new(250.0, 50.0), None, Some(ZoneId::new(1))),
+            Some((ZoneId::new(2), DropEffect::Move))
         );
 
         assert_eq!(
-            reg.resolve_hover(&query, Point::new(120.0, 50.0), None, Some(ZoneId(1))),
-            Some((ZoneId(1), DropEffect::Move))
+            reg.resolve_hover(&query, Point::new(120.0, 50.0), None, Some(ZoneId::new(1))),
+            Some((ZoneId::new(1), DropEffect::Move))
         );
 
         assert_eq!(
-            reg.resolve_hover(&query, Point::new(140.0, 50.0), None, Some(ZoneId(1))),
+            reg.resolve_hover(&query, Point::new(140.0, 50.0), None, Some(ZoneId::new(1))),
             None
         );
 
         allow_zone_one.set(false);
         assert_eq!(
-            reg.resolve_hover(&query, Point::new(120.0, 50.0), None, Some(ZoneId(1))),
+            reg.resolve_hover(&query, Point::new(120.0, 50.0), None, Some(ZoneId::new(1))),
             None
         );
 
@@ -7501,7 +7530,7 @@ fn zone_registry_resolve_hover_sticky_retention() {
                 .with_recovery_radius(30.0),
         );
         assert_eq!(
-            reg.resolve_hover(&query, Point::new(120.0, 50.0), None, Some(ZoneId(1))),
+            reg.resolve_hover(&query, Point::new(120.0, 50.0), None, Some(ZoneId::new(1))),
             None
         );
 

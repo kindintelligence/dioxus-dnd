@@ -19,8 +19,8 @@ use dioxus_dnd::test::{drag_sim, DragSimProbe};
 use dioxus_dnd::external::{TypedDrop, TypedPayloadError};
 
 fn outcome(payload: u32) -> DropOutcome<u32> {
-    DropOutcome::new(payload, ZoneId(2))
-        .with_from(Some(ZoneId(1)))
+    DropOutcome::new(payload, ZoneId::new(2))
+        .with_from(Some(ZoneId::new(1)))
         .with_effect(DropEffect::Move)
         .with_mode(DragMode::Pointer(PointerKind::Mouse))
         .with_client(Point::default())
@@ -32,7 +32,7 @@ fn outcome(payload: u32) -> DropOutcome<u32> {
 fn construct_version_four_public_records(
     on_drop: Callback<DropOutcome<u32>>,
 ) -> (ZoneRecord<u32>, DragState<u32>) {
-    let mut zone = ZoneRecord::<u32>::new(ZoneId(1), on_drop);
+    let mut zone = ZoneRecord::<u32>::new(ZoneId::new(1), on_drop);
     zone.parent = None;
     zone.label = Some("target".to_string());
     zone.accepts = None;
@@ -41,7 +41,7 @@ fn construct_version_four_public_records(
 
     let mut drag = DragState::<u32>::default();
     drag.payload = Some(1);
-    drag.source = Some(ZoneId(1));
+    drag.source = Some(ZoneId::new(1));
     drag.over = None;
     drag.pointer = Point::default();
     drag.grab = Point::default();
@@ -62,7 +62,7 @@ fn version_four_public_records_are_constructible_via_builders_and_defaults() {
 
 #[test]
 fn model_helpers_return_unit() {
-    let mut zones = HashMap::from([(ZoneId(1), vec![1]), (ZoneId(2), Vec::new())]);
+    let mut zones = HashMap::from([(ZoneId::new(1), vec![1]), (ZoneId::new(2), Vec::new())]);
     let _: () = apply_clone_or_move(&mut zones, outcome(1), |value| *value, |value| value);
 
     let mut source = vec![2];
@@ -79,15 +79,15 @@ fn model_helpers_return_unit() {
 #[test]
 fn version_four_value_records_and_constructors_remain_accessible() {
     let mut query = DropQuery::new(7u32);
-    query.source = Some(ZoneId(1));
+    query.source = Some(ZoneId::new(1));
     query.proposed_effect = DropEffect::Copy;
     query.mode = DragMode::Keyboard;
-    query.drag_id = Some(DragId(9));
+    query.drag_id = Some(DragId::new(9));
     assert_eq!(query.payload, 7);
-    assert_eq!(query.source, Some(ZoneId(1)));
+    assert_eq!(query.source, Some(ZoneId::new(1)));
     assert_eq!(query.proposed_effect, DropEffect::Copy);
     assert_eq!(query.mode, DragMode::Keyboard);
-    assert_eq!(query.drag_id, Some(DragId(9)));
+    assert_eq!(query.drag_id, Some(DragId::new(9)));
 
     let canvas_drop = CanvasDrop::new(42u32, Point::new(10.0, 20.0), Point::new(12.0, 24.0));
     assert_eq!(canvas_drop.payload, 42);
@@ -161,7 +161,7 @@ fn drag_snapshot_and_drop_receipt_expose_version_four_fields() {
         rsx! {
             DragSimProbe::<u32> {}
             DropZone::<u32> {
-                id: ZoneId(10),
+                id: ZoneId::new(10),
                 on_drop: move |_| {},
                 "zone"
             }
@@ -186,10 +186,10 @@ fn drag_snapshot_and_drop_receipt_expose_version_four_fields() {
     dom.rebuild_in_place();
 
     let mut sim = drag_sim::<u32>();
-    sim.place(&dom, ZoneId(10), Rect::new(0.0, 0.0, 100.0, 100.0));
-    sim.pick_up_from(&dom, 55u32, Some(ZoneId(1)));
+    sim.place(&dom, ZoneId::new(10), Rect::new(0.0, 0.0, 100.0, 100.0));
+    sim.pick_up_from(&dom, 55u32, Some(ZoneId::new(1)));
     sim.move_to(&dom, Point::new(40.0, 50.0));
-    assert_eq!(sim.release(&dom), Some(ZoneId(10)));
+    assert_eq!(sim.release(&dom), Some(ZoneId::new(10)));
 
     let captured = events.borrow();
     let started: &DragSnapshot<u32> = captured
@@ -200,7 +200,7 @@ fn drag_snapshot_and_drop_receipt_expose_version_four_fields() {
         })
         .expect("started snapshot");
     assert_eq!(started.payload, 55);
-    assert_eq!(started.source, Some(ZoneId(1)));
+    assert_eq!(started.source, Some(ZoneId::new(1)));
     assert_eq!(started.over, None);
     assert_eq!(started.pointer, Point::default());
     assert_eq!(started.grab, Point::default());
@@ -217,10 +217,10 @@ fn drag_snapshot_and_drop_receipt_expose_version_four_fields() {
         })
         .expect("drop receipt");
     assert_eq!(receipt.drag.payload, 55);
-    assert_eq!(receipt.drag.over, Some(ZoneId(10)));
+    assert_eq!(receipt.drag.over, Some(ZoneId::new(10)));
     assert_eq!(receipt.outcome.payload, 55);
-    assert_eq!(receipt.outcome.to, ZoneId(10));
-    assert_eq!(receipt.outcome.from, Some(ZoneId(1)));
+    assert_eq!(receipt.outcome.to, ZoneId::new(10));
+    assert_eq!(receipt.outcome.from, Some(ZoneId::new(1)));
 }
 
 #[cfg(feature = "serde")]

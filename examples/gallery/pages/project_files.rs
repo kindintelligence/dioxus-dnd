@@ -1,9 +1,11 @@
 //! Project files: hierarchical TreeNodeTarget with before/into/after bands and cycle guard.
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use dioxus::prelude::*;
 use dioxus_dnd::prelude::*;
+use dioxus_dnd::tree::apply_tree_drop;
 
 use crate::ui::*;
 
@@ -12,12 +14,12 @@ pub fn ProjectFilesPage() -> Element {
     rsx! {
         ComponentHeader {
             title: "Project files",
-            primitive: "TreeNodeTarget · would_create_cycle",
-            summary: "Tree reparenting with top/middle/bottom DropIntent bands and cycle prevention.",
+            primitive: "TreeNodeTarget · apply_tree_drop · would_create_cycle",
+            summary: "Tree reparenting with top/middle/bottom DropIntent bands, spring-loaded folders, X-offset outdenting, and cycle prevention.",
         }
         DemoFrame {
             code: SNIPPET,
-            hint: "Drag onto a row edge to reorder, or onto a folder to nest inside",
+            hint: "Drag onto a row edge to reorder, left along the bottom edge to outdent, or hover a collapsed folder to open it",
             FilesTreeDemo {}
         }
         ApiSection {
@@ -26,9 +28,15 @@ pub fn ProjectFilesPage() -> Element {
                 rows: vec![
                     ("node", "NodeId, required", "Node identity returned in TreeDropEvent::target."),
                     ("row_height", "f64 = 28.0", "Fallback row height before DOM measurement."),
+                    ("depth", "Option<usize>", "Current nesting depth paired with indent_width for X-offset outdenting."),
+                    ("indent_width", "Option<f64>", "Indentation width per level in px for data-target-depth and target_depth."),
+                    ("expand_after", "Option<Duration>", "Hover duration on DropIntent::Into before firing on_expand."),
+                    ("on_expand", "Option<EventHandler<NodeId>>", "Fired once per Into hover after expand_after elapses."),
                     ("accepts", "Option<Callback<(T, DropIntent), bool>>", "Per-intent filter for cycle guards and leaf rules."),
-                    ("on_drop", "EventHandler<TreeDropEvent<T>>", "Delivers payload, target NodeId, and DropIntent."),
+                    ("on_drop", "EventHandler<TreeDropEvent<T>>", "Delivers payload, target NodeId, DropIntent, and target_depth."),
                     ("data-intent", "\"before\" | \"into\" | \"after\"", "Live hover band attribute for CSS indicators."),
+                    ("data-target-depth", "\"<n>\"", "Projected nesting depth when depth and indent_width are set."),
+                    ("apply_tree_drop", "fn(&mut Vec<N>, &TreeDropEvent<T>, ...) -> TreeDropOutcome", "Cycle-safe flat-tree reparenting, reordering, and outdenting."),
                     ("would_create_cycle", "fn(parent_of, dragged, target) -> bool", "Cycle-safe ancestor walk via Floyd detection."),
                 ],
             }
@@ -39,11 +47,22 @@ pub fn ProjectFilesPage() -> Element {
 const SNIPPET: &str = r#"TreeNodeTarget::<u64> {
     node: NodeId(n.id),
     row_height: 28.0,
+    depth: Some(depth),
+    indent_width: Some(16.0),
+    expand_after: Some(Duration::from_millis(500)),
+    on_expand: move |id: NodeId| { collapsed.write().remove(&id.0); },
     accepts: move |(dragged, intent): (u64, DropIntent)| {
         if intent == DropIntent::Into && !n.folder { return false; }
         !would_create_cycle(parent_of, NodeId(dragged), NodeId(n.id))
     },
-    on_drop: move |ev: TreeDropEvent<u64>| reparent(ev.payload, ev.target, ev.intent),
+    on_drop: move |ev: TreeDropEvent<u64>| {
+        apply_tree_drop(
+            &mut nodes.write(), &ev,
+            |&id| NodeId(id), |x| NodeId(x.id),
+            |x| x.parent.map(NodeId),
+            |x, p| x.parent = p.map(NodeId::as_u64),
+        );
+    },
     Draggable::<u64> { payload: n.id, TreeRow { node: n, depth } }
 }"#;
 
@@ -252,6 +271,15 @@ fn FilesTreeDemo() -> Element {
                                         key: "{n.id}",
                                         node: NodeId(n.id),
                                         row_height: 28.0,
+                                        depth: Some(depth),
+                                        indent_width: Some(16.0),
+                                        expand_after: Some(Duration::from_millis(500)),
+                                        on_expand: move |id: NodeId| {
+                                            let is_collapsed = collapsed.peek().contains(&id.0);
+                                            if is_collapsed {
+                                                collapsed.write().remove(&id.0);
+                                            }
+                                        },
                                         label: n.name,
                                         style: format!("--tree-line-x: {line_x}px;"),
                                         accepts: {
@@ -279,32 +307,45 @@ fn FilesTreeDemo() -> Element {
                                             let target_name = n.name;
                                             move |ev: TreeDropEvent<u64>| {
                                                 let mut ns = nodes.write();
-                                                let Some(drag_pos) = ns.iter().position(|x| x.id == ev.payload) else {
+                                                let outcome = apply_tree_drop(
+                                                    &mut ns,
+                                                    &ev,
+                                                    |&id| NodeId(id),
+                                                    |x| NodeId(x.id),
+                                                    |x| x.parent.map(NodeId),
+                                                    |x, parent| {
+                                                        x.parent = parent.map(NodeId::as_u64);
+                                                    },
+                                                );
+                                                if !outcome.is_applied() {
                                                     return;
-                                                };
-                                                let mut dragged = ns.remove(drag_pos);
-                                                let Some(tpos) = ns.iter().position(|x| x.id == target_id) else {
-                                                    ns.insert(drag_pos, dragged);
-                                                    return;
-                                                };
-                                                let (new_parent, at) = match ev.intent {
-                                                    DropIntent::Into => (Some(target_id), ns.len()),
-                                                    DropIntent::Before => (ns[tpos].parent, tpos),
-                                                    DropIntent::After => (ns[tpos].parent, tpos + 1),
-                                                };
-                                                dragged.parent = new_parent;
-                                                let name = dragged.name;
-                                                ns.insert(at, dragged);
+                                                }
+                                                let name = ns
+                                                    .iter()
+                                                    .find(|x| x.id == ev.payload)
+                                                    .map(|x| x.name)
+                                                    .unwrap_or("");
                                                 drop(ns);
                                                 if ev.intent == DropIntent::Into {
                                                     collapsed.write().remove(&target_id);
                                                 }
-                                                let verb = match ev.intent {
-                                                    DropIntent::Before => "before",
-                                                    DropIntent::Into => "into",
-                                                    DropIntent::After => "after",
-                                                };
-                                                msg.set(format!("Moved {name} {verb} {target_name}"));
+                                                if ev.intent == DropIntent::After
+                                                    && ev.target_depth.is_some_and(|d| d < depth)
+                                                {
+                                                    let outdented = ev.target_depth.unwrap_or(0);
+                                                    msg.set(format!(
+                                                        "Outdented {name} to depth {outdented}"
+                                                    ));
+                                                } else {
+                                                    let verb = match ev.intent {
+                                                        DropIntent::Before => "before",
+                                                        DropIntent::Into => "into",
+                                                        DropIntent::After => "after",
+                                                    };
+                                                    msg.set(format!(
+                                                        "Moved {name} {verb} {target_name}"
+                                                    ));
+                                                }
                                             }
                                         },
                                         class: "dnd-tree-row rounded-md transition-colors data-[intent=into]:bg-zinc-900/[0.06] dark:data-[intent=into]:bg-white/[0.08]",

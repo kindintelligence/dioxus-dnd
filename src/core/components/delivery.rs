@@ -158,20 +158,26 @@ pub(crate) fn resolve_drag_target<T: Clone + 'static>(
         .map(|(zone, _)| zone)
 }
 
-fn resolve_drag_hover<T: Clone + 'static>(
+fn resolve_drag_hover_and_rejected<T: Clone + 'static>(
     registry: ZoneRegistry<T>,
     dnd: &DndContext<T>,
     point: Point,
     proposed_effect: DropEffect,
-) -> Option<ZoneId> {
+) -> (Option<ZoneId>, Vec<ZoneId>) {
     if dnd.phase_peek() != DragPhase::Dragging {
-        return None;
+        return (None, Vec::new());
     }
-    let payload = dnd.payload_peek()?;
+    let Some(payload) = dnd.payload_peek() else {
+        return (None, Vec::new());
+    };
     let query = drop_query(dnd, payload, proposed_effect);
-    registry
-        .resolve_hover(&query, point, active_rect(dnd, point), dnd.over_peek())
-        .map(|(zone, _)| zone)
+    let (hit, rejected) = registry.resolve_hover_and_rejected(
+        &query,
+        point,
+        active_rect(dnd, point),
+        dnd.over_peek(),
+    );
+    (hit.map(|(zone, _)| zone), rejected)
 }
 
 /// Resolve and apply live hover across joined-world and local registries.
@@ -193,22 +199,41 @@ pub(crate) fn update_drag_hover<T: Clone + 'static>(
                 })
                 .unwrap_or(WorldHit::Unresolved);
             match hit {
-                WorldHit::Zone(location) => joined.enter(location),
-                WorldHit::Window => joined.clear_hover(),
-                WorldHit::Unresolved => match resolve_drag_hover(registry, dnd, point, proposed) {
-                    Some(zone) => joined.enter(joined.location(zone)),
-                    None => joined.clear_hover(),
-                },
-            }
-        }
-        None => match resolve_drag_hover(registry, dnd, point, proposed) {
-            Some(zone) => dnd.enter(zone),
-            None => {
-                if let Some(over) = dnd.over_peek() {
-                    dnd.leave(over);
+                WorldHit::Zone { location, rejected } => {
+                    joined.set_rejected_locations(rejected);
+                    joined.enter(location);
+                }
+                WorldHit::Window { rejected } => {
+                    joined.set_rejected_locations(rejected);
+                    joined.clear_hover();
+                }
+                WorldHit::Unresolved => {
+                    let (hit, rejected) =
+                        resolve_drag_hover_and_rejected(registry, dnd, point, proposed);
+                    let rejected_locations = rejected
+                        .into_iter()
+                        .map(|zone| joined.location(zone))
+                        .collect();
+                    joined.set_rejected_locations(rejected_locations);
+                    match hit {
+                        Some(zone) => joined.enter(joined.location(zone)),
+                        None => joined.clear_hover(),
+                    }
                 }
             }
-        },
+        }
+        None => {
+            let (hit, rejected) = resolve_drag_hover_and_rejected(registry, dnd, point, proposed);
+            dnd.set_rejected_over(rejected);
+            match hit {
+                Some(zone) => dnd.enter(zone),
+                None => {
+                    if let Some(over) = dnd.over_peek() {
+                        dnd.leave(over);
+                    }
+                }
+            }
+        }
     }
 }
 

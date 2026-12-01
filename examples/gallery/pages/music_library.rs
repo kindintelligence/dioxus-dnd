@@ -72,8 +72,8 @@ DropZone::<MusicDrag> {
     }
 }"#;
 
-const LATE_NIGHT: ZoneId = ZoneId(7100);
-const SHARED_MIX: ZoneId = ZoneId(7101);
+const LATE_NIGHT: ZoneId = ZoneId::new(7100);
+const SHARED_MIX: ZoneId = ZoneId::new(7101);
 
 #[derive(Clone, PartialEq)]
 struct Track {

@@ -123,8 +123,8 @@ finished-hint = Listo
 quiet = Arrastra o usa Espacio + flechas para ver los anuncios aria-live
 "#;
 
-const TODO: ZoneId = ZoneId(9001);
-const DONE: ZoneId = ZoneId(9002);
+const TODO: ZoneId = ZoneId::new(9001);
+const DONE: ZoneId = ZoneId::new(9002);
 
 #[component]
 fn ReadingListDemo() -> Element {
@@ -143,7 +143,7 @@ fn ReadingListDemo() -> Element {
         dropped_in: Rc::new(|name| t!("dropped-in", name: name)),
         cancelled: Rc::new(|| t!("cancelled")),
         item: Rc::new(|| t!("item")),
-        zone: Rc::new(|id: ZoneId| t!("zone-n", n: id.0)),
+        zone: Rc::new(|id: ZoneId| t!("zone-n", n: id.as_u64())),
         ..Default::default()
     });
 
@@ -209,7 +209,7 @@ fn ReadingListDemo() -> Element {
                     ("finished", DONE, "finished-hint"),
                 ] {
                     DropZone::<Card> {
-                        key: "{zone.0}",
+                        key: "{zone}",
                         id: zone,
                         label: t!(title_key),
                         on_drop: move_card,

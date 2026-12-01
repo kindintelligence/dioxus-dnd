@@ -130,8 +130,7 @@ impl<T: Clone + PartialEq + 'static> DragSim<T> {
         dom.in_runtime(|| {
             assert!(
                 self.registry.contains(zone),
-                "place: no zone {} registered",
-                zone.0
+                "place: no zone {zone} registered"
             );
             let mut registry = self.registry;
             registry.set_rect(zone, rect);
@@ -161,8 +160,7 @@ impl<T: Clone + PartialEq + 'static> DragSim<T> {
                 .unwrap_or_else(|| panic!("place_in: no window {window} joined"));
             assert!(
                 rec.registry.contains(zone),
-                "place_in: no zone {} in window {window}",
-                zone.0,
+                "place_in: no zone {zone} in window {window}"
             );
             let mut registry = rec.registry;
             registry.set_rect(zone, rect);
@@ -495,7 +493,7 @@ mod tests {
             let dnd = use_dnd::<EffectPayload>();
             rsx! {
                 DropZone::<EffectPayload> {
-                    id: ZoneId(91),
+                    id: ZoneId::new(91),
                     accepts_query: move |query: DropQuery<EffectPayload>| {
                         seen_proposed_in_query.set(Some(dnd.proposed_effect()));
                         query.proposed_effect == DropEffect::Copy
@@ -520,7 +518,7 @@ mod tests {
         dom.rebuild_in_place();
 
         let mut sim = drag_sim::<EffectPayload>();
-        sim.place(&dom, ZoneId(91), Rect::new(0.0, 0.0, 100.0, 100.0));
+        sim.place(&dom, ZoneId::new(91), Rect::new(0.0, 0.0, 100.0, 100.0));
         sim.pick_up(&dom, EffectPayload(1));
 
         sim.move_to(&dom, Point::new(50.0, 50.0));
@@ -531,14 +529,14 @@ mod tests {
             dnd.set_proposed_effect(DropEffect::Copy);
         });
         sim.move_to(&dom, Point::new(50.0, 50.0));
-        assert_eq!(sim.over(&dom), Some(ZoneId(91)));
+        assert_eq!(sim.over(&dom), Some(ZoneId::new(91)));
 
         dom.in_runtime(|| {
             let mut dnd = sim.dnd;
             dnd.set_proposed_effect(DropEffect::Move);
         });
         let landed = sim.release_as(&dom, DropEffect::Copy);
-        assert_eq!(landed, Some(ZoneId(91)));
+        assert_eq!(landed, Some(ZoneId::new(91)));
         assert_eq!(seen_proposed_in_query.get(), Some(DropEffect::Copy));
         assert_eq!(delivered_effect.get(), Some(DropEffect::Copy));
         assert_eq!(sim.completions(&dom), vec![DragCompletion::Dropped]);

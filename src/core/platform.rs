@@ -5,7 +5,7 @@
 use dioxus::prelude::*;
 
 use super::monitor::CancelReason;
-use super::types::{PointerId, Rect};
+use super::types::{PointerId, Rect, Size};
 
 #[cfg(feature = "web")]
 fn element_client_rect(el: &web_sys::Element) -> Rect {
@@ -116,6 +116,22 @@ pub(crate) fn transition_property_name(evt: &TransitionEvent) -> Option<String> 
     #[cfg(not(feature = "web"))]
     let _ = evt;
     None
+}
+
+/// Read the browser viewport size in CSS pixels on web+wasm; `None` elsewhere.
+pub(crate) fn viewport_size() -> Option<Size> {
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    {
+        let window = web_sys::window()?;
+        let width = window.inner_width().ok()?.as_f64()?;
+        let height = window.inner_height().ok()?.as_f64()?;
+        let size = Size::new(width, height);
+        size.is_positive().then_some(size)
+    }
+    #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
+    {
+        None
+    }
 }
 
 /// Listen on `window` for Escape (`User`) and blur (`PointerCancelled`) while

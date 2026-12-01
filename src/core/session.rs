@@ -247,7 +247,7 @@ mod tests {
             assert!(!result.is_dropped());
             CONTEXT.with_borrow_mut(|slot| {
                 slot.as_mut().expect("probe context").start_with_id(
-                    DragId(777),
+                    DragId::new(777),
                     DragStart::new("callback replacement".to_string(), Point::default()),
                 );
             });
@@ -369,11 +369,11 @@ mod tests {
                 replacement_callback(),
             );
             dnd.start_with_id(
-                DragId(999),
+                DragId::new(999),
                 DragStart::new("outer start".to_string(), Point::default()),
             );
 
-            assert_eq!(dnd.drag_id(), Some(DragId(777)));
+            assert_eq!(dnd.drag_id(), Some(DragId::new(777)));
             assert_eq!(dnd.payload().as_deref(), Some("callback replacement"));
             assert!(dnd.dragging());
             dnd.cancel();

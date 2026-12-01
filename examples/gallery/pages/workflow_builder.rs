@@ -54,7 +54,7 @@ CanvasDropZone::<WorkflowDrag> {
     WorkflowCanvasPlane { state, viewport, running }
 }"#;
 
-const CANVAS_ZONE: ZoneId = ZoneId(7900);
+const CANVAS_ZONE: ZoneId = ZoneId::new(7900);
 const NODE_W: f64 = 132.0;
 const NODE_H: f64 = 96.0;
 const GRID_STEP: f64 = 16.0;

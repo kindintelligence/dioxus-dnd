@@ -16,6 +16,19 @@ use crate::core::{
 const AUTO_GROUP_BASE: u64 = 1 << 32;
 static NEXT_GROUP: AtomicU64 = AtomicU64::new(AUTO_GROUP_BASE);
 
+/// Marker trait for stable item identifiers in [`SortableProvider`],
+/// [`SortableGroup`], [`SortableCollection`], and [`SortableItem`].
+///
+/// Blanket-implemented for every `K: Clone + Eq + Hash + 'static`.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be used as a `dioxus-dnd` sortable key",
+    label = "sortable keys must implement `Clone + Eq + Hash + 'static`",
+    note = "derive `#[derive(Clone, PartialEq, Eq, Hash)]` on `{Self}` (or use an integer / `String` id)"
+)]
+pub trait SortableKey: Clone + Eq + Hash + 'static {}
+
+impl<K: Clone + Eq + Hash + 'static> SortableKey for K {}
+
 fn checked_render_keys<K, F>(items: &[K], mut render_key: F) -> Vec<String>
 where
     K: Clone + Eq + Hash,

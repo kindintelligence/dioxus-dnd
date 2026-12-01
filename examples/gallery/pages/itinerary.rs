@@ -35,7 +35,7 @@ pub fn ItineraryPage() -> Element {
 const SNIPPET: &str = r#"for (ix, stop) in plan.read().clone().into_iter().enumerate() {
     DropZone::<Card> {
         key: "{stop.id}",
-        id: ZoneId(BASE + stop.id as u64),
+        id: ZoneId::new(BASE + stop.id),
         label: stop.title.clone(),
         edge: EdgeSet::Vertical,
         class: "data-[edge=top]:shadow-[0_-3px_0_0_#2563EB]
@@ -51,8 +51,8 @@ const SNIPPET: &str = r#"for (ix, stop) in plan.read().clone().into_iter().enume
     }
 }"#;
 
-const EDGE_BASE: u64 = 9200;
-const WRAP_UP: ZoneId = ZoneId(9299);
+const EDGE_BASE: u32 = 9200;
+const WRAP_UP: ZoneId = ZoneId::new(9299);
 
 #[component]
 fn ItineraryDemo() -> Element {
@@ -106,7 +106,7 @@ fn ItineraryDemo() -> Element {
                         for (ix, stop) in plan.read().clone().into_iter().enumerate() {
                             li { key: "{stop.id}",
                                 DropZone::<Card> {
-                                    id: ZoneId(EDGE_BASE + stop.id as u64),
+                                    id: ZoneId::new(EDGE_BASE + stop.id),
                                     label: stop.title.clone(),
                                     edge: EdgeSet::Vertical,
                                     accepts: {
@@ -125,7 +125,7 @@ fn ItineraryDemo() -> Element {
                                         active: landing_id == Some(stop.id),
                                         Draggable::<Card> {
                                             payload: stop.clone(),
-                                            zone: ZoneId(EDGE_BASE + stop.id as u64),
+                                            zone: ZoneId::new(EDGE_BASE + stop.id),
                                             label: stop.title.clone(),
                                             class: format!("{ITEM} data-dragging:!opacity-0"),
                                             div { class: ROW,

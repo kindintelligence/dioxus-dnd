@@ -211,6 +211,7 @@ impl DragRuntimeState {
 pub(super) struct DragRuntime<T: 'static> {
     state: Signal<DragRuntimeState>,
     proposed_effect: Signal<DropEffect>,
+    rejected_over: Signal<Vec<ZoneId>>,
     pub(super) completion: CopyValue<Option<SourceCompletion>>,
     monitor: DndMonitor<T>,
 }
@@ -233,6 +234,7 @@ impl<T> PartialEq for DragRuntime<T> {
     fn eq(&self, other: &Self) -> bool {
         self.state == other.state
             && self.proposed_effect == other.proposed_effect
+            && self.rejected_over == other.rejected_over
             && self.completion == other.completion
             && self.monitor == other.monitor
     }
@@ -243,6 +245,7 @@ impl<T: Clone + 'static> DragRuntime<T> {
         Self {
             state: Signal::new(DragRuntimeState::Idle),
             proposed_effect: Signal::new(DropEffect::default()),
+            rejected_over: Signal::new(Vec::new()),
             completion: CopyValue::new(None),
             monitor: DndMonitor::new(),
         }
@@ -383,6 +386,7 @@ impl<T: Clone + 'static> DndContext<T> {
             generation,
         });
         self.write_proposed_effect(start.effect);
+        self.clear_rejected_over();
         self.state.set(DragState {
             payload: Some(start.payload),
             source: start.source,
@@ -483,6 +487,38 @@ impl<T: Clone + 'static> DndContext<T> {
         }
     }
 
+    fn clear_rejected_over(&mut self) {
+        if self
+            .runtime
+            .rejected_over
+            .try_peek()
+            .is_ok_and(|current| !current.is_empty())
+        {
+            if let Ok(mut slot) = self.runtime.rejected_over.try_write() {
+                slot.clear();
+            }
+        }
+    }
+
+    /// Record zones under the pointer that rejected the active drag (equality-guarded).
+    pub(crate) fn set_rejected_over(&mut self, zones: Vec<ZoneId>) {
+        if self.phase_peek() != DragPhase::Dragging {
+            self.clear_rejected_over();
+            return;
+        }
+        if self
+            .runtime
+            .rejected_over
+            .try_peek()
+            .is_ok_and(|current| *current == zones)
+        {
+            return;
+        }
+        if let Ok(mut slot) = self.runtime.rejected_over.try_write() {
+            *slot = zones;
+        }
+    }
+
     /// Mark `zone` as hovered. Granular: only `over` subscribers rerun.
     /// A no-op unless a drag is currently in flight.
     pub fn enter(&mut self, zone: ZoneId) {
@@ -539,6 +575,7 @@ impl<T: Clone + 'static> DndContext<T> {
         };
         self.runtime.state.set(DragRuntimeState::Idle);
         self.write_proposed_effect(DropEffect::default());
+        self.clear_rejected_over();
         Some((payload, source))
     }
 
@@ -565,6 +602,7 @@ impl<T: Clone + 'static> DndContext<T> {
             .state
             .set(DragRuntimeState::Settling { generation });
         self.write_proposed_effect(DropEffect::default());
+        self.clear_rejected_over();
         Some((payload, source))
     }
 
@@ -585,6 +623,7 @@ impl<T: Clone + 'static> DndContext<T> {
             self.state.set(DragState::default());
             self.runtime.state.set(DragRuntimeState::Idle);
             self.write_proposed_effect(DropEffect::default());
+            self.clear_rejected_over();
         }
     }
 
@@ -695,6 +734,7 @@ impl<T: Clone + 'static> DndContext<T> {
         self.state.set(DragState::default());
         self.runtime.state.set(DragRuntimeState::Idle);
         self.write_proposed_effect(DropEffect::default());
+        self.clear_rejected_over();
         if let Some(drag) = snapshot {
             self.runtime
                 .monitor
@@ -796,6 +836,31 @@ impl<T: Clone + 'static> DndContext<T> {
 
     pub(crate) fn over_peek(&self) -> Option<ZoneId> {
         *self.state.over().peek()
+    }
+
+    /// Zones under the pointer that rejected the active drag.
+    #[must_use]
+    pub fn rejected_over(&self) -> Vec<ZoneId> {
+        if !self.dragging() {
+            return Vec::new();
+        }
+        self.runtime
+            .rejected_over
+            .try_read()
+            .map(|zones| zones.clone())
+            .unwrap_or_default()
+    }
+
+    /// Whether `zone` is currently under the pointer and rejecting the active drag.
+    #[must_use]
+    pub fn is_rejected_over(&self, zone: ZoneId) -> bool {
+        if !self.dragging() {
+            return false;
+        }
+        self.runtime
+            .rejected_over
+            .try_read()
+            .is_ok_and(|zones| zones.contains(&zone))
     }
 
     /// Zone the drag started from.
@@ -976,10 +1041,17 @@ mod tests {
             assert_eq!(dnd.proposed_effect_peek(), DropEffect::Copy);
             assert_eq!(dnd.settling_rect_peek(), None);
 
+            dnd.set_rejected_over(vec![ZoneId::new(4)]);
+            assert_eq!(dnd.rejected_over(), vec![ZoneId::new(4)]);
+            assert!(dnd.is_rejected_over(ZoneId::new(4)));
+            assert!(!dnd.is_rejected_over(ZoneId::new(5)));
+
             let dest = Rect::new(50.0, 60.0, 40.0, 20.0);
             assert!(dnd.take_settling(dest).is_some());
             assert_eq!(dnd.settling_rect_peek(), Some(dest));
             assert_eq!(dnd.proposed_effect_peek(), DropEffect::default());
+            assert!(dnd.rejected_over().is_empty());
+            assert!(!dnd.is_rejected_over(ZoneId::new(4)));
 
             dnd.finish_settle();
             assert_eq!(dnd.settling_rect_peek(), None);

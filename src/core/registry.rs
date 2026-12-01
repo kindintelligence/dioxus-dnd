@@ -10,8 +10,9 @@ use dioxus::html::MountedData;
 use dioxus::prelude::*;
 
 use super::collision::{
-    point_rect_distance, rank_collisions, score_builtin_candidate, CollisionDetector,
-    CollisionRequest, HoverRetention, ReleasePolicy, ZoneCandidate,
+    point_rect_distance, rank_collisions, score_builtin_candidate, BuiltInRankKey,
+    CollisionDetector, CollisionRequest, CollisionStrategy, HoverRetention, ReleasePolicy,
+    ZoneCandidate,
 };
 use super::effects::{DropEffects, DropQuery};
 use super::types::{Direction, DropEffect, DropOutcome, EdgeSet, Point, Rect, Step, ZoneId};
@@ -67,6 +68,8 @@ pub struct ZoneRecord<T: Clone + 'static> {
     pub on_drop: Callback<DropOutcome<T>>,
     /// The zone's acceptance filter, if any.
     pub accepts: Option<Callback<T, bool>>,
+    /// Collision priority for overlapping or competing zones (higher wins; default `0`).
+    pub priority: i32,
     /// Mounted DOM element; updated via [`ZoneRegistry::set_mounted`].
     pub mounted: Option<Rc<MountedData>>,
     /// Cached client rect; updated via [`ZoneRegistry::set_rect_if_present`] or
@@ -81,6 +84,7 @@ impl<T: Clone + 'static> fmt::Debug for ZoneRecord<T> {
             .field("parent", &self.parent)
             .field("label", &self.label)
             .field("has_accepts", &self.accepts.is_some())
+            .field("priority", &self.priority)
             .field("mounted", &self.mounted.is_some())
             .field("rect", &self.rect)
             .finish()
@@ -95,6 +99,7 @@ impl<T: Clone + 'static> Clone for ZoneRecord<T> {
             label: self.label.clone(),
             on_drop: self.on_drop,
             accepts: self.accepts,
+            priority: self.priority,
             mounted: self.mounted.clone(),
             rect: self.rect,
         }
@@ -111,6 +116,7 @@ impl<T: Clone + 'static> ZoneRecord<T> {
             label: None,
             on_drop,
             accepts: None,
+            priority: 0,
             mounted: None,
             rect: None,
         }
@@ -190,8 +196,7 @@ impl<T: Clone + 'static> ZoneEntry<T> {
 
 struct BuiltInCandidate<T: Clone + 'static> {
     id: ZoneId,
-    order: usize,
-    score: f64,
+    rank: BuiltInRankKey,
     effect: DropEffect,
     accepts: Option<Callback<T, bool>>,
     accepts_query: Option<Callback<DropQuery<T>, bool>>,
@@ -199,6 +204,20 @@ struct BuiltInCandidate<T: Clone + 'static> {
 
 impl<T: Clone + 'static> Copy for BuiltInCandidate<T> {}
 impl<T: Clone + 'static> Clone for BuiltInCandidate<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+struct RejectCheckCandidate<T: Clone + 'static> {
+    id: ZoneId,
+    allowed_effects: DropEffects,
+    accepts: Option<Callback<T, bool>>,
+    accepts_query: Option<Callback<DropQuery<T>, bool>>,
+}
+
+impl<T: Clone + 'static> Copy for RejectCheckCandidate<T> {}
+impl<T: Clone + 'static> Clone for RejectCheckCandidate<T> {
     fn clone(&self) -> Self {
         *self
     }
@@ -246,6 +265,8 @@ pub struct ZoneRegistry<T: Clone + 'static> {
     /// Layout direction for spatial ordering (keyboard navigation).
     dir: Signal<Direction>,
     release: Signal<ReleasePolicy<T>>,
+    /// One-shot diagnostic tripwire for unmounted/unmeasured registries.
+    warned_unmounted: CopyValue<bool>,
 }
 
 impl<T: Clone + 'static> Copy for ZoneRegistry<T> {}
@@ -283,6 +304,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
             mount_revision: Signal::new(0),
             dir: Signal::new(Direction::default()),
             release: Signal::new(ReleasePolicy::default()),
+            warned_unmounted: CopyValue::new(false),
         }
     }
 
@@ -291,7 +313,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
     pub fn release_policy(&self) -> ReleasePolicy<T> {
         self.release
             .try_peek()
-            .map(|policy| *policy)
+            .map(|policy| policy.clone())
             .unwrap_or_default()
     }
 
@@ -463,6 +485,67 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
                 &error,
             ),
         }
+    }
+
+    pub(crate) fn sync_priority(&mut self, registration: ZoneRegistration, priority: i32) {
+        let needs = self.entries.try_peek().is_ok_and(|entries| {
+            entries
+                .iter()
+                .any(|e| e.registration == registration && e.record.priority != priority)
+        });
+        if !needs {
+            return;
+        }
+        match self.entries.try_write() {
+            Ok(mut entries) => {
+                if let Some(entry) = entries.iter_mut().find(|e| e.registration == registration) {
+                    entry.record.priority = priority;
+                }
+            }
+            Err(error) => trace_registry_failure(
+                "sync_priority",
+                "entries",
+                Some(registration.id),
+                Some(registration.generation),
+                &error,
+            ),
+        }
+    }
+
+    /// Warn once when a pointer drag runs against registered drop zones that
+    /// have neither mounted handles nor measured rects (for example, when the
+    /// `dioxus` `"mounted"` feature is missing).
+    pub(crate) fn warn_if_unmounted(&self, context: &'static str) {
+        if self.warned_unmounted.try_read().is_ok_and(|warned| *warned) {
+            return;
+        }
+        let zone_count = {
+            let Ok(entries) = self.entries.try_peek() else {
+                return;
+            };
+            if entries.is_empty()
+                || !entries
+                    .iter()
+                    .all(|e| e.record.mounted.is_none() && e.record.rect.is_none())
+            {
+                return;
+            }
+            entries.len()
+        };
+        let mut warned = self.warned_unmounted;
+        if let Ok(mut slot) = warned.try_write() {
+            *slot = true;
+        }
+        tracing::warn!(
+            target: "dioxus_dnd::registry",
+            zone_count,
+            context,
+            "pointer drag {} with {} registered drop zone(s), but none have mounted handles \
+             or measured rects; ensure `dioxus` has the `\"mounted\"` feature enabled (or call \
+             `DragSim::place` / `auto_layout_vertical` in headless tests)",
+            context,
+            zone_count
+        );
     }
 
     /// Updates policy in place without replacing the zone or clearing its cached rect.
@@ -770,30 +853,100 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
             .map(|zone| zone.id)
     }
 
-    /// Last record in registry order containing `point` (client coordinates),
-    /// using cached rects - call [`Self::refresh_rects`] when a drag starts.
-    /// This only approximates DOM paint order; CSS stacking and portals are
-    /// not inspected. Replacing a same-id record retains its existing slot.
+    /// Highest-priority record containing `point` (client coordinates), breaking
+    /// ties by later registration order, using cached rects - call
+    /// [`Self::refresh_rects`] when a drag starts. Replacing a same-id record
+    /// retains its existing slot.
     #[must_use]
     pub fn hit_test(&self, point: Point) -> Option<ZoneId> {
+        if !point.is_finite() {
+            return None;
+        }
         self.entries
             .try_peek()
             .ok()?
             .iter()
-            .rev()
-            .find(|e| e.record.cached_rect().is_some_and(|r| r.contains(point)))
-            .map(|e| e.record.id)
+            .enumerate()
+            .filter(|(_, e)| {
+                e.record
+                    .cached_rect()
+                    .is_some_and(|r| r.is_finite() && r.contains(point))
+            })
+            .max_by_key(|(order, e)| (e.record.priority, *order))
+            .map(|(_, e)| e.record.id)
     }
 
-    /// Resolve the highest-ranked accepting zone and its negotiated effect
-    /// under this registry's collision policy.
-    #[must_use]
-    pub fn resolve(
+    fn resolve_builtin_strategy(
+        &self,
+        strategy: CollisionStrategy,
+        query: &DropQuery<T>,
+        point: Point,
+        active_rect: Option<Rect>,
+        max_distance: f64,
+        mut evaluated: Option<&mut Vec<(ZoneId, bool)>>,
+    ) -> Option<(ZoneId, DropEffect)> {
+        // Drop peek guard before user callbacks so reentrant registry mutations cannot panic.
+        let mut candidates: Vec<BuiltInCandidate<T>> = {
+            let Ok(entries) = self.entries.try_peek() else {
+                return None;
+            };
+            entries
+                .iter()
+                .enumerate()
+                .filter_map(|(order, zone)| {
+                    let rect = zone.record.cached_rect()?;
+                    let effect = zone
+                        .policy
+                        .allowed_effects
+                        .negotiate(query.proposed_effect)?;
+                    let hit =
+                        score_builtin_candidate(strategy, point, active_rect, rect, max_distance)?;
+                    Some(BuiltInCandidate {
+                        id: zone.record.id,
+                        rank: BuiltInRankKey {
+                            exact: hit.exact,
+                            priority: zone.record.priority,
+                            score: hit.score,
+                            order,
+                        },
+                        effect,
+                        accepts: zone.record.accepts,
+                        accepts_query: zone.policy.accepts_query,
+                    })
+                })
+                .collect()
+        };
+        if candidates.len() > 1 {
+            candidates.sort_by(|a, b| a.rank.cmp_rank(b.rank));
+        }
+        for candidate in candidates {
+            if let Some(seen) = evaluated
+                .as_deref()
+                .and_then(|list| list.iter().find(|(id, _)| *id == candidate.id))
+            {
+                if seen.1 {
+                    return Some((candidate.id, candidate.effect));
+                }
+                continue;
+            }
+            let accepted = accepts_drop_query(candidate.accepts, candidate.accepts_query, query);
+            if let Some(list) = evaluated.as_deref_mut() {
+                list.push((candidate.id, accepted));
+            }
+            if accepted {
+                return Some((candidate.id, candidate.effect));
+            }
+        }
+        None
+    }
+
+    fn resolve_with_trace(
         &self,
         query: &DropQuery<T>,
         point: Point,
         active_rect: Option<Rect>,
         max_distance: f64,
+        mut evaluated: Option<&mut Vec<(ZoneId, bool)>>,
     ) -> Option<(ZoneId, DropEffect)> {
         if query.proposed_effect == DropEffect::None {
             return None;
@@ -805,50 +958,37 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
             max_distance.max(0.0)
         };
         match policy.collision {
-            CollisionDetector::BuiltIn(strategy) => {
-                // Drop peek guard before user callbacks so reentrant registry mutations cannot panic.
-                let mut candidates: Vec<BuiltInCandidate<T>> = {
-                    let Ok(entries) = self.entries.try_peek() else {
-                        return None;
+            CollisionDetector::BuiltIn(strategy) => self.resolve_builtin_strategy(
+                strategy,
+                query,
+                point,
+                active_rect,
+                max_distance,
+                evaluated,
+            ),
+            CollisionDetector::FirstMatch(strategies) => {
+                let mut local_cache = Vec::new();
+                for strategy in strategies {
+                    let hit = match evaluated.as_deref_mut() {
+                        Some(list) => self.resolve_builtin_strategy(
+                            strategy,
+                            query,
+                            point,
+                            active_rect,
+                            max_distance,
+                            Some(list),
+                        ),
+                        None => self.resolve_builtin_strategy(
+                            strategy,
+                            query,
+                            point,
+                            active_rect,
+                            max_distance,
+                            Some(&mut local_cache),
+                        ),
                     };
-                    entries
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(order, zone)| {
-                            let rect = zone.record.cached_rect()?;
-                            let effect = zone
-                                .policy
-                                .allowed_effects
-                                .negotiate(query.proposed_effect)?;
-                            let score = score_builtin_candidate(
-                                strategy,
-                                point,
-                                active_rect,
-                                rect,
-                                max_distance,
-                            )?;
-                            Some(BuiltInCandidate {
-                                id: zone.record.id,
-                                order,
-                                score,
-                                effect,
-                                accepts: zone.record.accepts,
-                                accepts_query: zone.policy.accepts_query,
-                            })
-                        })
-                        .collect()
-                };
-                if candidates.len() > 1 {
-                    candidates.sort_by(|a, b| {
-                        a.score
-                            .total_cmp(&b.score)
-                            // Later registration wins exact ties.
-                            .then_with(|| b.order.cmp(&a.order))
-                    });
-                }
-                for candidate in candidates {
-                    if accepts_drop_query(candidate.accepts, candidate.accepts_query, query) {
-                        return Some((candidate.id, candidate.effect));
+                    if hit.is_some() {
+                        return hit;
                     }
                 }
                 None
@@ -868,7 +1008,8 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
                                 .allowed_effects
                                 .negotiate(query.proposed_effect)?;
                             Some(CustomCandidate {
-                                zone: ZoneCandidate::new(zone.record.id, rect, order),
+                                zone: ZoneCandidate::new(zone.record.id, rect, order)
+                                    .with_priority(zone.record.priority),
                                 effect,
                                 accepts: zone.record.accepts,
                                 accepts_query: zone.policy.accepts_query,
@@ -879,7 +1020,11 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
                 let mut accepted = Vec::with_capacity(raw.len());
                 let mut candidates = Vec::with_capacity(raw.len());
                 for candidate in raw {
-                    if accepts_drop_query(candidate.accepts, candidate.accepts_query, query) {
+                    let ok = accepts_drop_query(candidate.accepts, candidate.accepts_query, query);
+                    if let Some(list) = evaluated.as_deref_mut() {
+                        list.push((candidate.zone.id, ok));
+                    }
+                    if ok {
                         accepted.push((candidate.zone, candidate.effect));
                         candidates.push(candidate.zone);
                     }
@@ -907,24 +1052,112 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
         }
     }
 
-    /// Resolve live hover with optional sticky retention. Exact collisions
-    /// always win. On an exact miss, a sticky policy may retain only the
-    /// current acceptable target while the pointer remains inside its
-    /// recovery radius.
+    /// Resolve the highest-ranked accepting zone and its negotiated effect
+    /// under this registry's collision policy.
     #[must_use]
-    pub fn resolve_hover(
+    pub fn resolve(
+        &self,
+        query: &DropQuery<T>,
+        point: Point,
+        active_rect: Option<Rect>,
+        max_distance: f64,
+    ) -> Option<(ZoneId, DropEffect)> {
+        self.resolve_with_trace(query, point, active_rect, max_distance, None)
+    }
+
+    /// Zones whose cached rect contains `point` that reject `query` (by
+    /// `accepts`, `accepts_query`, `allowed_effects`, or `DropEffect::None`).
+    /// Never invokes callbacks on zones whose cached rect does not contain `point`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn rejected_under(&self, query: &DropQuery<T>, point: Point) -> Vec<ZoneId> {
+        self.rejected_under_with_cache(query, point, &[])
+    }
+
+    fn rejected_under_with_cache(
+        &self,
+        query: &DropQuery<T>,
+        point: Point,
+        evaluated: &[(ZoneId, bool)],
+    ) -> Vec<ZoneId> {
+        if !point.is_finite() {
+            return Vec::new();
+        }
+        // Snapshot only zones containing `point` and drop peek guard before callbacks.
+        let containing: Vec<RejectCheckCandidate<T>> = {
+            let Ok(entries) = self.entries.try_peek() else {
+                return Vec::new();
+            };
+            entries
+                .iter()
+                .filter_map(|zone| {
+                    let rect = zone.record.cached_rect()?;
+                    if !rect.is_finite() || !rect.contains(point) {
+                        return None;
+                    }
+                    Some(RejectCheckCandidate {
+                        id: zone.record.id,
+                        allowed_effects: zone.policy.allowed_effects,
+                        accepts: zone.record.accepts,
+                        accepts_query: zone.policy.accepts_query,
+                    })
+                })
+                .collect()
+        };
+        let mut rejected = Vec::new();
+        for candidate in containing {
+            if let Some((_, accepted)) = evaluated.iter().find(|(id, _)| *id == candidate.id) {
+                if !accepted {
+                    rejected.push(candidate.id);
+                }
+                continue;
+            }
+            if query.proposed_effect == DropEffect::None
+                || candidate
+                    .allowed_effects
+                    .negotiate(query.proposed_effect)
+                    .is_none()
+            {
+                rejected.push(candidate.id);
+                continue;
+            }
+            if !accepts_drop_query(candidate.accepts, candidate.accepts_query, query) {
+                rejected.push(candidate.id);
+            }
+        }
+        rejected
+    }
+
+    /// Resolve live hover and rejecting zones under `point` in one pass, reusing
+    /// acceptance decisions so each containing zone's callbacks run at most once.
+    pub(crate) fn resolve_hover_and_rejected(
         &self,
         query: &DropQuery<T>,
         point: Point,
         active_rect: Option<Rect>,
         current: Option<ZoneId>,
-    ) -> Option<(ZoneId, DropEffect)> {
+    ) -> (Option<(ZoneId, DropEffect)>, Vec<ZoneId>) {
         if query.proposed_effect == DropEffect::None {
-            return None;
+            return (None, self.rejected_under_with_cache(query, point, &[]));
         }
-        if let Some(hit) = self.resolve(query, point, active_rect, 0.0) {
-            return Some(hit);
+        let mut evaluated = Vec::new();
+        if let Some(hit) =
+            self.resolve_with_trace(query, point, active_rect, 0.0, Some(&mut evaluated))
+        {
+            let rejected = self.rejected_under_with_cache(query, point, &evaluated);
+            return (Some(hit), rejected);
         }
+        let sticky_hit = self.resolve_sticky_hover(query, point, current, &mut evaluated);
+        let rejected = self.rejected_under_with_cache(query, point, &evaluated);
+        (sticky_hit, rejected)
+    }
+
+    fn resolve_sticky_hover(
+        &self,
+        query: &DropQuery<T>,
+        point: Point,
+        current: Option<ZoneId>,
+        evaluated: &mut Vec<(ZoneId, bool)>,
+    ) -> Option<(ZoneId, DropEffect)> {
         let policy = self.release_policy();
         if policy.retention != HoverRetention::Sticky {
             return None;
@@ -944,7 +1177,36 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
                 .negotiate(query.proposed_effect)?;
             (effect, entry.record.accepts, entry.policy.accepts_query)
         };
-        accepts_drop_query(accepts, accepts_q, query).then_some((current, effect))
+        if let Some((_, accepted)) = evaluated.iter().find(|(id, _)| *id == current) {
+            return accepted.then_some((current, effect));
+        }
+        let accepted = accepts_drop_query(accepts, accepts_q, query);
+        evaluated.push((current, accepted));
+        accepted.then_some((current, effect))
+    }
+
+    /// Resolve live hover with optional sticky retention. Exact collisions
+    /// always win. On an exact miss, a sticky policy may retain only the
+    /// current acceptable target while the pointer remains inside its
+    /// recovery radius.
+    #[must_use]
+    pub fn resolve_hover(
+        &self,
+        query: &DropQuery<T>,
+        point: Point,
+        active_rect: Option<Rect>,
+        current: Option<ZoneId>,
+    ) -> Option<(ZoneId, DropEffect)> {
+        if query.proposed_effect == DropEffect::None {
+            return None;
+        }
+        let mut evaluated = Vec::new();
+        if let Some(hit) =
+            self.resolve_with_trace(query, point, active_rect, 0.0, Some(&mut evaluated))
+        {
+            return Some(hit);
+        }
+        self.resolve_sticky_hover(query, point, current, &mut evaluated)
     }
 
     /// Re-measure every mounted zone's client rect and await completion
@@ -1233,11 +1495,13 @@ mod tests {
         let other_mount_revision = use_signal(|| 0u64);
         let dir = use_signal(Direction::default);
         let release = use_signal(ReleasePolicy::default);
+        let warned_unmounted = use_hook(|| CopyValue::new(false));
         let registry = ZoneRegistry {
             entries,
             mount_revision,
             dir,
             release,
+            warned_unmounted,
         };
         let copy = registry;
 
@@ -1271,7 +1535,7 @@ mod tests {
         let calls = Rc::new(Cell::new(0));
         let observed_calls = calls.clone();
         let mut registry = ZoneRegistry::<u8>::new();
-        let record = ZoneRecord::new(ZoneId(1), Callback::new(|_| {}));
+        let record = ZoneRecord::new(ZoneId::new(1), Callback::new(|_| {}));
         let registration = registry.register_with_policy(
             record,
             ZonePolicy {
@@ -1286,7 +1550,7 @@ mod tests {
 
         assert_eq!(
             registry.resolve(&DropQuery::new(7), Point::new(10.0, 10.0), None, 0.0),
-            Some((ZoneId(1), crate::core::DropEffect::Move))
+            Some((ZoneId::new(1), crate::core::DropEffect::Move))
         );
         assert_eq!(
             observed_calls.get(),
@@ -1305,9 +1569,9 @@ mod tests {
     fn reentrant_acceptance_probe() -> Element {
         let mut registry = ZoneRegistry::<u8>::new();
         let mut callback_registry = registry;
-        let mut record = ZoneRecord::new(ZoneId(1), Callback::new(|_| {}));
+        let mut record = ZoneRecord::new(ZoneId::new(1), Callback::new(|_| {}));
         record.accepts = Some(Callback::new(move |_| {
-            callback_registry.register(ZoneRecord::new(ZoneId(2), Callback::new(|_| {})));
+            callback_registry.register(ZoneRecord::new(ZoneId::new(2), Callback::new(|_| {})));
             true
         }));
         registry.register(record);
@@ -1315,7 +1579,7 @@ mod tests {
         let acceptable = registry.acceptable_query(&DropQuery::new(7));
         assert_eq!(acceptable.len(), 1);
         assert!(
-            registry.contains(ZoneId(2)),
+            registry.contains(ZoneId::new(2)),
             "acceptance callbacks must be able to mutate the registry"
         );
         rsx! {}
@@ -1330,10 +1594,10 @@ mod tests {
     fn query_policy_pipeline_probe() -> Element {
         let mut registry = ZoneRegistry::<u8>::new();
         let rect = |x: f64| Rect::new(x, 0.0, 20.0, 20.0);
-        let open = registry.register(ZoneRecord::new(ZoneId(1), Callback::new(|_| {})));
+        let open = registry.register(ZoneRecord::new(ZoneId::new(1), Callback::new(|_| {})));
         registry.set_rect_if_present(open, rect(0.0));
         let closed = registry.register_with_policy(
-            ZoneRecord::new(ZoneId(2), Callback::new(|_| {})),
+            ZoneRecord::new(ZoneId::new(2), Callback::new(|_| {})),
             ZonePolicy {
                 allowed_effects: DropEffects::EMPTY,
                 ..ZonePolicy::default()
@@ -1341,7 +1605,7 @@ mod tests {
         );
         registry.set_rect_if_present(closed, rect(30.0));
         let picky = registry.register_with_policy(
-            ZoneRecord::new(ZoneId(3), Callback::new(|_| {})),
+            ZoneRecord::new(ZoneId::new(3), Callback::new(|_| {})),
             ZonePolicy {
                 accepts_query: Some(Callback::new(|query: DropQuery<u8>| query.payload > 5)),
                 ..ZonePolicy::default()
@@ -1352,11 +1616,11 @@ mod tests {
 
         assert_eq!(
             ids(registry.acceptable_query(&DropQuery::new(1))),
-            [ZoneId(1)]
+            [ZoneId::new(1)]
         );
         assert_eq!(
             ids(registry.acceptable_query(&DropQuery::new(9))),
-            [ZoneId(1), ZoneId(3)]
+            [ZoneId::new(1), ZoneId::new(3)]
         );
         assert_eq!(
             registry.resolve(&DropQuery::new(9), Point::new(40.0, 10.0), None, 0.0),
@@ -1370,7 +1634,7 @@ mod tests {
         );
         assert_eq!(
             registry.resolve(&DropQuery::new(9), Point::new(70.0, 10.0), None, 0.0),
-            Some((ZoneId(3), crate::core::DropEffect::Move))
+            Some((ZoneId::new(3), crate::core::DropEffect::Move))
         );
         rsx! {}
     }
@@ -1383,12 +1647,13 @@ mod tests {
 
     fn structural_borrow_probe() -> Element {
         let mut registry = ZoneRegistry::<u8>::new();
-        let record = |id: u64| ZoneRecord {
-            id: ZoneId(id),
+        let record = |id: u32| ZoneRecord {
+            id: ZoneId::new(id),
             parent: None,
             label: None,
             on_drop: Callback::new(|_| {}),
             accepts: None,
+            priority: 0,
             mounted: None,
             rect: Some(Rect::new(0.0, 0.0, 10.0, 10.0)),
         };
@@ -1399,16 +1664,20 @@ mod tests {
             let _guard = entries.read();
             registry.register(record(2));
         }
-        assert!(registry.get(ZoneId(2)).is_none());
-        assert!(registry.current_registration(ZoneId(2), "test").is_none());
+        assert!(registry.get(ZoneId::new(2)).is_none());
+        assert!(registry
+            .current_registration(ZoneId::new(2), "test")
+            .is_none());
 
         {
             let entries = registry.entries;
             let _guard = entries.read();
-            registry.unregister(ZoneId(1));
+            registry.unregister(ZoneId::new(1));
         }
-        assert!(registry.get(ZoneId(1)).is_some());
-        assert!(registry.current_registration(ZoneId(1), "test").is_some());
+        assert!(registry.get(ZoneId::new(1)).is_some());
+        assert!(registry
+            .current_registration(ZoneId::new(1), "test")
+            .is_some());
         rsx! {}
     }
 
@@ -1422,19 +1691,19 @@ mod tests {
         let calls = Rc::new(Cell::new(0usize));
         let observed = calls.clone();
         let mut registry = ZoneRegistry::<u8>::new();
-        let mut unmeasured = ZoneRecord::new(ZoneId(1), Callback::new(|_| {}));
+        let mut unmeasured = ZoneRecord::new(ZoneId::new(1), Callback::new(|_| {}));
         unmeasured.accepts = Some(Callback::new(move |_| {
             calls.set(calls.get() + 1);
             true
         }));
         registry.register(unmeasured);
 
-        let measured = registry.register(ZoneRecord::new(ZoneId(2), Callback::new(|_| {})));
+        let measured = registry.register(ZoneRecord::new(ZoneId::new(2), Callback::new(|_| {})));
         registry.set_rect_if_present(measured, Rect::new(0.0, 0.0, 50.0, 50.0));
 
         assert_eq!(
             registry.resolve(&DropQuery::new(1), Point::new(10.0, 10.0), None, 0.0),
-            Some((ZoneId(2), crate::core::DropEffect::Move))
+            Some((ZoneId::new(2), crate::core::DropEffect::Move))
         );
         assert_eq!(
             observed.get(),
@@ -1509,7 +1778,7 @@ mod tests {
                 .with_recovery_radius(20.0),
         );
 
-        let mut far = ZoneRecord::new(ZoneId(1), Callback::new(|_| {}));
+        let mut far = ZoneRecord::new(ZoneId::new(1), Callback::new(|_| {}));
         far.accepts = Some(Callback::new(move |_| {
             far_calls.set(far_calls.get() + 1);
             true
@@ -1517,7 +1786,7 @@ mod tests {
         let far_reg = registry.register(far);
         registry.set_rect_if_present(far_reg, Rect::new(500.0, 500.0, 50.0, 50.0));
 
-        let mut base = ZoneRecord::new(ZoneId(2), Callback::new(|_| {}));
+        let mut base = ZoneRecord::new(ZoneId::new(2), Callback::new(|_| {}));
         base.accepts = Some(Callback::new(move |_| {
             sticky_calls.set(sticky_calls.get() + 1);
             true
@@ -1525,14 +1794,14 @@ mod tests {
         let base_reg = registry.register(base);
         registry.set_rect_if_present(base_reg, Rect::new(0.0, 0.0, 50.0, 50.0));
 
-        let mut top_reject = ZoneRecord::new(ZoneId(3), Callback::new(|_| {}));
+        let mut top_reject = ZoneRecord::new(ZoneId::new(3), Callback::new(|_| {}));
         top_reject.accepts = Some(Callback::new(|_| false));
         let top_reg = registry.register(top_reject);
         registry.set_rect_if_present(top_reg, Rect::new(0.0, 0.0, 50.0, 50.0));
 
         assert_eq!(
             registry.resolve(&DropQuery::new(1), Point::new(25.0, 25.0), None, 0.0),
-            Some((ZoneId(2), crate::core::DropEffect::Move)),
+            Some((ZoneId::new(2), crate::core::DropEffect::Move)),
             "rejecting top-ranked zone must fall through to lower-ranked hit"
         );
         assert_eq!(
@@ -1547,7 +1816,7 @@ mod tests {
                 &DropQuery::new(1),
                 Point::new(200.0, 200.0),
                 None,
-                Some(ZoneId(2)),
+                Some(ZoneId::new(2)),
             ),
             None
         );
@@ -1561,9 +1830,9 @@ mod tests {
                 &DropQuery::new(1),
                 Point::new(60.0, 25.0),
                 None,
-                Some(ZoneId(2)),
+                Some(ZoneId::new(2)),
             ),
-            Some((ZoneId(2), crate::core::DropEffect::Move))
+            Some((ZoneId::new(2), crate::core::DropEffect::Move))
         );
         assert_eq!(sticky_observed.get(), 1);
         rsx! {}
@@ -1572,6 +1841,128 @@ mod tests {
     #[test]
     fn builtin_resolve_and_sticky_hover_filter_geometry_before_callbacks() {
         let mut dom = VirtualDom::new(builtin_resolve_geometry_and_sticky_filter_probe);
+        dom.rebuild_in_place();
+    }
+
+    #[test]
+    fn priority_and_first_match_fallthrough_and_rejected_under() {
+        let mut dom = VirtualDom::new(|| {
+            let mut registry = ZoneRegistry::<u8>::new();
+
+            // Priority test: dock (priority 10, earlier) beats canvas (priority 0, later).
+            let mut dock = ZoneRecord::new(ZoneId::new(1), Callback::new(|_| {}));
+            dock.priority = 10;
+            let dock_reg = registry.register(dock);
+            registry.set_rect_if_present(dock_reg, Rect::new(0.0, 0.0, 100.0, 100.0));
+
+            let canvas = ZoneRecord::new(ZoneId::new(2), Callback::new(|_| {}));
+            let canvas_reg = registry.register(canvas);
+            registry.set_rect_if_present(canvas_reg, Rect::new(0.0, 0.0, 500.0, 500.0));
+
+            assert_eq!(
+                registry.hit_test(Point::new(50.0, 50.0)),
+                Some(ZoneId::new(1))
+            );
+            assert_eq!(
+                registry.resolve(&DropQuery::new(1), Point::new(50.0, 50.0), None, 0.0),
+                Some((ZoneId::new(1), crate::core::DropEffect::Move))
+            );
+
+            // Sync priority lower than canvas -> later canvas now wins.
+            registry.sync_priority(dock_reg, -1);
+            assert_eq!(
+                registry.hit_test(Point::new(50.0, 50.0)),
+                Some(ZoneId::new(2))
+            );
+            assert_eq!(
+                registry.resolve(&DropQuery::new(1), Point::new(50.0, 50.0), None, 0.0),
+                Some((ZoneId::new(2), crate::core::DropEffect::Move))
+            );
+
+            // FirstMatch fallback when strategy 1 hits a rejecting zone -> falls through to strategy 2!
+            let mut fm_registry = ZoneRegistry::<u8>::new();
+            fm_registry.set_release_policy(ReleasePolicy::first_match([
+                super::CollisionStrategy::PointerWithin,
+                super::CollisionStrategy::RectIntersection,
+            ]));
+
+            let reject_calls = Rc::new(Cell::new(0usize));
+            let reject_observed = reject_calls.clone();
+            let mut pointer_reject = ZoneRecord::new(ZoneId::new(10), Callback::new(|_| {}));
+            pointer_reject.accepts = Some(Callback::new(move |_| {
+                reject_calls.set(reject_calls.get() + 1);
+                false
+            }));
+            let r10 = fm_registry.register(pointer_reject);
+            fm_registry.set_rect_if_present(r10, Rect::new(0.0, 0.0, 50.0, 50.0));
+
+            let accept_zone = ZoneRecord::new(ZoneId::new(20), Callback::new(|_| {}));
+            let r20 = fm_registry.register(accept_zone);
+            fm_registry.set_rect_if_present(r20, Rect::new(60.0, 0.0, 50.0, 50.0));
+
+            let far_calls = Rc::new(Cell::new(0usize));
+            let far_observed = far_calls.clone();
+            let mut far_zone = ZoneRecord::new(ZoneId::new(30), Callback::new(|_| {}));
+            far_zone.accepts = Some(Callback::new(move |_| {
+                far_calls.set(far_calls.get() + 1);
+                false
+            }));
+            let r30 = fm_registry.register(far_zone);
+            fm_registry.set_rect_if_present(r30, Rect::new(400.0, 400.0, 50.0, 50.0));
+
+            // Pointer is inside zone 10 (which rejects), active_rect overlaps zone 20 (which accepts).
+            let active_rect = Some(Rect::new(20.0, 10.0, 60.0, 30.0));
+            let (hit, rejected) = fm_registry.resolve_hover_and_rejected(
+                &DropQuery::new(1),
+                Point::new(25.0, 25.0),
+                active_rect,
+                None,
+            );
+            assert_eq!(hit, Some((ZoneId::new(20), crate::core::DropEffect::Move)));
+            assert_eq!(rejected, vec![ZoneId::new(10)]);
+            assert_eq!(
+                reject_observed.get(),
+                1,
+                "FirstMatch + rejected_under must evaluate rejecting zone once"
+            );
+            assert_eq!(
+                far_observed.get(),
+                0,
+                "rejected_under must never invoke callbacks on distant zones"
+            );
+            assert_eq!(
+                fm_registry.rejected_under(&DropQuery::new(1), Point::new(25.0, 25.0)),
+                vec![ZoneId::new(10)]
+            );
+            assert_eq!(far_observed.get(), 0);
+            rsx! {}
+        });
+        dom.rebuild_in_place();
+    }
+
+    #[test]
+    fn warn_if_unmounted_trips_once_only_when_zones_have_no_handles_or_rects() {
+        let mut dom = VirtualDom::new(|| {
+            let mut registry = ZoneRegistry::<u8>::new();
+            // Empty registry never warns.
+            registry.warn_if_unmounted("started");
+            assert!(!*registry.warned_unmounted.read());
+
+            // Measured zone never warns.
+            let reg1 = registry.register(ZoneRecord::new(ZoneId::new(1), Callback::new(|_| {})));
+            registry.set_rect_if_present(reg1, Rect::new(0.0, 0.0, 20.0, 20.0));
+            registry.warn_if_unmounted("started");
+            assert!(!*registry.warned_unmounted.read());
+
+            // Unmeasured registry with at least one zone warns once and latches.
+            let mut unmeasured = ZoneRegistry::<u8>::new();
+            unmeasured.register(ZoneRecord::new(ZoneId::new(2), Callback::new(|_| {})));
+            unmeasured.warn_if_unmounted("started");
+            assert!(*unmeasured.warned_unmounted.read());
+            unmeasured.warn_if_unmounted("cancelled with NoTarget");
+            assert!(*unmeasured.warned_unmounted.read());
+            rsx! {}
+        });
         dom.rebuild_in_place();
     }
 }

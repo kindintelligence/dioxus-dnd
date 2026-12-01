@@ -636,8 +636,8 @@ mod tests {
 
     #[test]
     fn move_removes_from_source_and_appends_to_target() {
-        let a = ZoneId(1);
-        let b = ZoneId(2);
+        let a = ZoneId::new(1);
+        let b = ZoneId::new(2);
         let mut zones = HashMap::from([
             (
                 a,
@@ -700,8 +700,8 @@ mod tests {
 
     #[test]
     fn copy_leaves_source_and_allows_new_identity() {
-        let a = ZoneId(1);
-        let b = ZoneId(2);
+        let a = ZoneId::new(1);
+        let b = ZoneId::new(2);
         let mut zones = HashMap::from([
             (
                 a,
@@ -749,7 +749,7 @@ mod tests {
 
     #[test]
     fn move_onto_own_zone_reorders_to_end() {
-        let a = ZoneId(1);
+        let a = ZoneId::new(1);
         let mut zones = HashMap::from([(
             a,
             vec![
@@ -796,7 +796,7 @@ mod tests {
 
     #[test]
     fn move_without_source_zone_just_appends() {
-        let b = ZoneId(2);
+        let b = ZoneId::new(2);
         let mut zones = HashMap::from([(b, Vec::new())]);
 
         apply_clone_or_move(
@@ -825,8 +825,8 @@ mod tests {
 
     #[test]
     fn unknown_target_zone_is_created() {
-        let a = ZoneId(1);
-        let ghost = ZoneId(99);
+        let a = ZoneId::new(1);
+        let ghost = ZoneId::new(99);
         let mut zones = HashMap::from([(
             a,
             vec![Card {
@@ -885,8 +885,8 @@ mod tests {
                     id: 2,
                     title: "two",
                 },
-                Some(ZoneId(1)),
-                ZoneId(2),
+                Some(ZoneId::new(1)),
+                ZoneId::new(2),
                 DropEffect::Move,
             ),
             |card| card.id,
@@ -931,8 +931,8 @@ mod tests {
                     id: 1,
                     title: "one",
                 },
-                Some(ZoneId(1)),
-                ZoneId(2),
+                Some(ZoneId::new(1)),
+                ZoneId::new(2),
                 DropEffect::Copy,
             ),
             |card| card.id,
@@ -971,7 +971,7 @@ mod tests {
                     title: "seven",
                 },
                 None,
-                ZoneId(2),
+                ZoneId::new(2),
                 DropEffect::Move,
             ),
             |card| card.id,
@@ -989,7 +989,7 @@ mod tests {
 
     #[test]
     fn unsupported_effect_is_explicit_and_does_not_mutate() {
-        let zone = ZoneId(1);
+        let zone = ZoneId::new(1);
         let original = vec![Card {
             id: 1,
             title: "one",
@@ -997,7 +997,12 @@ mod tests {
         let mut zones = HashMap::from([(zone, original.clone())]);
         let result = try_apply_clone_or_move(
             &mut zones,
-            outcome(original[0].clone(), Some(zone), ZoneId(2), DropEffect::Link),
+            outcome(
+                original[0].clone(),
+                Some(zone),
+                ZoneId::new(2),
+                DropEffect::Link,
+            ),
             |card| card.id,
             |card| card,
         );
@@ -1011,7 +1016,7 @@ mod tests {
 
     #[test]
     fn legacy_helpers_keep_their_unit_return_contract() {
-        let zone = ZoneId(1);
+        let zone = ZoneId::new(1);
         let mut zones = HashMap::new();
         let _: () = apply_clone_or_move(
             &mut zones,

@@ -1,19 +1,34 @@
 #![doc = include_str!("../docs/api/trees.md")]
 
 use std::fmt;
+use std::time::Duration;
 
 use dioxus::html::MountedData;
 use dioxus::prelude::*;
 
 use crate::core::hooks::is_zone_over;
 use crate::core::{
-    use_dnd, use_joined_window, use_parent_zone, use_zone_id, use_zone_registry, DragMode,
-    DropOutcome, Rect,
+    try_use_rect_refresh, use_dnd, use_joined_window, use_parent_zone, use_zone_id,
+    use_zone_registry, DndPayload, DragMode, DropOutcome, ElementTag, Rect,
 };
 
 /// Identifies a tree node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NodeId(pub u64);
+
+impl NodeId {
+    /// Construct a node id.
+    #[must_use]
+    pub const fn new(id: u64) -> Self {
+        Self(id)
+    }
+
+    /// Raw numeric value of this node id.
+    #[must_use]
+    pub const fn as_u64(self) -> u64 {
+        self.0
+    }
+}
 
 impl From<u64> for NodeId {
     fn from(v: u64) -> Self {
@@ -68,6 +83,9 @@ pub struct TreeDropEvent<T> {
     pub payload: T,
     pub target: NodeId,
     pub intent: DropIntent,
+    /// Projected target nesting depth when the row provides `depth` and
+    /// `indent_width` (see [`target_depth_from_offset`]), or `None` otherwise.
+    pub target_depth: Option<usize>,
 }
 
 impl<T> TreeDropEvent<T> {
@@ -78,7 +96,39 @@ impl<T> TreeDropEvent<T> {
             payload,
             target,
             intent,
+            target_depth: None,
         }
+    }
+
+    /// Attach a projected nesting depth (typically from [`target_depth_from_offset`]).
+    #[must_use]
+    pub const fn with_target_depth(mut self, target_depth: Option<usize>) -> Self {
+        self.target_depth = target_depth;
+        self
+    }
+}
+
+/// Outcome of applying a [`TreeDropEvent`] to a flat node list via [`apply_tree_drop`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TreeDropOutcome {
+    /// The node was reparented and/or repositioned.
+    Applied,
+    /// The drop was a no-op (e.g. dropping a node onto itself).
+    NoOp,
+    /// Moving the node onto `target` would introduce a cycle.
+    Cycle,
+    /// The dragged node was not found.
+    MissingDragged,
+    /// The target node was not found.
+    MissingTarget,
+}
+
+impl TreeDropOutcome {
+    /// Whether `nodes` was updated by [`apply_tree_drop`].
+    #[must_use]
+    pub const fn is_applied(self) -> bool {
+        matches!(self, Self::Applied)
     }
 }
 
@@ -100,6 +150,44 @@ pub fn intent_from_offset(y: f64, row_height: f64) -> DropIntent {
         DropIntent::After
     } else {
         DropIntent::Into
+    }
+}
+
+/// Compute the projected nesting depth from a pointer's horizontal X offset
+/// within a tree row, given the row's current `depth` and `indent_width`.
+///
+/// - `DropIntent::Into` returns `Some(row_depth + 1)`.
+/// - `DropIntent::Before` returns `Some(row_depth)`.
+/// - `DropIntent::After` maps `x / indent_width` floored and clamped to `0..=row_depth`,
+///   letting users drag left along the bottom band of a subtree's last row to outdent
+///   to an ancestor level without collapsing folders first.
+///
+/// Returns `None` if `x` or `indent_width` is non-finite or `indent_width <= 0.0`.
+#[must_use]
+pub fn target_depth_from_offset(
+    x: f64,
+    row_depth: usize,
+    indent_width: f64,
+    intent: DropIntent,
+) -> Option<usize> {
+    if !x.is_finite() || !indent_width.is_finite() || indent_width <= 0.0 {
+        return None;
+    }
+    match intent {
+        DropIntent::Into => Some(row_depth.saturating_add(1)),
+        DropIntent::Before => Some(row_depth),
+        DropIntent::After => {
+            let raw = (x / indent_width).floor();
+            if raw <= 0.0 {
+                Some(0)
+            } else if raw >= row_depth as f64 {
+                Some(row_depth)
+            } else {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let depth = raw as usize;
+                Some(depth.min(row_depth))
+            }
+        }
     }
 }
 
@@ -137,6 +225,109 @@ pub fn would_create_cycle(
         }
     }
     false
+}
+
+/// Apply a [`TreeDropEvent`] to a flat `Vec<N>` of parent-linked tree nodes.
+///
+/// Guards against cycles (via [`would_create_cycle`]) and missing nodes before
+/// mutating `nodes`. Supports `Before`, `After`, `Into`, and X-offset outdenting
+/// when `event.intent == DropIntent::After` and `event.target_depth` is `Some(d)`
+/// shallower than `target`'s current depth.
+pub fn apply_tree_drop<N, T>(
+    nodes: &mut Vec<N>,
+    event: &TreeDropEvent<T>,
+    dragged_id: impl Fn(&T) -> NodeId,
+    id_of: impl Fn(&N) -> NodeId,
+    parent_of: impl Fn(&N) -> Option<NodeId>,
+    mut set_parent: impl FnMut(&mut N, Option<NodeId>),
+) -> TreeDropOutcome {
+    let dragged = dragged_id(&event.payload);
+    let Some(drag_pos) = nodes.iter().position(|n| id_of(n) == dragged) else {
+        return TreeDropOutcome::MissingDragged;
+    };
+    if dragged == event.target {
+        return TreeDropOutcome::NoOp;
+    }
+    if !nodes.iter().any(|n| id_of(n) == event.target) {
+        return TreeDropOutcome::MissingTarget;
+    }
+
+    let lookup_parent = |id: NodeId| -> Option<NodeId> {
+        nodes.iter().find(|n| id_of(n) == id).and_then(&parent_of)
+    };
+
+    // Outdent along `After` when `target_depth` is shallower than `target`'s depth.
+    let effective_target = if event.intent == DropIntent::After {
+        if let Some(desired) = event.target_depth {
+            let mut chain = vec![event.target];
+            let mut cur = event.target;
+            while let Some(parent) = lookup_parent(cur) {
+                if chain.contains(&parent) {
+                    return TreeDropOutcome::Cycle;
+                }
+                if !nodes.iter().any(|n| id_of(n) == parent) {
+                    break;
+                }
+                chain.push(parent);
+                cur = parent;
+            }
+            let current_depth = chain.len() - 1;
+            if desired < current_depth {
+                chain[current_depth - desired]
+            } else {
+                event.target
+            }
+        } else {
+            event.target
+        }
+    } else {
+        event.target
+    };
+
+    if effective_target == dragged {
+        return TreeDropOutcome::NoOp;
+    }
+    if would_create_cycle(lookup_parent, dragged, effective_target) {
+        return TreeDropOutcome::Cycle;
+    }
+
+    let Some(target_pos) = nodes.iter().position(|n| id_of(n) == effective_target) else {
+        return TreeDropOutcome::MissingTarget;
+    };
+    let old_parent = parent_of(&nodes[drag_pos]);
+    let tpos_after_remove = if target_pos > drag_pos {
+        target_pos - 1
+    } else {
+        target_pos
+    };
+
+    let (new_parent, insert_at) = match event.intent {
+        DropIntent::Into => {
+            let last_child_pos = nodes
+                .iter()
+                .enumerate()
+                .filter(|&(i, _)| i != drag_pos)
+                .filter(|(_, n)| parent_of(n) == Some(effective_target))
+                .map(|(i, _)| if i > drag_pos { i - 1 } else { i })
+                .last();
+            let at = match last_child_pos {
+                Some(pos) => pos + 1,
+                None => tpos_after_remove + 1,
+            };
+            (Some(effective_target), at)
+        }
+        DropIntent::Before => (parent_of(&nodes[target_pos]), tpos_after_remove),
+        DropIntent::After => (parent_of(&nodes[target_pos]), tpos_after_remove + 1),
+    };
+
+    if old_parent == new_parent && insert_at == drag_pos {
+        return TreeDropOutcome::NoOp;
+    }
+
+    let mut moved = nodes.remove(drag_pos);
+    set_parent(&mut moved, new_parent);
+    nodes.insert(insert_at, moved);
+    TreeDropOutcome::Applied
 }
 
 #[must_use]
@@ -188,14 +379,94 @@ fn resolve_drop_intent<T: Clone + 'static>(
     None
 }
 
-/// Tree row drop target with `Before` / `Into` / `After` intent detection.
+const EXPAND_KEYFRAMES: &str =
+    "@keyframes dnd-tree-expand { from { opacity: 0.99; } to { opacity: 1; } }";
+
+/// Renderer-neutral spring-loaded folder timer using a zero-size CSS animation
+/// sentinel; unmounting cancels any pending `animationend` automatically.
+#[component]
+fn ExpandTimer(delay: Duration, as_tag: ElementTag, on_fire: EventHandler<()>) -> Element {
+    let delay_ms = delay.as_secs_f64() * 1000.0;
+    match as_tag {
+        ElementTag::Tr => rsx! {
+            td {
+                style: "position: absolute; width: 0; height: 0; padding: 0; border: 0; \
+                        overflow: hidden; animation: dnd-tree-expand {delay_ms}ms linear forwards;",
+                aria_hidden: true,
+                onanimationend: move |_| on_fire.call(()),
+                style { style: "display: none;", "{EXPAND_KEYFRAMES}" }
+            }
+        },
+        ElementTag::Tbody => rsx! {
+            tr {
+                style: "position: absolute; width: 0; height: 0; overflow: hidden;",
+                aria_hidden: true,
+                td {
+                    style: "position: absolute; width: 0; height: 0; padding: 0; border: 0; \
+                            overflow: hidden; animation: dnd-tree-expand {delay_ms}ms linear forwards;",
+                    aria_hidden: true,
+                    onanimationend: move |_| on_fire.call(()),
+                    style { style: "display: none;", "{EXPAND_KEYFRAMES}" }
+                }
+            }
+        },
+        ElementTag::Ul | ElementTag::Ol => rsx! {
+            li {
+                style: "position: absolute; width: 0; height: 0; padding: 0; border: 0; \
+                        list-style: none; overflow: hidden; \
+                        animation: dnd-tree-expand {delay_ms}ms linear forwards;",
+                aria_hidden: true,
+                onanimationend: move |_| on_fire.call(()),
+                style { style: "display: none;", "{EXPAND_KEYFRAMES}" }
+            }
+        },
+        _ => rsx! {
+            // Keep `display: none`: dioxus-web renders bare `style {}` text visibly
+            // (mirrors `HoldTimer` and `a11y::use_reduced_motion_css`).
+            style { style: "display: none;", "{EXPAND_KEYFRAMES}" }
+            span {
+                style: "position: absolute; width: 0; height: 0; overflow: hidden; \
+                        animation: dnd-tree-expand {delay_ms}ms linear forwards;",
+                aria_hidden: true,
+                onanimationend: move |_| on_fire.call(()),
+            }
+        },
+    }
+}
+
+macro_rules! render_tree_tag {
+    ($as_tag:expr, { $($body:tt)* }) => {{
+        match $as_tag {
+            ElementTag::Div => rsx! { div { $($body)* } },
+            ElementTag::Span => rsx! { span { $($body)* } },
+            ElementTag::Li => rsx! { li { $($body)* } },
+            ElementTag::Ul => rsx! { ul { $($body)* } },
+            ElementTag::Ol => rsx! { ol { $($body)* } },
+            ElementTag::Tr => rsx! { tr { $($body)* } },
+            ElementTag::Tbody => rsx! { tbody { $($body)* } },
+            ElementTag::Td => rsx! { td { $($body)* } },
+            ElementTag::Section => rsx! { section { $($body)* } },
+            ElementTag::Article => rsx! { article { $($body)* } },
+            ElementTag::Aside => rsx! { aside { $($body)* } },
+            ElementTag::Main => rsx! { main { $($body)* } },
+            ElementTag::Nav => rsx! { nav { $($body)* } },
+            ElementTag::Header => rsx! { header { $($body)* } },
+            ElementTag::Footer => rsx! { footer { $($body)* } },
+        }
+    }};
+}
+
+/// Tree row drop target with `Before` / `Into` / `After` intent detection,
+/// spring-loaded folder expansion, and X-offset outdent projection.
 ///
 /// Uses the shared `DndContext<T>` and zone registry (reachable by pointer and
 /// keyboard drags). Sets `data-intent="before" | "after" | "into"` while a
-/// pointer drag hovers an accepted band (absent otherwise). Keyboard drops use
-/// `Into`, falling back to `After` then `Before` when `Into` is rejected.
+/// pointer drag hovers an accepted band (absent otherwise), and
+/// `data-target-depth="<n>"` when both `depth` and `indent_width` are provided.
+/// Keyboard drops use `Into`, falling back to `After` then `Before` when `Into`
+/// is rejected.
 #[component]
-pub fn TreeNodeTarget<T: Clone + PartialEq + 'static>(
+pub fn TreeNodeTarget<T: DndPayload>(
     /// The node this row represents.
     node: NodeId,
     /// Fallback row height in pixels, used for the before/into/after bands
@@ -203,6 +474,23 @@ pub fn TreeNodeTarget<T: Clone + PartialEq + 'static>(
     /// the element's actual height is used automatically.
     #[props(default = 28.0)]
     row_height: f64,
+    /// Current nesting depth of this row (`0` for root rows). Paired with
+    /// `indent_width` to project `data-target-depth` and
+    /// [`TreeDropEvent::target_depth`] from the pointer's horizontal X offset.
+    #[props(default)]
+    depth: Option<usize>,
+    /// Horizontal indentation per nesting level in pixels (e.g. `16.0`).
+    /// Paired with `depth` to enable X-offset outdenting on [`DropIntent::After`].
+    #[props(default)]
+    indent_width: Option<f64>,
+    /// Hover duration on [`DropIntent::Into`] before firing `on_expand` for
+    /// spring-loaded folder expansion.
+    #[props(default)]
+    expand_after: Option<Duration>,
+    /// Fired once per hover entry onto [`DropIntent::Into`] after
+    /// `expand_after` elapses.
+    #[props(default)]
+    on_expand: Option<EventHandler<NodeId>>,
     /// Reject drops (typically: cycle prevention). Receives `(payload, intent)`.
     #[props(default)]
     accepts: Option<Callback<(T, DropIntent), bool>>,
@@ -210,12 +498,17 @@ pub fn TreeNodeTarget<T: Clone + PartialEq + 'static>(
     /// Announced to screen readers during keyboard navigation.
     #[props(default)]
     label: Option<String>,
+    /// Semantic HTML element rendered for this tree row. Defaults to [`ElementTag::Div`].
+    #[props(default)]
+    as_tag: ElementTag,
     #[props(extends = div, extends = GlobalAttributes)] attributes: Vec<Attribute>,
     children: Element,
 ) -> Element {
     let dnd = use_dnd::<T>();
     let joined = use_joined_window::<T>();
     let registry = use_zone_registry::<T>();
+    let rect_refresh = try_use_rect_refresh();
+    let mut expanded_for = use_signal(|| Option::<NodeId>::None);
 
     let zone_id = use_zone_id();
     let parent = use_parent_zone();
@@ -253,7 +546,15 @@ pub fn TreeNodeTarget<T: Clone + PartialEq + 'static>(
         if let Some(intent) =
             resolve_drop_intent(o.element.y, height, measured, o.mode, &o.payload, accepts)
         {
-            on_drop.call(TreeDropEvent::new(o.payload, node, intent));
+            let target_depth = if o.mode.is_pointer() {
+                depth.zip(indent_width).and_then(|(row_depth, width)| {
+                    target_depth_from_offset(o.element.x, row_depth, width, intent)
+                })
+            } else {
+                None
+            };
+            on_drop
+                .call(TreeDropEvent::new(o.payload, node, intent).with_target_depth(target_depth));
         }
     });
     let policy = crate::core::registry::ZonePolicy {
@@ -270,7 +571,7 @@ pub fn TreeNodeTarget<T: Clone + PartialEq + 'static>(
         policy,
     );
 
-    let display_intent = move || -> Option<DropIntent> {
+    let current_hover = (|| -> Option<(DropIntent, Option<usize>)> {
         if !dnd.dragging() || !is_zone_over(&dnd, joined, zone_id) {
             return None;
         }
@@ -282,21 +583,121 @@ pub fn TreeNodeTarget<T: Clone + PartialEq + 'static>(
         let pointer = crate::core::hooks::zone_pointer(&dnd, joined);
         let height = effective_row_height(Some(r), row_height);
         let payload = dnd.payload()?;
-        resolve_drop_intent(pointer.y - r.y, height, true, mode, &payload, accepts)
-    };
-    let intent_str = move || display_intent().map(DropIntent::as_str);
-    let mut attributes = attributes;
-    crate::core::components::protect_attributes(&mut attributes, &["data-intent", "onmounted"]);
-    rsx! {
-        div {
-            "data-intent": intent_str(),
-            onmounted: move |evt: Event<MountedData>| {
-                crate::core::hooks::mount_and_measure_zone(registry, registration, evt.data());
-            },
-            ..attributes,
-            {children}
+        let intent = resolve_drop_intent(pointer.y - r.y, height, true, mode, &payload, accepts)?;
+        let target_depth = depth.zip(indent_width).and_then(|(row_depth, width)| {
+            target_depth_from_offset(pointer.x - r.x, row_depth, width, intent)
+        });
+        Some((intent, target_depth))
+    })();
+    let current_intent = current_hover.map(|(intent, _)| intent);
+    let current_target_depth = current_hover.and_then(|(_, d)| d);
+    let hovering_into = current_intent == Some(DropIntent::Into);
+
+    use_effect(use_reactive!(|(
+        hovering_into,
+        node,
+        expand_after,
+        on_expand,
+    )| {
+        if !hovering_into {
+            let has_expanded = expanded_for.peek().is_some();
+            if has_expanded {
+                expanded_for.set(None);
+            }
+            return;
         }
-    }
+        let Some(delay) = expand_after else {
+            return;
+        };
+        if !delay.is_zero() {
+            return;
+        }
+        let Some(handler) = on_expand else {
+            return;
+        };
+        let already_expanded = *expanded_for.peek() == Some(node);
+        if !already_expanded {
+            expanded_for.set(Some(node));
+            handler.call(node);
+            if let Some(refresh) = rect_refresh {
+                refresh.refresh_all();
+            }
+        }
+    }));
+
+    let still_hovering_into = move || -> bool {
+        if !dnd.dragging_peek() {
+            return false;
+        }
+        let over = match joined {
+            Some(j) => j.is_over(zone_id),
+            None => dnd.over_peek() == Some(zone_id),
+        };
+        if !over {
+            return false;
+        }
+        let mode = dnd.mode_peek();
+        if dnd.proposed_effect_peek() == crate::core::DropEffect::None || !mode.is_pointer() {
+            return false;
+        }
+        let Some(r) = registry.cached_rect(zone_id) else {
+            return false;
+        };
+        let pointer = crate::core::hooks::zone_pointer_peek(&dnd, joined);
+        let height = effective_row_height(Some(r), row_height);
+        let Some(payload) = dnd.payload_peek() else {
+            return false;
+        };
+        resolve_drop_intent(pointer.y - r.y, height, true, mode, &payload, accepts)
+            == Some(DropIntent::Into)
+    };
+
+    let timer_delay = match (hovering_into, expand_after, on_expand) {
+        (true, Some(delay), Some(_)) if !delay.is_zero() && expanded_for() != Some(node) => {
+            Some(delay)
+        }
+        _ => None,
+    };
+
+    let intent_str = current_intent.map(DropIntent::as_str);
+    let target_depth_str = current_target_depth.map(|d| d.to_string());
+    let mut attributes = attributes;
+    crate::core::components::protect_attributes(
+        &mut attributes,
+        &["data-intent", "data-target-depth", "onmounted"],
+    );
+    let content = rsx! {
+        if let Some(delay) = timer_delay {
+            ExpandTimer {
+                delay,
+                as_tag,
+                on_fire: move |()| {
+                    let Some(handler) = on_expand else {
+                        return;
+                    };
+                    let already_expanded = *expanded_for.peek() == Some(node);
+                    if already_expanded || !still_hovering_into() {
+                        return;
+                    }
+                    expanded_for.set(Some(node));
+                    handler.call(node);
+                    if let Some(refresh) = rect_refresh {
+                        refresh.refresh_all();
+                    }
+                },
+            }
+        }
+        {children}
+    };
+    render_tree_tag!(as_tag, {
+        "data-intent": intent_str,
+        "data-target-depth": target_depth_str,
+        onmounted: move |evt: Event<MountedData>| {
+            crate::core::hooks::mount_and_measure_zone(registry, registration, evt.data());
+        },
+        ..attributes,
+        {content}
+    })
 }
 
 #[cfg(test)]
@@ -305,6 +706,8 @@ mod tests {
 
     #[test]
     fn node_id_from_u64() {
+        assert_eq!(NodeId::new(42), NodeId(42));
+        assert_eq!(NodeId::new(42).as_u64(), 42);
         assert_eq!(NodeId::from(42), NodeId(42));
         assert_eq!(NodeId(42).to_string(), "42");
     }
@@ -578,6 +981,672 @@ mod tests {
                     TreeDropEvent::new("card", NodeId(42), DropIntent::Before),
                     TreeDropEvent::new("kb-leaf", NodeId(42), DropIntent::After),
                     TreeDropEvent::new("kb-before", NodeId(43), DropIntent::Before),
+                ]
+            );
+        });
+    }
+
+    #[test]
+    fn target_depth_from_offset_handles_intents_clamping_and_invalid_inputs() {
+        // Into always returns row_depth + 1 (saturating).
+        assert_eq!(
+            target_depth_from_offset(0.0, 0, 16.0, DropIntent::Into),
+            Some(1)
+        );
+        assert_eq!(
+            target_depth_from_offset(80.0, 2, 16.0, DropIntent::Into),
+            Some(3)
+        );
+        assert_eq!(
+            target_depth_from_offset(8.0, usize::MAX, 16.0, DropIntent::Into),
+            Some(usize::MAX)
+        );
+
+        // Before always preserves row_depth.
+        assert_eq!(
+            target_depth_from_offset(0.0, 3, 16.0, DropIntent::Before),
+            Some(3)
+        );
+        assert_eq!(
+            target_depth_from_offset(99.0, 0, 16.0, DropIntent::Before),
+            Some(0)
+        );
+
+        // After floors x / indent_width and clamps to 0..=row_depth.
+        assert_eq!(
+            target_depth_from_offset(-20.0, 2, 16.0, DropIntent::After),
+            Some(0)
+        );
+        assert_eq!(
+            target_depth_from_offset(0.0, 2, 16.0, DropIntent::After),
+            Some(0)
+        );
+        assert_eq!(
+            target_depth_from_offset(15.9, 2, 16.0, DropIntent::After),
+            Some(0)
+        );
+        assert_eq!(
+            target_depth_from_offset(16.0, 2, 16.0, DropIntent::After),
+            Some(1)
+        );
+        assert_eq!(
+            target_depth_from_offset(31.9, 2, 16.0, DropIntent::After),
+            Some(1)
+        );
+        assert_eq!(
+            target_depth_from_offset(32.0, 2, 16.0, DropIntent::After),
+            Some(2)
+        );
+        assert_eq!(
+            target_depth_from_offset(120.0, 2, 16.0, DropIntent::After),
+            Some(2)
+        );
+        assert_eq!(
+            target_depth_from_offset(f64::MAX, 2, 0.1, DropIntent::After),
+            Some(2)
+        );
+        assert_eq!(
+            target_depth_from_offset(10.0, 0, 16.0, DropIntent::After),
+            Some(0)
+        );
+
+        // Non-finite x or non-positive/non-finite indent_width returns None for all intents.
+        for intent in [DropIntent::Before, DropIntent::Into, DropIntent::After] {
+            assert_eq!(target_depth_from_offset(f64::NAN, 2, 16.0, intent), None);
+            assert_eq!(
+                target_depth_from_offset(f64::INFINITY, 2, 16.0, intent),
+                None
+            );
+            assert_eq!(
+                target_depth_from_offset(f64::NEG_INFINITY, 2, 16.0, intent),
+                None
+            );
+            assert_eq!(target_depth_from_offset(10.0, 2, 0.0, intent), None);
+            assert_eq!(target_depth_from_offset(10.0, 2, -16.0, intent), None);
+            assert_eq!(target_depth_from_offset(10.0, 2, f64::NAN, intent), None);
+            assert_eq!(
+                target_depth_from_offset(10.0, 2, f64::INFINITY, intent),
+                None
+            );
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct TestNode {
+        id: u64,
+        parent: Option<u64>,
+    }
+
+    fn test_node(id: u64, parent: Option<u64>) -> TestNode {
+        TestNode { id, parent }
+    }
+
+    fn run_apply(nodes: &mut Vec<TestNode>, event: &TreeDropEvent<u64>) -> TreeDropOutcome {
+        apply_tree_drop(
+            nodes,
+            event,
+            |&id| NodeId(id),
+            |n| NodeId(n.id),
+            |n| n.parent.map(NodeId),
+            |n, p| n.parent = p.map(NodeId::as_u64),
+        )
+    }
+
+    #[test]
+    fn apply_tree_drop_before_after_into_and_noop() {
+        assert!(TreeDropOutcome::Applied.is_applied());
+        assert!(!TreeDropOutcome::NoOp.is_applied());
+        assert!(!TreeDropOutcome::Cycle.is_applied());
+        assert!(!TreeDropOutcome::MissingDragged.is_applied());
+        assert!(!TreeDropOutcome::MissingTarget.is_applied());
+
+        // Before: reparents and places immediately before target.
+        let mut nodes = vec![
+            test_node(1, None),
+            test_node(2, Some(1)),
+            test_node(3, Some(1)),
+            test_node(4, None),
+        ];
+        let outcome = run_apply(
+            &mut nodes,
+            &TreeDropEvent::new(4, NodeId(2), DropIntent::Before),
+        );
+        assert_eq!(outcome, TreeDropOutcome::Applied);
+        assert_eq!(
+            nodes,
+            vec![
+                test_node(1, None),
+                test_node(4, Some(1)),
+                test_node(2, Some(1)),
+                test_node(3, Some(1)),
+            ]
+        );
+        // Repeating the exact same Before drop is a NoOp.
+        let before_repeat = nodes.clone();
+        assert_eq!(
+            run_apply(
+                &mut nodes,
+                &TreeDropEvent::new(4, NodeId(2), DropIntent::Before)
+            ),
+            TreeDropOutcome::NoOp
+        );
+        assert_eq!(nodes, before_repeat);
+
+        // After: reparents and places immediately after target.
+        let outcome = run_apply(
+            &mut nodes,
+            &TreeDropEvent::new(4, NodeId(3), DropIntent::After),
+        );
+        assert_eq!(outcome, TreeDropOutcome::Applied);
+        assert_eq!(
+            nodes,
+            vec![
+                test_node(1, None),
+                test_node(2, Some(1)),
+                test_node(3, Some(1)),
+                test_node(4, Some(1)),
+            ]
+        );
+        assert_eq!(
+            run_apply(
+                &mut nodes,
+                &TreeDropEvent::new(4, NodeId(3), DropIntent::After)
+            ),
+            TreeDropOutcome::NoOp
+        );
+
+        // Into: appends after last existing child (and returns NoOp if already last child).
+        assert_eq!(
+            run_apply(
+                &mut nodes,
+                &TreeDropEvent::new(4, NodeId(1), DropIntent::Into)
+            ),
+            TreeDropOutcome::NoOp
+        );
+        let outcome = run_apply(
+            &mut nodes,
+            &TreeDropEvent::new(2, NodeId(1), DropIntent::Into),
+        );
+        assert_eq!(outcome, TreeDropOutcome::Applied);
+        assert_eq!(
+            nodes,
+            vec![
+                test_node(1, None),
+                test_node(3, Some(1)),
+                test_node(4, Some(1)),
+                test_node(2, Some(1)),
+            ]
+        );
+
+        // Into a childless target inserts right after the target.
+        let outcome = run_apply(
+            &mut nodes,
+            &TreeDropEvent::new(2, NodeId(3), DropIntent::Into),
+        );
+        assert_eq!(outcome, TreeDropOutcome::Applied);
+        assert_eq!(
+            nodes,
+            vec![
+                test_node(1, None),
+                test_node(3, Some(1)),
+                test_node(2, Some(3)),
+                test_node(4, Some(1)),
+            ]
+        );
+    }
+
+    #[test]
+    fn apply_tree_drop_outdents_via_target_depth_on_after() {
+        // Tree:
+        // 1 (root)
+        //   2 (child of 1)
+        //     3 (child of 2)
+        //     4 (child of 2)
+        //   5 (child of 1)
+        // 6 (root)
+        let base = vec![
+            test_node(1, None),
+            test_node(2, Some(1)),
+            test_node(3, Some(2)),
+            test_node(4, Some(2)),
+            test_node(5, Some(1)),
+            test_node(6, None),
+        ];
+
+        // Outdent node 3 from depth 2 to depth 1 (lands after node 2, parent 1).
+        let mut nodes = base.clone();
+        let ev = TreeDropEvent::new(3, NodeId(4), DropIntent::After).with_target_depth(Some(1));
+        assert_eq!(run_apply(&mut nodes, &ev), TreeDropOutcome::Applied);
+        assert_eq!(
+            nodes,
+            vec![
+                test_node(1, None),
+                test_node(2, Some(1)),
+                test_node(3, Some(1)),
+                test_node(4, Some(2)),
+                test_node(5, Some(1)),
+                test_node(6, None),
+            ]
+        );
+
+        // Outdent node 3 from depth 2 to depth 0 (lands after node 1 at root).
+        let mut nodes = base.clone();
+        let ev = TreeDropEvent::new(3, NodeId(4), DropIntent::After).with_target_depth(Some(0));
+        assert_eq!(run_apply(&mut nodes, &ev), TreeDropOutcome::Applied);
+        assert_eq!(
+            nodes,
+            vec![
+                test_node(1, None),
+                test_node(3, None),
+                test_node(2, Some(1)),
+                test_node(4, Some(2)),
+                test_node(5, Some(1)),
+                test_node(6, None),
+            ]
+        );
+
+        // Outdenting a folder (2) onto its own descendant (4) at depth 0 lifts 2 to root after 1.
+        let mut nodes = base.clone();
+        let ev = TreeDropEvent::new(2, NodeId(4), DropIntent::After).with_target_depth(Some(0));
+        assert_eq!(run_apply(&mut nodes, &ev), TreeDropOutcome::Applied);
+        assert_eq!(
+            nodes,
+            vec![
+                test_node(1, None),
+                test_node(2, None),
+                test_node(3, Some(2)),
+                test_node(4, Some(2)),
+                test_node(5, Some(1)),
+                test_node(6, None),
+            ]
+        );
+
+        // Outdenting node 2 onto its descendant 4 at depth 1 resolves effective_target == 2 -> NoOp.
+        let mut nodes = base.clone();
+        let ev = TreeDropEvent::new(2, NodeId(4), DropIntent::After).with_target_depth(Some(1));
+        assert_eq!(run_apply(&mut nodes, &ev), TreeDropOutcome::NoOp);
+        assert_eq!(nodes, base);
+
+        // Outdenting root 1 onto descendant 4 at depth 1 targets node 2 (still under 1) -> Cycle.
+        let mut nodes = base.clone();
+        let ev = TreeDropEvent::new(1, NodeId(4), DropIntent::After).with_target_depth(Some(1));
+        assert_eq!(run_apply(&mut nodes, &ev), TreeDropOutcome::Cycle);
+        assert_eq!(nodes, base);
+    }
+
+    #[test]
+    fn apply_tree_drop_rejects_cycles_missing_nodes_and_self_without_mutating() {
+        let base = vec![
+            test_node(1, None),
+            test_node(2, Some(1)),
+            test_node(3, Some(2)),
+        ];
+
+        // Self-drop -> NoOp.
+        let mut nodes = base.clone();
+        assert_eq!(
+            run_apply(
+                &mut nodes,
+                &TreeDropEvent::new(2, NodeId(2), DropIntent::Into)
+            ),
+            TreeDropOutcome::NoOp
+        );
+        assert_eq!(nodes, base);
+
+        // Missing dragged -> MissingDragged.
+        let mut nodes = base.clone();
+        assert_eq!(
+            run_apply(
+                &mut nodes,
+                &TreeDropEvent::new(99, NodeId(1), DropIntent::After)
+            ),
+            TreeDropOutcome::MissingDragged
+        );
+        assert_eq!(nodes, base);
+
+        // Missing target -> MissingTarget.
+        let mut nodes = base.clone();
+        assert_eq!(
+            run_apply(
+                &mut nodes,
+                &TreeDropEvent::new(1, NodeId(99), DropIntent::After)
+            ),
+            TreeDropOutcome::MissingTarget
+        );
+        assert_eq!(nodes, base);
+
+        // Ancestor onto descendant -> Cycle (for Into, Before, After).
+        for intent in [DropIntent::Into, DropIntent::Before, DropIntent::After] {
+            let mut nodes = base.clone();
+            assert_eq!(
+                run_apply(&mut nodes, &TreeDropEvent::new(1, NodeId(3), intent)),
+                TreeDropOutcome::Cycle
+            );
+            assert_eq!(nodes, base);
+        }
+
+        // Pre-existing cycle in caller parent pointers is rejected safely.
+        let cyclic = vec![
+            test_node(1, None),
+            test_node(2, Some(3)),
+            test_node(3, Some(2)),
+        ];
+        let mut nodes = cyclic.clone();
+        assert_eq!(
+            run_apply(
+                &mut nodes,
+                &TreeDropEvent::new(1, NodeId(2), DropIntent::After).with_target_depth(Some(0))
+            ),
+            TreeDropOutcome::Cycle
+        );
+        assert_eq!(nodes, cyclic);
+    }
+
+    fn flush_effects(dom: &mut VirtualDom) {
+        for _ in 0..3 {
+            dom.process_events();
+            dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        }
+    }
+
+    #[test]
+    fn tree_target_spring_loaded_expand_zero_delay_and_css_sentinel() {
+        use crate::core::hooks::use_rect_refresh_thunk;
+        use crate::core::{DndContext, DndProvider, DropEffect, Point, ZoneRegistry};
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+
+        thread_local! {
+            static STATE: RefCell<Option<(DndContext<&'static str>, ZoneRegistry<&'static str>)>> =
+                const { RefCell::new(None) };
+            static EXPANDED: RefCell<Vec<NodeId>> = const { RefCell::new(Vec::new()) };
+            static REFRESH_PINGS: RefCell<Option<Rc<Cell<usize>>>> = const { RefCell::new(None) };
+        }
+
+        #[component]
+        fn Probe() -> Element {
+            let ctx = use_dnd::<&'static str>();
+            let reg = use_zone_registry::<&'static str>();
+            let pings = use_hook(|| {
+                let counter = Rc::new(Cell::new(0usize));
+                REFRESH_PINGS.with_borrow_mut(|slot| *slot = Some(counter.clone()));
+                counter
+            });
+            use_rect_refresh_thunk(move |_| {
+                pings.set(pings.get() + 1);
+            });
+            STATE.with_borrow_mut(|slot| *slot = Some((ctx, reg)));
+            rsx! {}
+        }
+
+        fn app() -> Element {
+            rsx! {
+                DndProvider::<&'static str> {
+                    TreeNodeTarget::<&'static str> {
+                        node: NodeId(10),
+                        expand_after: Some(Duration::ZERO),
+                        on_expand: move |id| EXPANDED.with_borrow_mut(|v| v.push(id)),
+                        on_drop: move |_| {},
+                        "instant-folder"
+                    }
+                    TreeNodeTarget::<&'static str> {
+                        node: NodeId(20),
+                        expand_after: Some(Duration::from_millis(500)),
+                        on_expand: move |id| EXPANDED.with_borrow_mut(|v| v.push(id)),
+                        on_drop: move |_| {},
+                        "delayed-folder"
+                    }
+                    table {
+                        tbody {
+                            TreeNodeTarget::<&'static str> {
+                                node: NodeId(30),
+                                as_tag: ElementTag::Tr,
+                                expand_after: Some(Duration::from_millis(350)),
+                                on_expand: move |id| EXPANDED.with_borrow_mut(|v| v.push(id)),
+                                on_drop: move |_| {},
+                                td { "table-folder" }
+                            }
+                        }
+                    }
+                    Probe {}
+                }
+            }
+        }
+
+        EXPANDED.with_borrow_mut(Vec::clear);
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        let (mut ctx, mut reg) = STATE.with_borrow(|slot| slot.expect("probe mounted"));
+        let pings = REFRESH_PINGS.with_borrow(|slot| slot.clone().expect("refresh probe"));
+        let zones = dom.in_runtime(|| reg.records());
+        let instant_zone = zones[0].id;
+        let delayed_zone = zones[1].id;
+        let table_zone = zones[2].id;
+
+        dom.in_runtime(|| {
+            reg.set_rect(instant_zone, Rect::new(0.0, 0.0, 200.0, 100.0));
+            reg.set_rect(delayed_zone, Rect::new(0.0, 100.0, 200.0, 100.0));
+            reg.set_rect(table_zone, Rect::new(0.0, 200.0, 200.0, 100.0));
+            ctx.start(
+                "file",
+                None,
+                Point::default(),
+                Point::default(),
+                DropEffect::Move,
+                DragMode::default(),
+            );
+            // Hovering Before band must NOT expand or mount sentinel.
+            ctx.enter(instant_zone);
+            ctx.update_pointer(Point::new(50.0, 10.0));
+        });
+        flush_effects(&mut dom);
+        assert!(EXPANDED.with_borrow(|v| v.is_empty()));
+        assert_eq!(pings.get(), 0);
+
+        // Enter Into band on zero-delay folder -> expands once and pings RectRefresh.
+        dom.in_runtime(|| {
+            ctx.update_pointer(Point::new(50.0, 50.0));
+        });
+        flush_effects(&mut dom);
+        assert_eq!(EXPANDED.with_borrow(|v| v.clone()), vec![NodeId(10)]);
+        assert!(
+            pings.get() >= 1,
+            "zero-delay expand must ping RectRefresh so revealed children measure mid-drag"
+        );
+        let instant_html = dioxus_ssr::render(&dom);
+        assert!(
+            !instant_html.contains("dnd-tree-expand"),
+            "zero-delay expand must not mount a CSS animation sentinel: {instant_html}"
+        );
+
+        // Moving inside Into band must NOT double-fire on_expand.
+        dom.in_runtime(|| {
+            ctx.update_pointer(Point::new(60.0, 55.0));
+        });
+        flush_effects(&mut dom);
+        assert_eq!(EXPANDED.with_borrow(|v| v.clone()), vec![NodeId(10)]);
+
+        // Leaving Into (to Before) resets state; re-entering Into fires once more.
+        dom.in_runtime(|| {
+            ctx.update_pointer(Point::new(50.0, 10.0));
+        });
+        flush_effects(&mut dom);
+        dom.in_runtime(|| {
+            ctx.update_pointer(Point::new(50.0, 50.0));
+        });
+        flush_effects(&mut dom);
+        assert_eq!(
+            EXPANDED.with_borrow(|v| v.clone()),
+            vec![NodeId(10), NodeId(10)]
+        );
+
+        // Hover Into on delayed folder -> renders CSS @keyframes sentinel for 500ms.
+        dom.in_runtime(|| {
+            ctx.enter(delayed_zone);
+            ctx.update_pointer(Point::new(50.0, 150.0));
+        });
+        flush_effects(&mut dom);
+        let delayed_html = dioxus_ssr::render(&dom);
+        assert!(
+            delayed_html.contains("@keyframes dnd-tree-expand"),
+            "delayed spring-load must inject @keyframes sentinel: {delayed_html}"
+        );
+        assert!(
+            delayed_html.contains("animation: dnd-tree-expand 500ms linear forwards;"),
+            "delayed spring-load must animate for delay ms: {delayed_html}"
+        );
+        assert!(
+            delayed_html.contains("aria-hidden=true")
+                || delayed_html.contains(r#"aria-hidden="true""#),
+            "sentinel must be aria-hidden: {delayed_html}"
+        );
+
+        // Moving to After band unmounts the sentinel cleanly.
+        dom.in_runtime(|| {
+            ctx.update_pointer(Point::new(50.0, 190.0));
+        });
+        flush_effects(&mut dom);
+        let after_html = dioxus_ssr::render(&dom);
+        assert!(
+            !after_html.contains("dnd-tree-expand"),
+            "leaving Into band must unmount the CSS sentinel: {after_html}"
+        );
+
+        // Hover Into on ElementTag::Tr row -> uses valid hidden <td> inside <tr>.
+        dom.in_runtime(|| {
+            ctx.enter(table_zone);
+            ctx.update_pointer(Point::new(50.0, 250.0));
+        });
+        flush_effects(&mut dom);
+        let tr_html = dioxus_ssr::render(&dom);
+        assert!(
+            tr_html.contains(r#"<tr data-intent="into"><td "#),
+            "ElementTag::Tr must place its spring-load sentinel inside a valid <td>: {tr_html}"
+        );
+        assert!(
+            tr_html.contains("animation: dnd-tree-expand 350ms linear forwards;"),
+            "table-row sentinel must carry the 350ms animation: {tr_html}"
+        );
+    }
+
+    #[test]
+    fn tree_target_emits_target_depth_populates_pointer_drops_and_supports_as_tag() {
+        use crate::core::components::{deliver_drop, DropCompletion, DropDelivery, SettleRoute};
+        use crate::core::{DndContext, DndProvider, DropEffect, Point, ZoneRegistry};
+        use std::cell::RefCell;
+
+        thread_local! {
+            static STATE: RefCell<Option<(DndContext<&'static str>, ZoneRegistry<&'static str>)>> =
+                const { RefCell::new(None) };
+            static DROPS: RefCell<Vec<TreeDropEvent<&'static str>>> = const { RefCell::new(Vec::new()) };
+        }
+
+        #[component]
+        fn Probe() -> Element {
+            let ctx = use_dnd::<&'static str>();
+            let reg = use_zone_registry::<&'static str>();
+            STATE.with_borrow_mut(|slot| *slot = Some((ctx, reg)));
+            rsx! {}
+        }
+
+        fn app() -> Element {
+            rsx! {
+                DndProvider::<&'static str> {
+                    ul {
+                        TreeNodeTarget::<&'static str> {
+                            node: NodeId(7),
+                            as_tag: ElementTag::Li,
+                            depth: Some(2),
+                            indent_width: Some(16.0),
+                            // Caller-supplied data-target-depth must be stripped by protect_attributes.
+                            "data-target-depth": "99",
+                            on_drop: move |ev| DROPS.with_borrow_mut(|d| d.push(ev)),
+                            "nested-item"
+                        }
+                    }
+                    Probe {}
+                }
+            }
+        }
+
+        DROPS.with_borrow_mut(Vec::clear);
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+
+        // Idle: renders <li> with no data-intent or data-target-depth (caller override stripped).
+        let idle_html = dioxus_ssr::render(&dom);
+        assert!(
+            idle_html.contains("<li>nested-item</li>"),
+            "as_tag: ElementTag::Li must render an <li> without stale data attributes: {idle_html}"
+        );
+
+        let (mut ctx, mut reg) = STATE.with_borrow(|slot| slot.expect("probe mounted"));
+        let zones = dom.in_runtime(|| reg.records());
+        let row_zone = zones[0].id;
+
+        dom.in_runtime(|| {
+            reg.set_rect(row_zone, Rect::new(10.0, 20.0, 200.0, 100.0));
+            ctx.start(
+                "item",
+                None,
+                Point::default(),
+                Point::default(),
+                DropEffect::Move,
+                DragMode::default(),
+            );
+            ctx.enter(row_zone);
+            // Pointer at local (x = 18.0, y = 90.0) -> After band, floor(18 / 16) = 1.
+            ctx.update_pointer(Point::new(28.0, 110.0));
+        });
+        dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        let after_html = dioxus_ssr::render(&dom);
+        assert!(
+            after_html.contains(r#"<li data-intent="after" data-target-depth="1">"#),
+            "After hover at x=18 (indent 16) on depth-2 row should emit data-target-depth=1 on <li>: {after_html}"
+        );
+
+        // Pointer at local (x = 4.0, y = 90.0) -> After band, floor(4 / 16) = 0 (outdent to root).
+        dom.in_runtime(|| {
+            ctx.update_pointer(Point::new(14.0, 110.0));
+        });
+        dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        let outdent_html = dioxus_ssr::render(&dom);
+        assert!(
+            outdent_html.contains(r#"data-target-depth="0""#),
+            "After hover near left edge should emit data-target-depth=0: {outdent_html}"
+        );
+
+        // Pointer drop populates TreeDropEvent::target_depth from o.element.x.
+        let delivered = dom.in_runtime(|| {
+            deliver_drop(
+                reg,
+                &mut ctx,
+                SettleRoute::Disabled,
+                DropCompletion::None,
+                row_zone,
+                Point::new(14.0, 110.0),
+                DropEffect::Move,
+            )
+        });
+        assert_eq!(delivered, DropDelivery::Delivered);
+
+        // Keyboard drop leaves target_depth as None.
+        dom.in_runtime(|| {
+            zones[0].on_drop.call(
+                DropOutcome::new("kb-item", row_zone)
+                    .with_mode(DragMode::Keyboard)
+                    .with_client(Point::new(14.0, 110.0))
+                    .with_element(Point::new(4.0, 90.0)),
+            );
+        });
+
+        DROPS.with_borrow(|drops| {
+            assert_eq!(
+                drops.as_slice(),
+                [
+                    TreeDropEvent::new("item", NodeId(7), DropIntent::After)
+                        .with_target_depth(Some(0)),
+                    TreeDropEvent::new("kb-item", NodeId(7), DropIntent::After),
                 ]
             );
         });

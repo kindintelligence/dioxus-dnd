@@ -8,9 +8,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use dioxus::prelude::*;
 
-use crate::core::types::{GlobalPoint, Point, ScaleFactor, Size, AUTO_ID_BASE};
+use crate::core::types::{next_auto_id, GlobalPoint, Point, ScaleFactor, Size, AUTO_ID_BASE};
 
-// Identity/order only (no synchronization); Relaxed suffices. Must stay u64 so they never wrap.
+// Identity/order only (no synchronization); Relaxed suffices and checked_add prevents wrap.
 static NEXT_WINDOW_KEY: AtomicU64 = AtomicU64::new(AUTO_ID_BASE);
 static NEXT_FOCUS_STAMP: AtomicU64 = AtomicU64::new(1);
 
@@ -25,17 +25,34 @@ impl WindowKey {
         Self(id as u64)
     }
 
+    /// Construct an explicit window key from a `u64` if it lies in the
+    /// user-owned range (`< 2^32`).
+    #[must_use]
+    pub const fn try_new(id: u64) -> Option<Self> {
+        if id < AUTO_ID_BASE {
+            Some(Self(id))
+        } else {
+            None
+        }
+    }
+
     /// Generate a process-unique window key (`>= 2^32`, disjoint from `u32`-range
     /// explicit keys).
     #[must_use]
     pub fn auto() -> Self {
-        Self(NEXT_WINDOW_KEY.fetch_add(1, Ordering::Relaxed))
+        Self(next_auto_id(&NEXT_WINDOW_KEY, "window key"))
     }
 
     /// Raw numeric value for diagnostics.
     #[must_use]
     pub const fn as_u64(self) -> u64 {
         self.0
+    }
+
+    /// Whether this window key was minted by [`Self::auto`] (`>= 2^32`).
+    #[must_use]
+    pub const fn is_auto(self) -> bool {
+        self.0 >= AUTO_ID_BASE
     }
 }
 
@@ -483,12 +500,21 @@ mod tests {
     fn window_keys_are_disjoint_between_explicit_and_auto() {
         let explicit = WindowKey::new(42);
         assert_eq!(explicit.as_u64(), 42);
+        assert!(!explicit.is_auto());
         assert_eq!(WindowKey::from(42u32), explicit);
+        assert_eq!(WindowKey::try_new(42), Some(explicit));
+        assert_eq!(
+            WindowKey::try_new(u32::MAX as u64),
+            Some(WindowKey::new(u32::MAX))
+        );
+        assert_eq!(WindowKey::try_new(AUTO_ID_BASE), None);
         assert_eq!(format!("{explicit}"), "42");
 
         let a = WindowKey::auto();
         let b = WindowKey::auto();
         assert_ne!(a, b);
+        assert!(a.is_auto());
+        assert!(b.is_auto());
         assert!(a.as_u64() >= AUTO_ID_BASE);
         assert!(b.as_u64() > a.as_u64());
     }

@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use dioxus::html::MountedData;
@@ -16,15 +17,15 @@ use crate::core::components::{
 };
 use crate::core::hooks::use_rect_refresh_thunk;
 use crate::core::{
-    platform, transition_with, GestureEffect, GestureEvent, GesturePhase, Point, PointerId,
-    PointerKind, Promotion, Rect, TouchSense,
+    platform, transition_with, ElementTag, GestureEffect, GestureEvent, GesturePhase, Point,
+    PointerId, PointerKind, Promotion, Rect, TouchSense,
 };
 
 pub use crate::core::Axis;
 pub use crate::sortable_kernel::{
     apply_group_reorder, apply_group_reorder_by, apply_reorder, apply_reorder_by, project_layout,
     DropPlacement, ItemTransform, Placement, ReorderEvent, ReorderOutcome, SortStrategy,
-    SortableCollection, SortableGroup, SortableGroupId, SortableHandle, SortableItem,
+    SortableCollection, SortableGroup, SortableGroupId, SortableHandle, SortableItem, SortableKey,
     SortablePayload, SortableProvider,
 };
 
@@ -78,15 +79,162 @@ pub(crate) fn retain_sortable_keys(
     index_keys.set(render_keys);
 }
 
-/// Capture substitute (mirrors Draggable): keeps pointermove bubbling without native capture.
+/// Dispatch an [`crate::core::ElementTag`] to the corresponding RSX element
+/// without duplicating caller markup across variants.
+macro_rules! render_element_tag {
+    ($tag:expr, key: $key:expr, { $($body:tt)* }) => {{
+        let dnd_key = $key;
+        match $tag {
+            $crate::core::ElementTag::Div => dioxus::prelude::rsx! { div { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Span => dioxus::prelude::rsx! { span { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Li => dioxus::prelude::rsx! { li { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Ul => dioxus::prelude::rsx! { ul { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Ol => dioxus::prelude::rsx! { ol { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Tr => dioxus::prelude::rsx! { tr { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Tbody => dioxus::prelude::rsx! { tbody { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Td => dioxus::prelude::rsx! { td { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Section => dioxus::prelude::rsx! { section { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Article => dioxus::prelude::rsx! { article { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Aside => dioxus::prelude::rsx! { aside { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Main => dioxus::prelude::rsx! { main { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Nav => dioxus::prelude::rsx! { nav { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Header => dioxus::prelude::rsx! { header { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Footer => dioxus::prelude::rsx! { footer { key: "{dnd_key}", $($body)* } },
+        }
+    }};
+    ($tag:expr, { $($body:tt)* }) => {
+        match $tag {
+            $crate::core::ElementTag::Div => dioxus::prelude::rsx! { div { $($body)* } },
+            $crate::core::ElementTag::Span => dioxus::prelude::rsx! { span { $($body)* } },
+            $crate::core::ElementTag::Li => dioxus::prelude::rsx! { li { $($body)* } },
+            $crate::core::ElementTag::Ul => dioxus::prelude::rsx! { ul { $($body)* } },
+            $crate::core::ElementTag::Ol => dioxus::prelude::rsx! { ol { $($body)* } },
+            $crate::core::ElementTag::Tr => dioxus::prelude::rsx! { tr { $($body)* } },
+            $crate::core::ElementTag::Tbody => dioxus::prelude::rsx! { tbody { $($body)* } },
+            $crate::core::ElementTag::Td => dioxus::prelude::rsx! { td { $($body)* } },
+            $crate::core::ElementTag::Section => dioxus::prelude::rsx! { section { $($body)* } },
+            $crate::core::ElementTag::Article => dioxus::prelude::rsx! { article { $($body)* } },
+            $crate::core::ElementTag::Aside => dioxus::prelude::rsx! { aside { $($body)* } },
+            $crate::core::ElementTag::Main => dioxus::prelude::rsx! { main { $($body)* } },
+            $crate::core::ElementTag::Nav => dioxus::prelude::rsx! { nav { $($body)* } },
+            $crate::core::ElementTag::Header => dioxus::prelude::rsx! { header { $($body)* } },
+            $crate::core::ElementTag::Footer => dioxus::prelude::rsx! { footer { $($body)* } },
+        }
+    };
+}
+
+pub(crate) use render_element_tag;
+
+static NEXT_SORT_SIM_ID: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Copy)]
+pub(crate) struct SortSimEntry {
+    pub(crate) id: u64,
+    pub(crate) len: CopyValue<usize>,
+    pub(crate) on_sort: Callback<SortEvent>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct SortSimRegistry {
+    entries: CopyValue<Vec<SortSimEntry>>,
+}
+
+impl SortSimRegistry {
+    #[allow(dead_code)]
+    #[must_use]
+    pub(crate) fn new() -> Self {
+        Self {
+            entries: CopyValue::new(Vec::new()),
+        }
+    }
+
+    pub(crate) fn register(&mut self, len: CopyValue<usize>, on_sort: Callback<SortEvent>) -> u64 {
+        let id = NEXT_SORT_SIM_ID.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut entries) = self.entries.try_write() {
+            entries.push(SortSimEntry { id, len, on_sort });
+        }
+        id
+    }
+
+    pub(crate) fn unregister(&mut self, id: u64) {
+        if let Ok(mut entries) = self.entries.try_write() {
+            entries.retain(|entry| entry.id != id);
+        }
+    }
+
+    #[allow(dead_code)]
+    #[must_use]
+    pub(crate) fn latest(&self) -> Option<(usize, Callback<SortEvent>)> {
+        let entries = self.entries.try_read().ok()?;
+        entries.iter().rev().find_map(|entry| {
+            let len = entry.len.try_read().ok().map(|len| *len)?;
+            Some((len, entry.on_sort))
+        })
+    }
+
+    #[allow(dead_code)]
+    #[must_use]
+    pub(crate) fn entries(&self) -> Vec<(usize, Callback<SortEvent>)> {
+        let Ok(entries) = self.entries.try_read() else {
+            return Vec::new();
+        };
+        entries
+            .iter()
+            .filter_map(|entry| {
+                let len = entry.len.try_read().ok().map(|len| *len)?;
+                Some((len, entry.on_sort))
+            })
+            .collect()
+    }
+}
+
+/// Register a [`SortableList`] or [`crate::grid::SortableGrid`] with an enclosing
+/// [`SortSimRegistry`] when mounted under a headless sort test probe (no-op otherwise).
+pub(crate) fn use_sort_sim_registration(len: usize, on_sort: EventHandler<SortEvent>) {
+    let sort_cb = use_callback(move |ev: SortEvent| on_sort.call(ev));
+    let sort_sim = use_hook(move || {
+        try_consume_context::<SortSimRegistry>().map(|mut reg| {
+            let len_cell = CopyValue::new(len);
+            let id = reg.register(len_cell, sort_cb);
+            (reg, id, len_cell)
+        })
+    });
+    if let Some((_, _, mut len_cell)) = sort_sim {
+        len_cell.set(len);
+    }
+    use_drop(move || {
+        if let Some((mut reg, id, _)) = sort_sim {
+            reg.unregister(id);
+        }
+    });
+}
+
+/// Capture substitute (mirrors Draggable): keeps pointer events flowing without native capture,
+/// mounted outside the list/grid container so restricted elements (`<tbody>`, `<ul>`, `<ol>`)
+/// never receive invalid `<div>` children.
 #[component]
-pub(crate) fn CaptureShield() -> Element {
+pub(crate) fn CaptureShield(
+    on_pointer_move: EventHandler<PointerEvent>,
+    on_pointer_up: EventHandler<PointerEvent>,
+    on_pointer_cancel: EventHandler<PointerEvent>,
+    #[props(default)] on_touch_move: Option<EventHandler<TouchEvent>>,
+    on_context_menu: EventHandler<Event<MouseData>>,
+) -> Element {
     rsx! {
         div {
             style: format!(
                 "position: fixed; inset: 0; z-index: {CAPTURE_SHIELD_Z_INDEX}; touch-action: none;"
             ),
             aria_hidden: true,
+            onpointermove: move |evt| on_pointer_move.call(evt),
+            onpointerup: move |evt| on_pointer_up.call(evt),
+            onpointercancel: move |evt| on_pointer_cancel.call(evt),
+            ontouchmove: move |evt| {
+                if let Some(handler) = on_touch_move {
+                    handler.call(evt);
+                }
+            },
+            oncontextmenu: move |evt| on_context_menu.call(evt),
         }
     }
 }
@@ -720,6 +868,8 @@ struct RowStyleCtx {
     drag_delta: Option<f64>,
     /// `None` in grip mode; `Some(touch)` in whole-row mode.
     whole_row_touch: Option<TouchSense>,
+    /// Table rows (`<tr>`) keep native `display: table-row` even in grip mode.
+    is_table_row: bool,
 }
 
 #[must_use]
@@ -768,6 +918,7 @@ fn row_wrapper_style(ctx: RowStyleCtx) -> String {
         _ => format!("transform: translate(0px, 0px); transition: none;{opacity}"),
     };
     match ctx.whole_row_touch {
+        None if ctx.is_table_row => base,
         None => match ctx.axis {
             Axis::Vertical => format!("display: flex; align-items: stretch; width: 100%; {base}"),
             Axis::Horizontal => format!("display: flex; align-items: stretch; {base}"),
@@ -925,6 +1076,14 @@ pub fn SortableList(
     /// hook state or focus and the backing collection can reorder.
     #[props(default)]
     item_key: Option<Callback<usize, String>>,
+    /// Semantic HTML tag for the list container (defaults to [`ElementTag::Div`],
+    /// e.g. [`ElementTag::Ul`], [`ElementTag::Ol`], or [`ElementTag::Tbody`]).
+    #[props(default)]
+    as_tag: ElementTag,
+    /// Semantic HTML tag for each rendered item wrapper (defaults to
+    /// [`ElementTag::Div`], e.g. [`ElementTag::Li`] or [`ElementTag::Tr`]).
+    #[props(default)]
+    item_tag: ElementTag,
     #[props(extends = div, extends = GlobalAttributes)] attributes: Vec<Attribute>,
 ) -> Element {
     let whole_row_touch = match handle {
@@ -939,6 +1098,7 @@ pub fn SortableList(
 
     let render_keys = build_render_keys(len, item_key);
     let index_keys = use_signal(|| render_keys.clone());
+    use_sort_sim_registration(len, on_sort);
     let mut drag_state = use_signal(ListDragState::default);
     let mut settling = use_signal(|| None::<SortSettle>);
     let mut settle_gen = use_signal(|| 0u64);
@@ -1269,109 +1429,126 @@ pub fn SortableList(
         ],
     );
 
-    rsx! {
-        // Placed outside the list container so <style> does not shift :first-child/:nth-child indices.
-        {reduced_motion_css}
-        div {
-            onmounted: move |evt: Event<MountedData>| {
-                let mut container = container;
-                container.set(Some(evt.data()));
-            },
-            onpointermove: move |evt: PointerEvent| {
-                let at = pointer_client(&evt);
-                let pid = PointerId::new(evt.pointer_id());
-                if check_release_recovery(
-                    &evt,
-                    drag_state.peek().drag_from(),
-                    pid,
-                    empty_held_moves,
-                    index_keys,
-                    mounteds,
-                ) {
-                    feed(GestureEvent::Up { at, pointer_id: pid });
-                    return;
+    let on_container_mounted = move |evt: Event<MountedData>| {
+        let mut container = container;
+        container.set(Some(evt.data()));
+    };
+    let on_pointer_move = move |evt: PointerEvent| {
+        let at = pointer_client(&evt);
+        let pid = PointerId::new(evt.pointer_id());
+        if check_release_recovery(
+            &evt,
+            drag_state.peek().drag_from(),
+            pid,
+            empty_held_moves,
+            index_keys,
+            mounteds,
+        ) {
+            feed(GestureEvent::Up {
+                at,
+                pointer_id: pid,
+            });
+            return;
+        }
+        feed(GestureEvent::Move {
+            at,
+            pointer_id: pid,
+        });
+    };
+    let on_pointer_up = move |evt: PointerEvent| {
+        let pid = PointerId::new(evt.pointer_id());
+        release_mounted_pointer(
+            drag_state.peek().pressed_or_dragging_from(),
+            pid,
+            index_keys,
+            mounteds,
+        );
+        feed(GestureEvent::Up {
+            at: pointer_client(&evt),
+            pointer_id: pid,
+        });
+    };
+    let on_pointer_cancel = move |evt: PointerEvent| {
+        let pid = PointerId::new(evt.pointer_id());
+        release_mounted_pointer(
+            drag_state.peek().pressed_or_dragging_from(),
+            pid,
+            index_keys,
+            mounteds,
+        );
+        cancel_drag();
+    };
+    let on_lost_pointer_capture = move |_| {
+        if !matches!(*gesture.peek(), GesturePhase::Idle) {
+            cancel_drag();
+        }
+    };
+    // Block mid-drag touch scroll; CSS touch-action is only evaluated at gesture start.
+    let on_touch_move = move |evt: TouchEvent| {
+        if matches!(*gesture.peek(), GesturePhase::Dragging { .. }) {
+            evt.prevent_default();
+        }
+    };
+    // Block long-press context menu mid-gesture (Android); allow when idle.
+    let on_context_menu = move |evt: Event<MouseData>| {
+        if !matches!(*gesture.peek(), GesturePhase::Idle) {
+            evt.prevent_default();
+        }
+    };
+
+    let is_table_row = item_tag == ElementTag::Tr;
+    let rows: Vec<Element> = (0..len)
+        .zip(render_keys)
+        .map(|(ix, render_key)| {
+            let key_str = render_key.to_string();
+            let is_dragging = current_drag.drag_from() == Some(ix);
+            let is_drop_target =
+                current_drag.over() == Some(ix) && current_drag.drag_from() != Some(ix);
+            let row_style = row_wrapper_style(RowStyleCtx {
+                live_preview,
+                drag_from: active_from,
+                over: current_drag.over(),
+                ix,
+                step: row_step,
+                axis,
+                transition,
+                has_overlay: overlay.is_some(),
+                is_ghost: ghost_index == Some(ix),
+                drag_delta,
+                whole_row_touch,
+                is_table_row,
+            });
+            let on_row_down = move |evt: PointerEvent| {
+                if let Some(touch) = whole_row_touch {
+                    start_press(ix, evt, Some(touch));
                 }
-                feed(GestureEvent::Move { at, pointer_id: pid });
-            },
-            onpointerup: move |evt: PointerEvent| {
-                let pid = PointerId::new(evt.pointer_id());
-                release_mounted_pointer(
-                    drag_state.peek().pressed_or_dragging_from(),
-                    pid,
-                    index_keys,
-                    mounteds,
-                );
-                feed(GestureEvent::Up { at: pointer_client(&evt), pointer_id: pid });
-            },
-            // Deliberately no onpointerleave: without capture, leaving the list edge must not cancel drags.
-            onpointercancel: move |evt: PointerEvent| {
-                let pid = PointerId::new(evt.pointer_id());
-                release_mounted_pointer(
-                    drag_state.peek().pressed_or_dragging_from(),
-                    pid,
-                    index_keys,
-                    mounteds,
-                );
-                cancel_drag();
-            },
-            onlostpointercapture: move |_| {
-                if !matches!(*gesture.peek(), GesturePhase::Idle) {
-                    cancel_drag();
-                }
-            },
-            // Block mid-drag touch scroll; CSS touch-action is only evaluated at gesture start.
-            ontouchmove: move |evt: TouchEvent| {
-                if matches!(*gesture.peek(), GesturePhase::Dragging { .. }) {
-                    evt.prevent_default();
-                }
-            },
-            // Block long-press context menu mid-gesture (Android); allow when idle.
-            oncontextmenu: move |evt: Event<MouseData>| {
-                if !matches!(*gesture.peek(), GesturePhase::Idle) {
-                    evt.prevent_default();
-                }
-            },
-            ..attributes,
-            if current_drag.is_dragging() && !captured() {
-                CaptureShield {}
-            }
-            if let Some(pid) = hold_pid() {
-                HoldTimer {
-                    pointer_id: pid,
-                    on_hold: move |pid| feed(GestureEvent::Hold { pointer_id: pid }),
-                }
-            }
-            for (ix, render_key) in (0..len).zip(render_keys) {
-                div {
-                    key: "{render_key}",
-                    "data-dnd-motion": true,
-                    "data-dragging": if current_drag.drag_from() == Some(ix) { "true" },
-                    "data-drop-target": if current_drag.over() == Some(ix) && current_drag.drag_from() != Some(ix) { "true" },
-                    style: row_wrapper_style(RowStyleCtx {
-                        live_preview,
-                        drag_from: active_from,
-                        over: current_drag.over(),
-                        ix,
-                        step: row_step,
-                        axis,
-                        transition,
-                        has_overlay: overlay.is_some(),
-                        is_ghost: ghost_index == Some(ix),
-                        drag_delta,
-                        whole_row_touch,
-                    }),
-                    onpointerdown: move |evt: PointerEvent| {
-                        if let Some(touch) = whole_row_touch {
-                            start_press(ix, evt, Some(touch));
+            };
+            let on_row_mounted = move |evt: Event<MountedData>| {
+                let m: Rc<MountedData> = evt.data();
+                let mut mounteds = mounteds;
+                mounteds.write().insert(render_key.clone(), m.clone());
+                measure_rect(render_key.clone(), m, mounteds, rects, generations);
+            };
+            let row_content = if is_grip {
+                if is_table_row {
+                    rsx! {
+                        td {
+                            "data-sort-handle": true,
+                            aria_hidden: true,
+                            style: "touch-action: none; user-select: none; -webkit-user-select: none;",
+                            onpointerdown: move |evt: PointerEvent| {
+                                start_press(ix, evt, None);
+                            },
+                            if let Some(h) = grip_content {
+                                {h.call(ix)}
+                            } else {
+                                "⠿"
+                            }
                         }
-                    },
-                    onmounted: move |evt: Event<MountedData>| {
-                        let m: Rc<MountedData> = evt.data();
-                        let mut mounteds = mounteds;
-                        mounteds.write().insert(render_key.clone(), m.clone());
-                        measure_rect(render_key.clone(), m, mounteds, rects, generations);
-                    },
-                    if is_grip {
+                        {render.call(ix)}
+                    }
+                } else {
+                    rsx! {
                         span {
                             "data-sort-handle": true,
                             aria_hidden: true,
@@ -1390,53 +1567,99 @@ pub fn SortableList(
                             style: "flex: 1 1 auto; min-width: 0;",
                             {render.call(ix)}
                         }
-                    } else {
-                        {render.call(ix)}
                     }
                 }
+            } else {
+                render.call(ix)
+            };
+            render_element_tag!(item_tag, key: key_str, {
+                "data-dnd-motion": true,
+                "data-dragging": if is_dragging { "true" },
+                "data-drop-target": if is_drop_target { "true" },
+                style: row_style,
+                onpointerdown: on_row_down,
+                onmounted: on_row_mounted,
+                {row_content}
+            })
+        })
+        .collect();
+
+    let container_node = render_element_tag!(as_tag, {
+        onmounted: on_container_mounted,
+        onpointermove: on_pointer_move,
+        onpointerup: on_pointer_up,
+        // Deliberately no onpointerleave: without capture, leaving the list edge must not cancel drags.
+        onpointercancel: on_pointer_cancel,
+        onlostpointercapture: on_lost_pointer_capture,
+        ontouchmove: on_touch_move,
+        oncontextmenu: on_context_menu,
+        ..attributes,
+        {rows.into_iter()}
+    });
+
+    rsx! {
+        // Placed outside the list container so <style> does not shift :first-child/:nth-child indices
+        // or violate restricted parent content models (<tbody>, <ul>, <ol>).
+        {reduced_motion_css}
+        {container_node}
+        // Keep shield, timer, and floating overlay outside the container so <tbody>/<ul>/<ol>
+        // contain only semantic item children.
+        if current_drag.is_dragging() && !captured() {
+            CaptureShield {
+                on_pointer_move,
+                on_pointer_up,
+                on_pointer_cancel,
+                on_touch_move,
+                on_context_menu,
             }
-            if let Some((cb, from, pos, rect)) = overlay_ghost {
+        }
+        if let Some(pid) = hold_pid() {
+            HoldTimer {
+                pointer_id: pid,
+                on_hold: move |pid| feed(GestureEvent::Hold { pointer_id: pid }),
+            }
+        }
+        if let Some((cb, from, pos, rect)) = overlay_ghost {
+            div {
+                "data-sort-overlay": true,
+                style: sort_overlay_style(pos, rect),
+                {cb.call(from)}
+            }
+        } else if let Some((cb, s)) = active_settle {
+            for settle_gen in [s.generation] {
                 div {
+                    key: "sort-settle-{settle_gen}",
                     "data-sort-overlay": true,
-                    style: sort_overlay_style(pos, rect),
-                    {cb.call(from)}
-                }
-            } else if let Some((cb, s)) = active_settle {
-                for settle_gen in [s.generation] {
-                    div {
-                        key: "sort-settle-{settle_gen}",
-                        "data-sort-overlay": true,
-                        "data-dnd-motion": true,
-                        style: sort_settle_overlay_style(s, transition),
-                        onmounted: move |evt: Event<MountedData>| {
-                            let m = evt.data();
-                            spawn(async move {
-                                if m.get_client_rect().await.is_err() {
-                                    if settling.peek().is_some_and(|cur| cur.generation == settle_gen) {
-                                        settling.set(None);
-                                    }
-                                    return;
-                                }
+                    "data-dnd-motion": true,
+                    style: sort_settle_overlay_style(s, transition),
+                    onmounted: move |evt: Event<MountedData>| {
+                        let m = evt.data();
+                        spawn(async move {
+                            if m.get_client_rect().await.is_err() {
                                 if settling.peek().is_some_and(|cur| cur.generation == settle_gen) {
-                                    let mut w = settling.write();
-                                    if let Some(cur) = w.as_mut() {
-                                        if cur.generation == settle_gen {
-                                            cur.playing = true;
-                                        }
-                                    }
+                                    settling.set(None);
                                 }
-                            });
-                        },
-                        ontransitionend: move |evt: TransitionEvent| {
-                            if !crate::core::components::is_transform_transition(&evt) {
                                 return;
                             }
-                            if settling.peek().is_some_and(|cur| cur.generation == s.generation) {
-                                settling.set(None);
+                            if settling.peek().is_some_and(|cur| cur.generation == settle_gen) {
+                                let mut w = settling.write();
+                                if let Some(cur) = w.as_mut() {
+                                    if cur.generation == settle_gen {
+                                        cur.playing = true;
+                                    }
+                                }
                             }
-                        },
-                        {cb.call(s.index)}
-                    }
+                        });
+                    },
+                    ontransitionend: move |evt: TransitionEvent| {
+                        if !crate::core::components::is_transform_transition(&evt) {
+                            return;
+                        }
+                        if settling.peek().is_some_and(|cur| cur.generation == s.generation) {
+                            settling.set(None);
+                        }
+                    },
+                    {cb.call(s.index)}
                 }
             }
         }
@@ -1563,6 +1786,7 @@ mod tests {
             is_ghost: false,
             drag_delta: None,
             whole_row_touch: None,
+            is_table_row: false,
         });
         assert!(idle_vertical.contains("transition: none;"));
         assert!(!idle_vertical.contains("transition: transform"));
@@ -1581,6 +1805,7 @@ mod tests {
             is_ghost: false,
             drag_delta: None,
             whole_row_touch: None,
+            is_table_row: false,
         });
         assert!(idle_horizontal.contains("transition: none;"));
         assert!(!idle_horizontal.contains("width: 100%;"));
@@ -1597,6 +1822,7 @@ mod tests {
             is_ghost: false,
             drag_delta: Some(25.0),
             whole_row_touch: Some(TouchSense::Auto),
+            is_table_row: false,
         });
         assert!(active_vertical.contains("translate(0px, -40px)"));
         assert!(active_vertical.contains("transition: transform 160ms cubic-bezier(0.2, 0, 0, 1);"));
@@ -1613,6 +1839,7 @@ mod tests {
             is_ghost: false,
             drag_delta: Some(37.5),
             whole_row_touch: Some(TouchSense::Auto),
+            is_table_row: false,
         });
         assert!(dragged_tab.contains("position: relative; z-index: 10;"));
         assert!(dragged_tab.contains("transform: translate(37.5px, 0px); transition: none;"));
@@ -1631,6 +1858,7 @@ mod tests {
             is_ghost: true,
             drag_delta: None,
             whole_row_touch: None,
+            is_table_row: false,
         });
         assert!(ghost_without_preview.contains("opacity: 0;"));
         assert!(ghost_without_preview.contains("translate(0px, 0px)"));
@@ -1647,8 +1875,26 @@ mod tests {
             is_ghost: false,
             drag_delta: None,
             whole_row_touch: None,
+            is_table_row: false,
         });
         assert!(rest_with_overlay.contains("opacity: 1;"));
+
+        let table_row_grip = row_wrapper_style(RowStyleCtx {
+            live_preview: true,
+            drag_from: None,
+            over: None,
+            ix: 0,
+            step: 40.0,
+            axis: Axis::Vertical,
+            transition: Duration::from_millis(160),
+            has_overlay: false,
+            is_ghost: false,
+            drag_delta: None,
+            whole_row_touch: None,
+            is_table_row: true,
+        });
+        assert!(!table_row_grip.contains("display: flex;"));
+        assert!(table_row_grip.contains("transition: none;"));
 
         let overlay = sort_overlay_style(Point::new(12.0, 24.0), Rect::new(0.0, 0.0, 320.0, 48.0));
         assert!(overlay.contains("width: 320px; height: 48px;"));
@@ -1689,6 +1935,287 @@ mod tests {
         assert!(
             !html.contains("width: 100%;"),
             "horizontal grip rows must not emit width: 100%: {html}"
+        );
+    }
+
+    #[test]
+    fn sortable_list_renders_ul_and_li_semantic_tags() {
+        fn app() -> Element {
+            rsx! {
+                SortableList {
+                    len: 2,
+                    as_tag: ElementTag::Ul,
+                    item_tag: ElementTag::Li,
+                    class: "semantic-list",
+                    render: move |ix| rsx! { "item-{ix}" },
+                    on_sort: move |_| {},
+                }
+            }
+        }
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(
+            html.contains(r#"<ul class="semantic-list">"#),
+            "root container must render <ul> with forwarded attrs: {html}"
+        );
+        assert_eq!(
+            html.matches("<li ").count(),
+            2,
+            "each item must render <li>: {html}"
+        );
+        assert!(
+            html.contains("item-0</li>") && html.contains("item-1</li>"),
+            "items must render inside <li> elements: {html}"
+        );
+        assert!(html.contains("</ul>"), "closing </ul> tag missing: {html}");
+        assert!(
+            !html.contains("<div"),
+            "no <div> wrapper should render for Ul/Li at rest: {html}"
+        );
+    }
+
+    #[test]
+    fn sortable_list_renders_tbody_and_tr_cleanly_without_inner_divs() {
+        fn app() -> Element {
+            rsx! {
+                table {
+                    SortableList {
+                        len: 2,
+                        as_tag: ElementTag::Tbody,
+                        item_tag: ElementTag::Tr,
+                        class: "rows",
+                        render: move |ix| rsx! {
+                            td { "cell-{ix}" }
+                        },
+                        on_sort: move |_| {},
+                    }
+                }
+            }
+        }
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        let style_pos = html.find("<style").expect("<style> rendered");
+        let tbody_pos = html
+            .find(r#"<tbody class="rows">"#)
+            .expect("<tbody> rendered");
+        let tbody_end = html.find("</tbody>").expect("</tbody> rendered");
+        assert!(
+            style_pos < tbody_pos,
+            "<style> must render outside <tbody>: {html}"
+        );
+        let inner = &html[tbody_pos..tbody_end];
+        assert_eq!(
+            inner.matches("<tr ").count(),
+            2,
+            "<tbody> must contain 2 <tr> items: {inner}"
+        );
+        assert!(
+            !inner.contains("<div") && !inner.contains("<style"),
+            "<tbody> must not contain <div> or <style> children: {inner}"
+        );
+        assert!(
+            inner.contains("<td>cell-0</td>") && inner.contains("<td>cell-1</td>"),
+            "<tr> must directly wrap <td> cells: {inner}"
+        );
+
+        fn grip_table_app() -> Element {
+            rsx! {
+                table {
+                    SortableList {
+                        len: 2,
+                        as_tag: ElementTag::Tbody,
+                        item_tag: ElementTag::Tr,
+                        handle: DragHandleMode::grip(),
+                        render: move |ix| rsx! {
+                            td { "grip-cell-{ix}" }
+                        },
+                        on_sort: move |_| {},
+                    }
+                }
+            }
+        }
+        let mut grip_dom = VirtualDom::new(grip_table_app);
+        grip_dom.rebuild_in_place();
+        let grip_html = dioxus_ssr::render(&grip_dom);
+        let grip_tbody_start = grip_html.find("<tbody").expect("<tbody> rendered");
+        let grip_tbody_end = grip_html.find("</tbody>").expect("</tbody> rendered");
+        let grip_inner = &grip_html[grip_tbody_start..grip_tbody_end];
+        assert!(
+            !grip_inner.contains("<div") && !grip_inner.contains("<span"),
+            "grip-mode <tr> must use <td> handle rather than <div>/<span>: {grip_inner}"
+        );
+        assert_eq!(
+            grip_inner.matches("data-sort-handle=true").count(),
+            2,
+            "each grip-mode <tr> must render a <td data-sort-handle>: {grip_inner}"
+        );
+        assert!(
+            !grip_inner.contains("display: flex;"),
+            "grip-mode <tr> must preserve native table-row display: {grip_inner}"
+        );
+    }
+
+    #[test]
+    fn sortable_list_registers_updates_invokes_and_unregisters_in_sort_sim_registry() {
+        use std::cell::{Cell, RefCell};
+
+        #[derive(Clone, Props)]
+        struct ProbeProps {
+            registry: Rc<Cell<Option<SortSimRegistry>>>,
+            mounted: Rc<Cell<bool>>,
+            len: Rc<Cell<usize>>,
+            events: Rc<RefCell<Vec<SortEvent>>>,
+        }
+        impl PartialEq for ProbeProps {
+            fn eq(&self, other: &Self) -> bool {
+                Rc::ptr_eq(&self.registry, &other.registry)
+            }
+        }
+
+        fn app(props: ProbeProps) -> Element {
+            let reg = use_context_provider(SortSimRegistry::new);
+            props.registry.set(Some(reg));
+            let events = props.events.clone();
+            rsx! {
+                if props.mounted.get() {
+                    SortableList {
+                        len: props.len.get(),
+                        render: move |ix| rsx! { "item-{ix}" },
+                        on_sort: move |ev| events.borrow_mut().push(ev),
+                    }
+                }
+            }
+        }
+
+        let registry_slot = Rc::new(Cell::new(None));
+        let mounted = Rc::new(Cell::new(true));
+        let len = Rc::new(Cell::new(3));
+        let events = Rc::new(RefCell::new(Vec::new()));
+
+        let mut dom = VirtualDom::new_with_props(
+            app,
+            ProbeProps {
+                registry: registry_slot.clone(),
+                mounted: mounted.clone(),
+                len: len.clone(),
+                events: events.clone(),
+            },
+        );
+        dom.rebuild_in_place();
+
+        let reg = registry_slot.get().expect("SortSimRegistry mounted");
+        dom.in_runtime(|| {
+            assert_eq!(reg.entries().len(), 1);
+            let (registered_len, cb) = reg.latest().expect("SortableList registered");
+            assert_eq!(registered_len, 3);
+            cb.call(SortEvent::new(0, 2));
+        });
+        assert_eq!(*events.borrow(), vec![SortEvent::new(0, 2)]);
+
+        // Updating `len` updates the registered CopyValue synchronously on re-render.
+        len.set(5);
+        dom.mark_dirty(ScopeId::APP);
+        dom.process_events();
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        dom.in_runtime(|| {
+            let (registered_len, cb) = reg.latest().expect("SortableList still registered");
+            assert_eq!(registered_len, 5);
+            cb.call(SortEvent::new(4, 1));
+        });
+        assert_eq!(
+            *events.borrow(),
+            vec![SortEvent::new(0, 2), SortEvent::new(4, 1)]
+        );
+
+        // Unmounting SortableList unregisters it from SortSimRegistry.
+        mounted.set(false);
+        dom.mark_dirty(ScopeId::APP);
+        dom.process_events();
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        dom.in_runtime(|| {
+            assert!(reg.latest().is_none());
+            assert!(reg.entries().is_empty());
+        });
+    }
+
+    #[test]
+    fn sortable_list_semantic_tags_preserve_keyed_item_state_across_reorder() {
+        use std::cell::{Cell, RefCell};
+
+        #[derive(Clone, Props)]
+        struct KeyedProps {
+            order: Rc<RefCell<Vec<&'static str>>>,
+            next_token: Rc<Cell<usize>>,
+        }
+        impl PartialEq for KeyedProps {
+            fn eq(&self, other: &Self) -> bool {
+                Rc::ptr_eq(&self.order, &other.order)
+            }
+        }
+
+        #[component]
+        fn TokenRow(label: &'static str, next_token: Rc<Cell<usize>>) -> Element {
+            let token = use_hook(|| {
+                let id = next_token.get();
+                next_token.set(id + 1);
+                id
+            });
+            rsx! { "{label}:{token}" }
+        }
+
+        fn app(props: KeyedProps) -> Element {
+            let items = props.order.borrow().clone();
+            let key_items = items.clone();
+            let next_token = props.next_token.clone();
+            rsx! {
+                SortableList {
+                    len: items.len(),
+                    as_tag: ElementTag::Ul,
+                    item_tag: ElementTag::Li,
+                    item_key: move |ix: usize| key_items[ix].to_string(),
+                    render: move |ix| {
+                        let label = items[ix];
+                        let next_token = next_token.clone();
+                        rsx! { TokenRow { label, next_token } }
+                    },
+                    on_sort: move |_| {},
+                }
+            }
+        }
+
+        let order = Rc::new(RefCell::new(vec!["alpha", "beta"]));
+        let next_token = Rc::new(Cell::new(1));
+        let mut dom = VirtualDom::new_with_props(
+            app,
+            KeyedProps {
+                order: order.clone(),
+                next_token: next_token.clone(),
+            },
+        );
+        dom.rebuild_in_place();
+        let initial = dioxus_ssr::render(&dom);
+        assert!(initial.contains("alpha:1</li>"), "initial: {initial}");
+        assert!(initial.contains("beta:2</li>"), "initial: {initial}");
+
+        *order.borrow_mut() = vec!["beta", "alpha"];
+        dom.mark_dirty(ScopeId::APP);
+        dom.process_events();
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        let reordered = dioxus_ssr::render(&dom);
+        assert!(
+            reordered.contains("beta:2</li>") && reordered.contains("alpha:1</li>"),
+            "keyed <li> items must preserve hook state across reorder: {reordered}"
+        );
+        assert!(
+            reordered.find("beta:2").unwrap() < reordered.find("alpha:1").unwrap(),
+            "reordered order must place beta before alpha: {reordered}"
+        );
+        assert_eq!(
+            next_token.get(),
+            3,
+            "reordered keyed items must not remount"
         );
     }
 }

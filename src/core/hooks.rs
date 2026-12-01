@@ -188,7 +188,15 @@ pub(crate) fn use_rect_refresh_thunk(thunk: impl FnMut(()) + 'static) {
 /// Panics if no ancestor provided a drag context.
 #[must_use]
 pub fn use_rect_refresh() -> RectRefresh {
-    use_context()
+    use_hook(|| {
+        try_consume_context::<RectRefresh>().unwrap_or_else(|| {
+            panic!(
+                "use_rect_refresh() called outside a `DndProvider` (or `use_dnd_provider`). \
+                 Mount a `DndProvider` in an ancestor component — hooks run before a component's \
+                 RSX returns, so call `use_rect_refresh()` in a child component of `DndProvider`."
+            )
+        })
+    })
 }
 
 /// Fallible counterpart to [`use_rect_refresh`].
@@ -203,7 +211,27 @@ pub fn try_use_rect_refresh() -> Option<RectRefresh> {
 /// Panics if no ancestor provided a context for this payload type.
 #[must_use]
 pub fn use_dnd<T: Clone + 'static>() -> DndContext<T> {
-    use_context()
+    use_hook(|| {
+        if let Some(ctx) = try_consume_context::<DndContext<T>>() {
+            return ctx;
+        }
+        let ty = std::any::type_name::<T>();
+        if try_consume_context::<DndContext<crate::sortable_kernel::SortablePayload<T>>>().is_some()
+        {
+            panic!(
+                "use_dnd::<{ty}>() found no `DndProvider<{ty}>`, but a `SortableProvider<{ty}>` \
+                 IS active in an ancestor component (its payload type is `SortablePayload<{ty}>`). \
+                 Use `use_sortable_dnd::<{ty}>()`, `use_dnd::<SortablePayload<{ty}>>()`, or \
+                 `SortableOverlay::<{ty}>` instead."
+            );
+        }
+        panic!(
+            "use_dnd::<{ty}>() called outside a `DndProvider<{ty}>`. \
+             Wrap this component in `DndProvider::<{ty}> {{ ... }}` (or call `use_dnd_provider::<{ty}>()`). \
+             Note: hooks run before a component's RSX returns, so `use_dnd` must be called in a \
+             child component of `DndProvider` — or use `DragOverlay {{ render }}` / `DndProvider {{ on_event }}`."
+        );
+    })
 }
 
 /// Fallible counterpart to [`use_dnd`].
@@ -219,7 +247,27 @@ pub fn try_use_dnd<T: Clone + 'static>() -> Option<DndContext<T>> {
 /// Panics if no ancestor provided a context for this payload type.
 #[must_use]
 pub fn use_zone_registry<T: Clone + 'static>() -> ZoneRegistry<T> {
-    use_context()
+    use_hook(|| {
+        if let Some(registry) = try_consume_context::<ZoneRegistry<T>>() {
+            return registry;
+        }
+        let ty = std::any::type_name::<T>();
+        if try_consume_context::<ZoneRegistry<crate::sortable_kernel::SortablePayload<T>>>()
+            .is_some()
+        {
+            panic!(
+                "use_zone_registry::<{ty}>() found no `DndProvider<{ty}>`, but a \
+                 `SortableProvider<{ty}>` IS active in an ancestor component (its payload type is \
+                 `SortablePayload<{ty}>`). Use `use_zone_registry::<SortablePayload<{ty}>>()` instead."
+            );
+        }
+        panic!(
+            "use_zone_registry::<{ty}>() called outside a `DndProvider<{ty}>`. \
+             Wrap this component in `DndProvider::<{ty}> {{ ... }}` (or call `use_dnd_provider::<{ty}>()`). \
+             Note: hooks run before a component's RSX returns, so `use_zone_registry` must be called \
+             in a child component of `DndProvider`."
+        );
+    })
 }
 
 /// Fallible counterpart to [`use_zone_registry`].
@@ -243,6 +291,18 @@ pub(crate) fn is_zone_over<T: Clone + 'static>(
     match joined {
         Some(joined) => joined.is_over(zone_id),
         None => dnd.over() == Some(zone_id),
+    }
+}
+
+/// Shared rejected-hover check across single-window and joined multi-window contexts.
+pub(crate) fn is_zone_rejected<T: Clone + 'static>(
+    dnd: &DndContext<T>,
+    joined: Option<JoinedWindow<T>>,
+    zone_id: ZoneId,
+) -> bool {
+    match joined {
+        Some(joined) => joined.is_rejected(zone_id),
+        None => dnd.is_rejected_over(zone_id),
     }
 }
 
@@ -299,6 +359,82 @@ pub(crate) fn use_registered_zone<T: Clone + PartialEq + 'static>(
         registry.sync_policy(registration, accepts, policy);
     }));
     registration
+}
+
+pub(crate) struct RegisteredZoneArgs<T: Clone + 'static> {
+    pub(crate) zone_id: ZoneId,
+    pub(crate) parent: Option<ZoneId>,
+    pub(crate) label: Option<String>,
+    pub(crate) priority: i32,
+    pub(crate) on_drop: Callback<DropOutcome<T>>,
+    pub(crate) accepts: Option<Callback<T, bool>>,
+    pub(crate) policy: ZonePolicy<T>,
+}
+
+/// Register a zone in `registry`, unregister on unmount, and keep `zone_id`,
+/// `label`, `parent`, `priority`, `accepts`, and `policy` synchronized across renders.
+pub(crate) fn use_registered_zone_args<T: Clone + PartialEq + 'static>(
+    mut registry: ZoneRegistry<T>,
+    args: RegisteredZoneArgs<T>,
+) -> CopyValue<ZoneRegistration> {
+    let RegisteredZoneArgs {
+        zone_id,
+        parent,
+        label,
+        priority,
+        on_drop,
+        accepts,
+        policy,
+    } = args;
+    let registered_label = label.clone();
+    let initial_policy = policy.clone();
+    let mut tracked = use_hook(move || {
+        let mut record = ZoneRecord::new(zone_id, on_drop);
+        record.parent = parent;
+        record.label = registered_label;
+        record.accepts = accepts;
+        record.priority = priority;
+        let registration = registry.register_with_policy(record, initial_policy);
+        CopyValue::new((zone_id, registration))
+    });
+    let mut current_reg = use_hook(move || CopyValue::new(tracked.read().1));
+    use_drop(move || {
+        if let Ok(reg) = current_reg.try_read() {
+            registry.unregister_registration(*reg);
+        }
+    });
+    use_effect(use_reactive!(|(
+        zone_id,
+        label,
+        parent,
+        priority,
+        accepts,
+        policy,
+    )| {
+        let (tracked_id, registration) = *tracked.read();
+        if tracked_id != zone_id {
+            let previous = registry.get(tracked_id);
+            registry.unregister_registration(registration);
+            let mut record = ZoneRecord::new(zone_id, on_drop);
+            record.parent = parent;
+            record.label = label;
+            record.accepts = accepts;
+            record.priority = priority;
+            if let Some(prev) = previous {
+                record.mounted = prev.mounted;
+                record.rect = prev.rect;
+            }
+            let next_registration = registry.register_with_policy(record, policy);
+            tracked.set((zone_id, next_registration));
+            current_reg.set(next_registration);
+            return;
+        }
+        registry.sync_label_registration(registration, label);
+        registry.sync_parent(registration, parent);
+        registry.sync_priority(registration, priority);
+        registry.sync_policy(registration, accepts, policy);
+    }));
+    current_reg
 }
 
 /// Record a zone's mounted element and trigger an initial client-rect measurement
@@ -594,4 +730,159 @@ pub fn client_point(evt: &DragEvent) -> Point {
 pub fn element_point(evt: &DragEvent) -> Point {
     let c = evt.element_coordinates();
     Point::new(c.x, c.y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sortable::SortableProvider;
+
+    fn capture_panic(f: impl FnOnce()) -> String {
+        let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+            .expect_err("expected hook call to panic");
+        if let Some(msg) = err.downcast_ref::<String>() {
+            msg.clone()
+        } else if let Some(msg) = err.downcast_ref::<&'static str>() {
+            (*msg).to_string()
+        } else {
+            panic!("unexpected non-string panic payload");
+        }
+    }
+
+    #[test]
+    fn use_dnd_outside_provider_panics_with_actionable_message() {
+        let seen = Rc::new(RefCell::new(None::<String>));
+        let seen_app = seen.clone();
+        let mut dom = VirtualDom::new_with_props(
+            |slot: Rc<RefCell<Option<String>>>| {
+                *slot.borrow_mut() = Some(capture_panic(|| {
+                    let _ = use_dnd::<u32>();
+                }));
+                rsx! {}
+            },
+            seen_app,
+        );
+        dom.rebuild_in_place();
+        let msg = seen.borrow().clone().expect("panic captured");
+        assert!(msg.contains("DndProvider<u32>"), "{msg}");
+        assert!(msg.contains("child component"), "{msg}");
+        assert!(msg.contains("DragOverlay"), "{msg}");
+    }
+
+    #[test]
+    fn use_dnd_inside_sortable_provider_suggests_sortable_hooks() {
+        #[derive(Clone, Props)]
+        struct SlotProps {
+            slot: Rc<RefCell<Option<String>>>,
+        }
+        impl PartialEq for SlotProps {
+            fn eq(&self, other: &Self) -> bool {
+                Rc::ptr_eq(&self.slot, &other.slot)
+            }
+        }
+
+        #[component]
+        fn Child(props: SlotProps) -> Element {
+            *props.slot.borrow_mut() = Some(capture_panic(|| {
+                let _ = use_dnd::<u32>();
+            }));
+            rsx! {}
+        }
+
+        let seen = Rc::new(RefCell::new(None::<String>));
+        let mut dom = VirtualDom::new_with_props(
+            |props: SlotProps| {
+                rsx! {
+                    SortableProvider::<u32> {
+                        Child { slot: props.slot }
+                    }
+                }
+            },
+            SlotProps { slot: seen.clone() },
+        );
+        dom.rebuild_in_place();
+        let msg = seen.borrow().clone().expect("panic captured");
+        assert!(msg.contains("SortableProvider<u32>"), "{msg}");
+        assert!(msg.contains("SortablePayload<u32>"), "{msg}");
+        assert!(msg.contains("use_sortable_dnd::<u32>()"), "{msg}");
+        assert!(msg.contains("SortableOverlay::<u32>"), "{msg}");
+    }
+
+    #[test]
+    fn use_zone_registry_outside_provider_panics_with_actionable_message() {
+        let seen = Rc::new(RefCell::new(None::<String>));
+        let seen_app = seen.clone();
+        let mut dom = VirtualDom::new_with_props(
+            |slot: Rc<RefCell<Option<String>>>| {
+                *slot.borrow_mut() = Some(capture_panic(|| {
+                    let _ = use_zone_registry::<u32>();
+                }));
+                rsx! {}
+            },
+            seen_app,
+        );
+        dom.rebuild_in_place();
+        let msg = seen.borrow().clone().expect("panic captured");
+        assert!(msg.contains("DndProvider<u32>"), "{msg}");
+        assert!(msg.contains("child component"), "{msg}");
+    }
+
+    #[test]
+    fn use_zone_registry_inside_sortable_provider_suggests_sortable_payload() {
+        #[derive(Clone, Props)]
+        struct SlotProps {
+            slot: Rc<RefCell<Option<String>>>,
+        }
+        impl PartialEq for SlotProps {
+            fn eq(&self, other: &Self) -> bool {
+                Rc::ptr_eq(&self.slot, &other.slot)
+            }
+        }
+
+        #[component]
+        fn Child(props: SlotProps) -> Element {
+            *props.slot.borrow_mut() = Some(capture_panic(|| {
+                let _ = use_zone_registry::<u32>();
+            }));
+            rsx! {}
+        }
+
+        let seen = Rc::new(RefCell::new(None::<String>));
+        let mut dom = VirtualDom::new_with_props(
+            |props: SlotProps| {
+                rsx! {
+                    SortableProvider::<u32> {
+                        Child { slot: props.slot }
+                    }
+                }
+            },
+            SlotProps { slot: seen.clone() },
+        );
+        dom.rebuild_in_place();
+        let msg = seen.borrow().clone().expect("panic captured");
+        assert!(msg.contains("SortableProvider<u32>"), "{msg}");
+        assert!(
+            msg.contains("use_zone_registry::<SortablePayload<u32>>()"),
+            "{msg}"
+        );
+    }
+
+    #[test]
+    fn use_rect_refresh_outside_provider_panics_with_actionable_message() {
+        let seen = Rc::new(RefCell::new(None::<String>));
+        let seen_app = seen.clone();
+        let mut dom = VirtualDom::new_with_props(
+            |slot: Rc<RefCell<Option<String>>>| {
+                *slot.borrow_mut() = Some(capture_panic(|| {
+                    let _ = use_rect_refresh();
+                }));
+                rsx! {}
+            },
+            seen_app,
+        );
+        dom.rebuild_in_place();
+        let msg = seen.borrow().clone().expect("panic captured");
+        assert!(msg.contains("DndProvider"), "{msg}");
+        assert!(msg.contains("use_dnd_provider"), "{msg}");
+    }
 }

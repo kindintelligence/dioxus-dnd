@@ -333,14 +333,14 @@ fn zone_registry_resolve_hover_skips_distant_callbacks_over_200_zones() {
         let query_calls = props.query_calls.clone();
         rsx! {
             DndProvider::<u32> {
-                for idx in 0..200u64 {
+                for idx in 0..200u32 {
                     {
                         let accepts_calls = accepts_calls.clone();
                         let query_calls = query_calls.clone();
                         rsx! {
                             DropZone::<u32> {
                                 key: "{idx}",
-                                id: ZoneId(idx + 1),
+                                id: ZoneId::new(idx + 1),
                                 accepts: move |_payload: u32| {
                                     accepts_calls.set(accepts_calls.get() + 1);
                                     true
@@ -374,7 +374,7 @@ fn zone_registry_resolve_hover_skips_distant_callbacks_over_200_zones() {
     let mut sim = drag_sim::<u32>();
     for row in 0..10usize {
         for col in 0..20usize {
-            let id = ZoneId((row * 20 + col + 1) as u64);
+            let id = ZoneId::new((row * 20 + col + 1) as u32);
             sim.place(
                 &dom,
                 id,
@@ -401,14 +401,13 @@ fn zone_registry_resolve_hover_skips_distant_callbacks_over_200_zones() {
             assert_eq!(sim.over(&dom), None, "gap at step {step} should miss");
             misses += 1;
         } else {
-            let expected = ZoneId((row * 20 + col + 1) as u64);
+            let expected = ZoneId::new((row * 20 + col + 1) as u32);
             let point = Point::new(col as f64 * 50.0 + 20.0, row as f64 * 50.0 + 20.0);
             sim.move_to(&dom, point);
             assert_eq!(
                 sim.over(&dom),
                 Some(expected),
-                "step {step} should hit zone {}",
-                expected.0
+                "step {step} should hit zone {expected}"
             );
             hits += 1;
         }
@@ -458,7 +457,7 @@ fn zone_registry_sticky_retention_skips_callbacks_beyond_recovery_radius() {
             DndProvider::<u32> {
                 release: policy,
                 DropZone::<u32> {
-                    id: ZoneId(1),
+                    id: ZoneId::new(1),
                     accepts: move |_payload: u32| {
                         accepts_calls.set(accepts_calls.get() + 1);
                         true
@@ -487,16 +486,16 @@ fn zone_registry_sticky_retention_skips_callbacks_beyond_recovery_radius() {
     dom.rebuild_in_place();
 
     let mut sim = drag_sim::<u32>();
-    sim.place(&dom, ZoneId(1), Rect::new(0.0, 0.0, 100.0, 100.0));
+    sim.place(&dom, ZoneId::new(1), Rect::new(0.0, 0.0, 100.0, 100.0));
     sim.pick_up(&dom, 99);
 
     // Enter zone directly, then drift 20px outside (within 48px recovery_radius).
     sim.move_to(&dom, Point::new(50.0, 50.0));
-    assert_eq!(sim.over(&dom), Some(ZoneId(1)));
+    assert_eq!(sim.over(&dom), Some(ZoneId::new(1)));
     sim.move_to(&dom, Point::new(120.0, 50.0));
     assert_eq!(
         sim.over(&dom),
-        Some(ZoneId(1)),
+        Some(ZoneId::new(1)),
         "sticky retention should hold hover inside recovery_radius"
     );
 
@@ -668,7 +667,7 @@ fn dnd_monitor_single_and_multi_listener_burst_preserves_fifo_order() {
         rsx! {
             DndProvider::<u32> {
                 DropZone::<u32> {
-                    id: ZoneId(1),
+                    id: ZoneId::new(1),
                     on_drop: move |_| {},
                     "target"
                 }
@@ -699,22 +698,22 @@ fn dnd_monitor_single_and_multi_listener_burst_preserves_fifo_order() {
         dom.rebuild_in_place();
 
         let mut sim = drag_sim::<u32>();
-        sim.place(&dom, ZoneId(1), Rect::new(0.0, 0.0, 300.0, 100.0));
+        sim.place(&dom, ZoneId::new(1), Rect::new(0.0, 0.0, 300.0, 100.0));
         sim.pick_up(&dom, 1);
 
         for step in 1..=200i32 {
             sim.move_to(&dom, Point::new(f64::from(step), 50.0));
         }
-        assert_eq!(sim.release(&dom), Some(ZoneId(1)));
+        assert_eq!(sim.release(&dom), Some(ZoneId::new(1)));
 
         let mut expected = Vec::with_capacity(203);
         expected.push(EventTag::Started);
         expected.push(EventTag::Moved(1));
-        expected.push(EventTag::TargetChanged(None, Some(ZoneId(1))));
+        expected.push(EventTag::TargetChanged(None, Some(ZoneId::new(1))));
         for step in 2..=200i32 {
             expected.push(EventTag::Moved(step));
         }
-        expected.push(EventTag::Dropped(ZoneId(1)));
+        expected.push(EventTag::Dropped(ZoneId::new(1)));
 
         let logs = per_listener.borrow();
         for (idx, log) in logs.iter().enumerate() {
@@ -789,7 +788,7 @@ fn proposed_effect_updates_do_not_rerender_dragging_only_subscribers() {
                 // Unmeasured/unhovered DropZone subscribes to proposed_effect during
                 // render (via data-active evaluation) but not to pointer coordinates.
                 DropZone::<u32> {
-                    id: ZoneId(1),
+                    id: ZoneId::new(1),
                     accepts_query: move |query: DropQuery<u32>| {
                         effect_evals.set(effect_evals.get() + 1);
                         seen_effects.borrow_mut().push(query.proposed_effect);

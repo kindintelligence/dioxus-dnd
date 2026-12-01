@@ -223,11 +223,11 @@ mod tests {
 
     use super::*;
 
-    fn sample_event(id: u64) -> DndEvent<u32> {
+    fn sample_event(id: u32) -> DndEvent<u32> {
         DndEvent::Started(DragSnapshot {
-            id: DragId(id),
+            id: DragId::new(id),
             session: None,
-            payload: id as u32,
+            payload: id,
             source: None,
             over: None,
             pointer: Point::default(),
@@ -288,7 +288,7 @@ mod tests {
         let observed = seen.clone();
         monitor.subscribe(Callback::new(move |event| {
             if let DndEvent::Started(snap) = event {
-                observed.borrow_mut().push(snap.id.0);
+                observed.borrow_mut().push(snap.id.as_u64());
             }
         }));
 
