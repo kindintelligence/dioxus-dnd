@@ -52,6 +52,7 @@ One-per-window desktop provider: runs `use_window_geometry_feed` above `DndProvi
 |---|---|---|---|
 | `dir` | `Direction` | `Ltr` | Forwarded to `DndProvider` for keyboard navigation and spatial order. |
 | `release` | `ReleasePolicy<T>` | default policy | Collision detector, recovery radius, and hover retention forwarded to `DndProvider`. |
+| `on_event` | `Option<EventHandler<DndEvent<T>>>` | `None` | Optional drag lifecycle observer forwarded to `DndProvider`. |
 | `children` | `Element` | required | Zones, `DragOverlay`, `LiveRegion`, and app content. |
 
 Manual wiring for custom hosts or extra host-side observation (non-tao hosts supply their own
@@ -209,9 +210,9 @@ panic.
 
 ## `WindowKey`, `FocusStamp`, `WindowRecord`, and `ZoneLocation`
 
-- `WindowKey`: opaque joined-window id (`WindowKey::new(u32)` for explicit ids, `WindowKey::auto()`
-  for process-unique `>= 2^32` ids, `as_u64()`, `From<u32>`, `Display`, `Copy`, `Eq`, `Ord`,
-  `Hash`).
+- `WindowKey`: opaque joined-window id (`WindowKey::new(u32)` / `try_new(u64)` for explicit `< 2^32`
+  ids, `WindowKey::auto()` for process-unique `>= 2^32` ids, `as_u64()`, `is_auto()`, `From<u32>`,
+  `Display`, `Copy`, `Eq`, `Ord`, `Hash`).
 - `FocusStamp`: opaque monotonic focus counter (`as_u64()`, `Display`, `Copy`, `Eq`, `Ord`, `Hash`).
 - `WindowRecord<T>` (`Copy`): public fields `key: WindowKey`, `geometry: WindowGeometry`,
   `registry: ZoneRegistry<T>` (plus private per-window settle flag and re-measure callback).

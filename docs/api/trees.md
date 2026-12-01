@@ -24,13 +24,14 @@ fn TreeRow(node: TreeNode, parents: HashMap<u64, Option<u64>>) -> Element {
     let folder = node.folder;
     rsx! {
         TreeNodeTarget::<u64> {
-            node: NodeId(target),
+            node: NodeId::new(target),
             accepts: move |(dragged, intent): (u64, DropIntent)| {
                 if intent == DropIntent::Into && !folder {
                     return false;
                 }
-                let parent_of = |id: NodeId| parents.get(&id.0).copied().flatten().map(NodeId);
-                !would_create_cycle(parent_of, NodeId(dragged), NodeId(target))
+                let parent_of =
+                    |id: NodeId| parents.get(&id.as_u64()).copied().flatten().map(NodeId::new);
+                !would_create_cycle(parent_of, NodeId::new(dragged), NodeId::new(target))
             },
             on_drop: move |_ev: TreeDropEvent<u64>| {},
             Draggable::<u64> { payload: target, "{node.title}" }
@@ -48,13 +49,19 @@ shared `DndContext<T>`. Start drags from a core `Draggable` inside it.
 |---|---|---|---|
 | `node` | `NodeId` | required | Node id delivered as `TreeDropEvent::target`. |
 | `row_height` | `f64` | `28.0` | Fallback height in px before DOM measurement; actual height is used once measured. |
+| `depth` | `Option<usize>` | `None` | Current nesting depth (`0` for root). Paired with `indent_width` for `data-target-depth` and `TreeDropEvent::target_depth`. |
+| `indent_width` | `Option<f64>` | `None` | Horizontal pixels per indent level (e.g. `16.0`), enabling X-offset outdenting on `DropIntent::After`. |
+| `expand_after` | `Option<Duration>` | `None` | Hover duration on `DropIntent::Into` before firing `on_expand` for spring-loaded folders. |
+| `on_expand` | `Option<EventHandler<NodeId>>` | `None` | Fired once per hover entry onto `DropIntent::Into` after `expand_after` elapses (pings `RectRefresh`). |
 | `accepts` | `Option<Callback<(T, DropIntent), bool>>` | accept all | Filter `(payload, intent)`; return `false` to refuse (e.g. cycles, leaf `Into`). |
-| `on_drop` | `EventHandler<TreeDropEvent<T>>` | required | Fired on accepted drop with payload, target, and intent. |
+| `on_drop` | `EventHandler<TreeDropEvent<T>>` | required | Fired on accepted drop with payload, target, intent, and optional `target_depth`. |
 | `label` | `Option<String>` | `None` | Keyboard navigation announcement name; re-synced on change. |
+| `as_tag` | `ElementTag` | `Div` | Semantic HTML element rendered for the tree row (e.g. `ElementTag::Li`, `ElementTag::Tr`). |
 
 Data attributes: `data-intent` is `"before" | "after" | "into"` while an acceptable pointer drag
-hovers (derived from shared pointer position for mouse, touch, and pen), absent otherwise. Keyboard
-drags render no live band.
+hovers (derived from shared pointer position for mouse, touch, and pen), `data-target-depth="<n>"`
+when `depth` and `indent_width` are set, and `data-rejected="true"` while hovered by a rejecting
+drag (all absent when inactive). Keyboard drags render no live band.
 
 Behavior notes:
 
@@ -72,17 +79,22 @@ Behavior notes:
 ## Types
 
 - `TreeDropEvent<T>` (`#[non_exhaustive]`; destructure with `..`, build with
-  `TreeDropEvent::new(payload, target, intent)`): `payload: T`, `target: NodeId`,
-  `intent: DropIntent`.
+  `TreeDropEvent::new(payload, target, intent).with_target_depth(Option<usize>)`): `payload: T`,
+  `target: NodeId`, `intent: DropIntent`, `target_depth: Option<usize>`.
+- `TreeDropOutcome` (`#[non_exhaustive]`, `Copy`, `Eq`, `Hash`): `Applied`, `NoOp`, `Cycle`,
+  `MissingDragged`, `MissingTarget` (helper `is_applied()`).
 - `DropIntent` (`Copy`, `Eq`): `Before` (previous sibling), `After` (next sibling), `Into` (child).
-- `NodeId(pub u64)` (`From<u64>`, `Copy`, `Eq`, `Hash`, `Ord`).
+- `NodeId(pub u64)` (`NodeId::new(u64)`, `as_u64() -> u64`, `From<u64>`, `Copy`, `Eq`, `Hash`,
+  `Ord`).
 
 ## Functions
 
 | Function | Signature | What it does |
 |---|---|---|
 | `intent_from_offset` | `pub fn intent_from_offset(y: f64, row_height: f64) -> DropIntent` | Top 25% `Before`, bottom 25% `After`, middle 50% (quarter boundaries inclusive) `Into`. Out-of-bounds clamps to nearest end; non-finite inputs or `row_height <= 0.0` default to `Into`. |
+| `target_depth_from_offset` | `pub fn target_depth_from_offset(x: f64, row_depth: usize, indent_width: f64, intent: DropIntent) -> Option<usize>` | Projects nesting depth (`Into` -> `row_depth + 1`, `Before` -> `row_depth`, `After` -> `(x / indent_width).floor()` clamped to `0..=row_depth`); returns `None` on non-finite or `<= 0` inputs. |
 | `would_create_cycle` | `pub fn would_create_cycle(parent_of: impl Fn(NodeId) -> Option<NodeId>, dragged: NodeId, target: NodeId) -> bool` | Returns `true` if `dragged` is `target` or any ancestor via `parent_of`. Uses Floyd's cycle detection (constant space; cyclic input returns `true`). |
+| `apply_tree_drop` | `pub fn apply_tree_drop<N, T>(nodes: &mut Vec<N>, event: &TreeDropEvent<T>, dragged_id, id_of, parent_of, set_parent) -> TreeDropOutcome` | Applies `Before`, `After`, `Into`, and X-offset outdenting (`target_depth`) to a flat parent-linked `Vec<N>`, guarding against cycles and missing nodes before mutating. |
 
 ## Where the rest lives
 

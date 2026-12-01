@@ -63,6 +63,10 @@ Drags start at the coordinate origin with zero grab offset and a `Move` base eff
 | Method | Returns | What it does |
 |---|---|---|
 | `place(&dom, zone, rect)` | `()` | Set `zone`'s client `Rect` (stand-in for layout). Panics if unregistered. |
+| `zone_by_label(&dom, label)` | `Option<ZoneId>` | Look up the first registered zone matching `label`. |
+| `place_by_label(&dom, label, rect)` | `ZoneId` | Place the first registered zone matching `label` and return its `ZoneId` (useful for auto-id zones). Panics listing registered labels if missing. |
+| `auto_layout_vertical(&dom, item_size, gap)` | `Vec<(ZoneId, Rect)>` | Stack every registered zone vertically from `(0, 0)` with pitch `item_size.height + gap`. |
+| `auto_layout_horizontal(&dom, item_size, gap)` | `Vec<(ZoneId, Rect)>` | Stack every registered zone horizontally from `(0, 0)` with pitch `item_size.width + gap`. |
 | `place_in(&dom, window, zone, rect)` | `()` | Set a zone's `Rect` (in **that window's** client px) in another joined window. Panics if no world, unknown window, or unregistered zone. |
 | `pick_up(&dom, payload)` | `()` | Start a pointer drag carrying `payload` with no source zone. |
 | `pick_up_from(&dom, payload, from)` | `()` | Start a pointer drag reporting `from: Option<ZoneId>` in `DropOutcome::from`. |
@@ -70,6 +74,12 @@ Drags start at the coordinate origin with zero grab offset and a `Move` base eff
 | `release(&dom)` | `Option<ZoneId>` | Release at current point with `Move` effect; returns receiving zone or `None` on cancel. |
 | `release_as(&dom, effect)` | `Option<ZoneId>` | Release with an explicit `DropEffect` (e.g. `DropEffect::Copy`). |
 | `cancel(&dom)` | `()` | Abort the drag (like Escape or pointer cancel). |
+| `pick_up_keyboard(&dom, payload, from)` | `()` | Start a `DragMode::Keyboard` drag announcing the default item label. |
+| `pick_up_keyboard_labeled(&dom, payload, from, label)` | `()` | Start a `DragMode::Keyboard` drag announcing `label` (or default item label when `None`). |
+| `key_next(&dom)` / `key_prev(&dom)` | `Option<ZoneId>` | Step keyboard hover to next/previous acceptable sibling zone (`ArrowDown`/`ArrowUp`). |
+| `key_descend(&dom)` / `key_ascend(&dom)` | `Option<ZoneId>` | Descend to first acceptable child / ascend to parent zone (`ArrowRight`/`ArrowLeft`, mirrored under RTL). |
+| `drop_keyboard(&dom)` | `Option<ZoneId>` | Drop keyboard drag onto hovered zone (or first acceptable zone in spatial order), mirroring `Enter`/`Space`. |
+| `cancel_keyboard(&dom)` | `()` | Cancel active keyboard drag with `CancelReason::User` and announce cancellation (`Escape`). |
 | `over(&dom)` | `Option<ZoneId>` | Currently hovered zone. |
 | `dragging(&dom)` | `bool` | Whether a drag is in flight. |
 | `payload(&dom)` | `Option<T>` | In-flight payload, if any. |
@@ -92,13 +102,27 @@ Behavior notes:
   `VirtualDom`s, feed window geometry, use `place_in`, and `rerender` each dom (see
   `tests/multiwindow.rs` and [docs/api/multi-window.md](multi-window.md)).
 
+## `SortSimProbe` and `SortSim`
+
+Wrap index-based `SortableList` or `SortableGrid` trees in `SortSimProbe { ... }` to test
+reorders headlessly without a browser. Retrieve the driver with `sort_sim()` after
+`rebuild_in_place`, or call `simulate_sort(&mut dom, from, to)` directly.
+
+| Method | Returns | What it does |
+|---|---|---|
+| `sort(&mut dom, from, to)` | `bool` | Fire `on_sort` (`from -> to`) on the most recently mounted `SortableList` / `SortableGrid` and call `rerender`; returns `false` when `from == to` or out of bounds. |
+| `sort_at(&mut dom, index, from, to)` | `bool` | Fire `on_sort` on the `index`-th mounted list/grid in registration order and call `rerender`. |
+| `count(&dom)` | `usize` | Number of mounted `SortableList` / `SortableGrid` instances registered under this probe. |
+
 ## Functions
 
 | Function | Signature | What it does |
 |---|---|---|
-| `drag_sim` | `pub fn drag_sim<T: Clone + PartialEq + 'static>() -> DragSim<T>` | Returns the handle captured by the most recent `DragSimProbe<T>`. Panics if none mounted after `rebuild_in_place`. |
+| `drag_sim` | `pub fn drag_sim<T: DndPayload>() -> DragSim<T>` | Returns the handle captured by the most recent `DragSimProbe<T>`. Panics if none mounted after `rebuild_in_place`. |
 | `rerender` | `pub fn rerender(dom: &mut VirtualDom)` | Flushes pending reactivity so markup assertions (`dioxus_ssr::render`) see simulated state. |
-| `simulate_drag` | `pub fn simulate_drag<T: Clone + PartialEq + 'static>(dom: &mut VirtualDom, payload: T, from: Option<ZoneId>, path: &[Point]) -> Option<ZoneId>` | Picks up `payload` (from `from`), moves through `path` (re-rendering between steps), and releases at the last point (or pickup point if `path` is empty). Requires a mounted `DragSimProbe<T>`. |
+| `simulate_drag` | `pub fn simulate_drag<T: DndPayload>(dom: &mut VirtualDom, payload: T, from: Option<ZoneId>, path: &[Point]) -> Option<ZoneId>` | Picks up `payload` (from `from`), moves through `path` (re-rendering between steps), and releases at the last point (or pickup point if `path` is empty). Requires a mounted `DragSimProbe<T>`. |
+| `sort_sim` | `pub fn sort_sim() -> SortSim` | Returns the handle captured by the most recently mounted `SortSimProbe`. Panics if none mounted. |
+| `simulate_sort` | `pub fn simulate_sort(dom: &mut VirtualDom, from: usize, to: usize) -> bool` | Shorthand for `sort_sim().sort(dom, from, to)`. |
 
 ## Where the rest lives
 

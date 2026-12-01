@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+
+- **Marker traits with actionable diagnostics:** `DndPayload` (`Clone + PartialEq + 'static`) and `SortableKey` (`Clone + Eq + Hash + 'static`) with `#[diagnostic::on_unimplemented]` messages, plus context-aware panic guidance when calling `use_dnd` outside `DndProvider` or inside `SortableProvider`.
+- **Inline overlay rendering & provider lifecycle prop:** `DragOverlay::{render, render_snapshot, modifiers}` (with defaulted `children` and `data-settling="true"` while settling) and `on_event: Option<EventHandler<DndEvent<...>>>` on `DndProvider`, `MultiWindowProvider`, and `SortableProvider` (zero monitor overhead when `None`).
+- **Semantic HTML & headless hooks:** `ElementTag` (`as_tag` on `Draggable`, `DropZone`, `SettleSlot`, `CanvasDropZone`, `TreeNodeTarget`, `SortableGroup`, `SortableItem`, `SortableCollection`, `SortableList`, `SortableGrid`; `item_tag` on `SortableCollection`, `SortableList`, `SortableGrid`) plus zero-wrapper hooks `use_drop_zone_attrs` (`DropZoneOptions`, `DropZoneAttrs`) and `use_draggable_attrs` (`DraggableOptions`, `DraggableAttrs`).
+- **Rejected-hover feedback, zone priority, and fallback collisions:** `data-rejected="true"` on `DropZone`, `CanvasDropZone`, `SortableGroup`, `SortableItem`, and `TreeNodeTarget`, `DndContext::{rejected_over, is_rejected_over}`, `priority: i32` on `DropZone`, `CanvasDropZone`, `ZoneRecord`, and `ZoneCandidate::with_priority`, and `CollisionDetector::FirstMatch` / `ReleasePolicy::first_match`.
+- **Origin-aware and window-clamped modifiers:** `ModifierCtx::{origin, viewport, with_origin, with_viewport}`, `DragModifier::KeepInsideWindow`, and `DragModifier::Custom(fn(Point, &ModifierCtx) -> Point)`.
+- **Sortable kernel ergonomics & parity:** `SortableOverlay<K>`, `SortableLiveRegion<K>`, `SortableProvider::live_region`, `use_sortable_dnd<K>()` / `try_use_sortable_dnd<K>()`, single-element `SortableItem` with automatic drop-settle (`data-settling`), opt-in `live_preview` and `transition` on `SortableGroup` / `SortableCollection`, and built-in multi-select (`selection`, `SortablePayload::{selected, with_selected, count, dragged_items}`, `ReorderEvent::{selected, with_selected, moved_items}`, `apply_multi_reorder`, `apply_multi_reorder_by`, `apply_multi_group_reorder`, `apply_multi_group_reorder_by`).
+- **Tree primitives:** `TreeNodeTarget::{expand_after, on_expand, depth, indent_width, as_tag}` (spring-loaded folder expansion and `data-target-depth`), `TreeDropEvent::{target_depth, with_target_depth}`, `TreeDropOutcome`, `target_depth_from_offset`, `apply_tree_drop`, and `NodeId::{new, as_u64}`.
+- **Testing drivers:** `DragSim::{zone_by_label, place_by_label, auto_layout_vertical, auto_layout_horizontal, pick_up_keyboard, pick_up_keyboard_labeled, key_next, key_prev, key_descend, key_ascend, drop_keyboard, cancel_keyboard}` and index-based `SortSimProbe` / `SortSim` / `sort_sim` / `simulate_sort`.
+- **Docs & LLM parity:** 100% `prelude`-to-`llms.txt` automated parity test in `tests/compatibility.rs`, primitive chooser and agent pitfalls section in `llms.txt`, and GitHub Pages publishing of `/llms.txt` and `/llms-full.txt`.
+
+### Changed
+
+- **Breaking:** Made the inner `u64` fields of `ZoneId` and `DragId` private and removed `From<u64>`, enforcing disjoint explicit (`new(u32)` / `try_new(u64)`) and automatic (`auto()` `>= 2^32`) id spaces with `as_u64()` and `is_auto()` helpers (also added `WindowKey::{try_new, is_auto}`).
+- `DragModifier::RestrictToAxis(Axis)` now locks the orthogonal axis to `ModifierCtx::origin` when provided (falling back to `0.0` when `origin` is `None`).
+- `SortableItem<K>` now renders a single DOM element combining drop-zone and draggable attributes instead of nested wrappers.
+
+### Fixed
+
+- Synchronized `docs/concepts/styling.md`, `docs/concepts/architecture.md`, `docs/api/*.md`, `README.md`, and `llms.txt` with all presence-only `data-*` attributes (`data-rejected`, `data-settling`, `data-no-drag`, `data-sortable-group`, `data-sortable-item`, `data-reorder`, `data-target-depth`) and updated all tuple `ZoneId(...)` / `DragId(...)` examples to `::new(...)`.
+
 ## 4.0.0-alpha.2 - 2026-12-01
 
 ### Added

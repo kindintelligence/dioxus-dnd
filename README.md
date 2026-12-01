@@ -25,8 +25,10 @@ keyboard support, FLIP motion, and multi-window desktop drags.
   JSON or `DataTransfer` string round-trips.
 - **One input model:** pointer events serve mouse, touch, and pen; keyboard drag-and-drop is built
   into every `Draggable`.
-- **Headless and Tailwind-ready:** ships no CSS; exposes presence-based `data-*` attributes
-  (`data-dragging`, `data-over`, `data-active`, `data-edge`, `data-intent`).
+- **Headless and Tailwind-ready:** ships no CSS; renders semantic HTML via `as_tag` / `item_tag`
+  (`ElementTag`) or zero-wrapper hooks (`use_drop_zone_attrs`, `use_draggable_attrs`), and exposes
+  presence-based `data-*` attributes (`data-dragging`, `data-over`, `data-active`, `data-rejected`,
+  `data-edge`, `data-intent`, `data-settling`).
 - **Accessible by default (WCAG 2.2 AA):** keyboard pickup/navigation, `LiveRegion` screen-reader
   announcements, `ReorderButtons` no-drag fallback, `prefers-reduced-motion`, RTL, and `DndStrings`
   i18n.
@@ -62,13 +64,6 @@ struct Card {
 }
 
 #[component]
-fn CardGhost() -> Element {
-    let dnd = use_dnd::<Card>();
-    let Some(card) = dnd.payload() else { return rsx! {}; };
-    rsx! { "{card.title}" }
-}
-
-#[component]
 fn App() -> Element {
     rsx! {
         DndProvider::<Card> {
@@ -85,14 +80,14 @@ fn App() -> Element {
                     tracing::info!("dropped card {}", o.payload.id);
                 },
                 accepts: move |c: Card| c.id != 0,
-                class: "rounded border-2 border-dashed p-4 data-over:border-blue-500",
+                class: "rounded border-2 border-dashed p-4 data-over:border-blue-500 data-rejected:border-red-400",
                 "Drop here"
             }
             DragOverlay::<Card> {
                 settle: SettleConfig::default(),
                 match_source: true,
                 class: "rounded border bg-white p-3 shadow-lg",
-                CardGhost {}
+                render: move |card: Card| rsx! { "{card.title}" },
             }
         }
     }
@@ -105,8 +100,8 @@ fn App() -> Element {
 |---|---|---|---|
 | Core drag & drop | `DndProvider`, `Draggable`, `DropZone`, `DragOverlay`, `SettleSlot`, `DragHandle` | [drag-and-drop](docs/concepts/drag-and-drop.md) | [api](docs/api/drag-and-drop.md) |
 | Sortable lists & grids | `SortableList`, `SortableGrid`, `SortableCollection`, `SortableGroup` | [sortable-lists](docs/concepts/sortable-lists.md) | [api](docs/api/sortable-lists.md) |
-| Boards (kanban) | `SortableProvider`, `SortableGroup`, `SortableItem`, `apply_group_reorder_by` | [boards](docs/concepts/boards.md) | [api](docs/api/sortable-lists.md) |
-| Trees | `TreeNodeTarget`, `DropIntent`, `would_create_cycle` | [trees](docs/concepts/trees.md) | [api](docs/api/trees.md) |
+| Boards (kanban) | `SortableProvider`, `SortableGroup`, `SortableItem`, `SortableOverlay`, `apply_group_reorder_by` | [boards](docs/concepts/boards.md) | [api](docs/api/sortable-lists.md) |
+| Trees | `TreeNodeTarget`, `DropIntent`, `apply_tree_drop`, `would_create_cycle` | [trees](docs/concepts/trees.md) | [api](docs/api/trees.md) |
 | Canvas | `CanvasDropZone`, `SnapGrid`, `Bounds`, `DragModifier` | [canvas](docs/concepts/canvas.md) | [api](docs/api/canvas.md) |
 | Multi-select | `use_selection`, `SelectableDraggable`, `SelectionCount` | [multiselect](docs/concepts/multiselect.md) | [api](docs/api/multiselect.md) |
 | File drops | `FileDropZone`, `FileFilter`, `FileDrop` | [file-drops](docs/concepts/file-drops.md) | [api](docs/api/file-drops.md) |
@@ -115,7 +110,7 @@ fn App() -> Element {
 | Mixing payload types | `BridgeDropZone`, `bridge_drop_zone!`, `use_bridge_world` | [mixing-types](docs/concepts/mixing-payload-types.md) | [api](docs/api/mixing-payload-types.md) |
 | Motion & auto-scroll | `FlipItem`, `AutoScroll`, `use_rect_refresh` | [animation](docs/concepts/animation.md) · [autoscroll](docs/concepts/autoscroll.md) | [flip](docs/api/animation.md) · [scroll](docs/api/autoscroll.md) |
 | Accessibility & i18n | `LiveRegion`, `ReorderButtons`, `DndStrings`, `Direction::Rtl` | [accessibility](docs/concepts/accessibility.md) · [i18n](docs/concepts/localization.md) | [a11y](docs/api/accessibility.md) · [i18n](docs/api/localization.md) |
-| Testing & debugging | `DragSim`, `DragSimProbe`, `DndDebugOverlay` | [testing](docs/concepts/testing.md) · [debugging](docs/concepts/debugging.md) | [test](docs/api/testing.md) · [debug](docs/api/debugging.md) |
+| Testing & debugging | `DragSim`, `DragSimProbe`, `SortSim`, `SortSimProbe`, `DndDebugOverlay` | [testing](docs/concepts/testing.md) · [debugging](docs/concepts/debugging.md) | [test](docs/api/testing.md) · [debug](docs/api/debugging.md) |
 
 ## Styling contract
 
@@ -125,14 +120,16 @@ plain CSS `[data-*]` selectors:
 
 | Attribute | Found on | Present while |
 |---|---|---|
-| `data-dragging` | `Draggable`, sortable items | that item is being dragged |
-| `data-over` | `DropZone`, `FileDropZone`, `ExternalDropZone` | a compatible drag hovers the zone |
-| `data-active` | `DropZone`, `SortableGroup`, `CanvasDropZone` | a compatible drag is in flight anywhere |
+| `data-dragging` | `Draggable`, `SortableItem`, `SortableList` / `SortableGrid` items | that item is being dragged |
+| `data-over` | `DropZone`, `SortableGroup`, `SortableItem`, `FileDropZone`, `ExternalDropZone` | a compatible drag hovers the zone |
+| `data-active` | `DropZone`, `SortableGroup`, `SortableItem`, `CanvasDropZone` | a compatible drag is in flight anywhere |
+| `data-rejected` | `DropZone`, `CanvasDropZone`, `SortableGroup`, `SortableItem`, `TreeNodeTarget` | a rejecting drag hovers the zone |
 | `data-drop-target` | `SortableList` / `SortableGrid` items | hovered as the drop slot |
-| `data-edge` | `DropZone` with `edge` set | `"top" \| "bottom" \| "left" \| "right"` |
+| `data-edge` | `DropZone` with `edge` set, `SortableItem` | `"top" \| "bottom" \| "left" \| "right"` |
 | `data-intent` | `TreeNodeTarget` | `"before" \| "after" \| "into"` |
-| `data-selected` | `SelectableDraggable` | item is selected |
-| `data-disabled` | `Draggable` | dragging is disabled |
+| `data-selected` | `SelectableDraggable`, `SortableItem` with `selection` | item is selected |
+| `data-settling` | `DragOverlay`, `SortableOverlay`, `SettleSlot`, `SortableItem` | drop-settle glide is in flight |
+| `data-disabled` | `Draggable`, `SortableItem` | dragging is disabled |
 
 Full styling guide: [docs/concepts/styling.md](docs/concepts/styling.md).
 

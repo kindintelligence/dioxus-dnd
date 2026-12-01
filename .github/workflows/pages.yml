@@ -53,6 +53,22 @@ jobs:
       - name: SPA fallback for deep links
         run: cp target/dx/gallery/release/web/public/index.html target/dx/gallery/release/web/public/404.html
 
+      - name: Publish LLM reference files
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="target/dx/gallery/release/web/public"
+          cp llms.txt "$out/llms.txt"
+          {
+            cat llms.txt
+            for dir in docs/concepts docs/api; do
+              while IFS= read -r doc; do
+                printf '\n\n---\n\n<!-- %s -->\n\n' "$doc"
+                cat "$doc"
+              done < <(find "$dir" -maxdepth 1 -name '*.md' -type f | LC_ALL=C sort)
+            done
+          } > "$out/llms-full.txt"
+
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
 
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0

@@ -1,10 +1,12 @@
 # Styling
 
 `dioxus-dnd` ships no CSS or theme. Components forward `class`, `style`, `id`, and other attributes
-to their wrapper `div`, and expose drag state via `data-*` attributes that are **present while
-active and absent otherwise** (never `="false"`). Plain CSS (`[data-over]`) and Tailwind
-(`data-over:...`) work with zero configuration across mouse, touch, pen, keyboard, and native
-boundary zones (`FileDropZone`, `ExternalDropZone`, `TypedDropZone`).
+to their wrapper element (defaults to `div`; customize with `as_tag` / `item_tag: ElementTag`, or
+omit wrappers completely with headless `use_drop_zone_attrs` / `use_draggable_attrs`), and expose
+drag state via `data-*` attributes that are **present while active and absent otherwise** (never
+`="false"`). Plain CSS (`[data-over]`) and Tailwind (`data-over:...`) work with zero configuration
+across mouse, touch, pen, keyboard, and native boundary zones (`FileDropZone`, `ExternalDropZone`,
+`TypedDropZone`).
 
 This contract table is the styling reference (no separate API file). Live examples: every page in
 the [gallery](https://kindintelligence.github.io/dioxus-dnd/).
@@ -13,15 +15,23 @@ the [gallery](https://kindintelligence.github.io/dioxus-dnd/).
 
 | Attribute | Found on | Present while |
 |---|---|---|
-| `data-dragging` | `Draggable`; `SortableList` / `SortableGrid` item wrappers | that element's payload is being dragged |
+| `data-dragging` | `Draggable`, `SortableItem`; `SortableList` / `SortableGrid` item wrappers | that element's payload is being dragged |
 | `data-drop-target` | `SortableList` / `SortableGrid` item wrappers | hovered as the drop slot |
-| `data-over` | `DropZone`, `SortableGroup`, `BridgeDropZone`, `CanvasDropZone`, `FileDropZone`, `ExternalDropZone`, `TypedDropZone` | a (compatible) drag hovers the zone (highlight it) |
-| `data-active` | `DropZone`, `SortableGroup`, `BridgeDropZone`, `CanvasDropZone` | a compatible drag is in flight anywhere (reveal your targets) |
-| `data-edge` | `DropZone` with `edge` set | an acceptable pointer drag hovers; valued `"top" \| "right" \| "bottom" \| "left"` |
-| `data-intent` | `TreeNodeTarget` | hovered; valued `"before" \| "after" \| "into"` |
-| `data-selected` | `SelectableDraggable` | the item is selected |
-| `data-disabled` | `Draggable`, `FileDropZone`, `ExternalDragSource`, `TypedDragSource` | `disabled` is set |
+| `data-over` | `DropZone`, `SortableGroup`, `SortableItem`, `BridgeDropZone`, `CanvasDropZone`, `FileDropZone`, `ExternalDropZone`, `TypedDropZone` | a (compatible) drag hovers the zone (highlight it) |
+| `data-active` | `DropZone`, `SortableGroup`, `SortableItem`, `BridgeDropZone`, `CanvasDropZone` | a compatible drag is in flight anywhere (reveal your targets) |
+| `data-rejected` | `DropZone`, `CanvasDropZone`, `SortableGroup`, `SortableItem`, `TreeNodeTarget` | hovered by a drag that the target rejects (failed `accepts`, `accepts_query`, or `allowed_effects`) |
+| `data-edge` | `DropZone` with `edge` set, `SortableItem` | an acceptable pointer drag hovers; valued `"top" \| "right" \| "bottom" \| "left"` |
+| `data-intent` | `TreeNodeTarget` | hovered over an accepted band; valued `"before" \| "after" \| "into"` |
+| `data-target-depth` | `TreeNodeTarget` with `depth` and `indent_width` | hovered during a pointer drag; valued `"<n>"` (projected nesting level) |
+| `data-selected` | `SelectableDraggable`, `SortableItem` with `selection` | the item is selected |
+| `data-settling` | `DragOverlay`, `SortableOverlay`, `SettleSlot`, `SortableItem` | a drop-settle glide is in progress (ghost gliding or landing slot held hidden) |
+| `data-disabled` | `Draggable`, `SortableItem`, `FileDropZone`, `ExternalDragSource`, `TypedDragSource` | `disabled` is set |
+| `data-no-drag` | `NoDrag` | always - marks drag-exempt interactive regions inside a draggable |
+| `data-sortable-group` | `SortableGroup`, `SortableCollection` | always - marks a stable-ID sortable group container |
+| `data-sortable-item` | `SortableItem` | always - marks a single-element stable-ID sortable item |
+| `data-reorder` | `ReorderButtons` child `<button>` elements | always - valued `"up" \| "down"` |
 | `data-sort-handle` | the grip inside `SortableList` rows under `DragHandleMode::Grip` | always - it marks the grip element rather than tracking state |
+| `data-dnd-handle` | `DragHandle`, `SortableHandle` | always - marks an accessible drag handle button |
 
 Always-present metadata attributes: `SortableGrid` sets `data-mode="insert"` or `"swap"` on its
 root, and animated elements carry `data-dnd-motion` for the crate's `prefers-reduced-motion` rule.
@@ -46,13 +56,18 @@ DndProvider::<Card> {
 
 ## Selectors, wrappers, and inline style merging
 
-- **Value selectors:** Match `data-edge` and `data-intent` by value, e.g.
-  `data-[intent=before]:border-t-2`, `data-[edge=top]:shadow-[0_-2px_0_0_currentColor]`, or plain
-  CSS `[data-intent="into"]`.
+- **Value selectors:** Match `data-edge`, `data-intent`, `data-reorder`, and `data-target-depth` by
+  value, e.g. `data-[intent=before]:border-t-2`, `data-[edge=top]:shadow-[0_-2px_0_0_currentColor]`,
+  or plain CSS `[data-intent="into"]`.
+- **Semantic HTML & headless hooks:** Pass `as_tag: ElementTag::Tr` / `ElementTag::Li` (and
+  `item_tag` on `SortableCollection`, `SortableList`, `SortableGrid`) to emit valid `<table>` rows
+  or `<ul>` items instead of `<div>` wrappers. When you need zero wrapper elements or custom
+  elements, use `use_drop_zone_attrs` and `use_draggable_attrs` and spread `..zone.attrs()` /
+  `..drag.attrs()` directly onto your own `<tr>`, `<li>`, or custom markup.
 - **Lists and grids:** `data-dragging` and `data-drop-target` sit on the generated item wrappers.
   Style list wrappers from the root via `[&>*]` / `[&>[data-dragging]]` and grips via
   `[&_[data-sort-handle]]`; `SortableGrid` also accepts `item_class`.
-- **Styling children:** `class` lands on the outer wrapper `div`, so put flex/grid layout on your
+- **Styling children:** `class` lands on the outer wrapper element, so put flex/grid layout on your
   own inner element. React to ancestor drag state using `group` (`group-data-dragging:...`) or
   Tailwind v4 `in-data-dragging:...`.
 - **Inline style merge order:** Configurable defaults (like `SortableGrid`'s `display: grid`

@@ -28,8 +28,8 @@ as source when dropping from a palette).
 ```rust,ignore
 use std::collections::HashMap;
 
-const PALETTE: ZoneId = ZoneId(1);
-const STAGE: ZoneId = ZoneId(2);
+const PALETTE: ZoneId = ZoneId::new(1);
+const STAGE: ZoneId = ZoneId::new(2);
 
 #[derive(Clone, PartialEq)]
 struct Block { id: u32, name: String }
@@ -51,7 +51,7 @@ fn Builder() -> Element {
         DndProvider::<Block> {
             for (name, zone) in [("Blocks", PALETTE), ("Email", STAGE)] {
                 DropZone::<Block> {
-                    key: "{zone.0}",
+                    key: "{zone}",
                     id: zone, label: name, on_drop,
                     allowed_effects: DropEffects::MOVE | DropEffects::COPY,
                     for block in zones.read().get(&zone).cloned().unwrap_or_default() {

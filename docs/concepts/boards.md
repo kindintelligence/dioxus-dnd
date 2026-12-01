@@ -13,9 +13,11 @@ Wrap the board in `SortableProvider<K>` where `K` is your stable card ID (`u32`,
 then compose two components:
 
 - `SortableGroup<K>`: one column drop target (`id: SortableGroupId`, `label`, `accepts`,
-  `on_reorder`). Drops on empty space append to the column (`DropPlacement::Append`).
-- `SortableItem<K>`: one keyed card (`id: K`, `position`, `label`). Exposes
-  `data-edge="top" | "bottom"` on its inner drop zone and emits `DropPlacement::Before(K)` or
+  `live_preview`, `selection`, `on_reorder`). Drops on empty space append to the column
+  (`DropPlacement::Append`).
+- `SortableItem<K>`: one keyed single-element card (`id: K`, `position`, `label`) combining
+  draggable and drop-zone attributes, automatic drop-settle (`data-settling`) with
+  `SortableOverlay<K>`, and `data-edge="top" | "bottom"` for `DropPlacement::Before(K)` /
   `DropPlacement::After(K)`.
 
 `apply_group_reorder_by(&mut map, &ev, |c| c.id)` applies both same-column and cross-column moves
@@ -47,7 +49,7 @@ fn Board() -> Element {
     let count = move |col: SortableGroupId| board.read().get(&col).map(|v| v.len()).unwrap_or(0);
     rsx! {
         SortableProvider::<u32> {
-            LiveRegion::<SortablePayload<u32>> {}
+            live_region: true,
             for (name, col) in [("Backlog", BACKLOG), ("Doing", DOING)] {
                 SortableGroup::<u32> {
                     key: "{col}",
@@ -77,11 +79,13 @@ fn Board() -> Element {
 
 - **Inherited `accepts`:** A group's `accepts` callback gates both empty-group appends and every
   nested `SortableItem`. Include `p.group == col` so full columns still allow internal reordering.
-- **Zero-reflow gap indicators:** Style `.item > [data-edge="top"]::before` and
-  `[data-edge="bottom"]::after` with `position: absolute; z-index: 20;` inside the gap between
-  cards, and suppress lines on the active card with `:not(:has([data-dragging="true"]))`.
+- **Zero-reflow gap indicators:** Style `[data-sortable-item][data-edge="top"]::before` and
+  `[data-sortable-item][data-edge="bottom"]::after` with `position: absolute; z-index: 20;` inside
+  the gap between cards, and suppress lines on the active card with `:not([data-dragging="true"])`.
 - **Handles:** Pass `activation: ActivationPolicy::handle(ActivationConstraint::Distance(4.0))` on
   `SortableGroup` and render `SortableHandle` inside each card.
+- **Ghost & settle:** Render `SortableOverlay::<K> { settle: SettleConfig::default(), render }` —
+  `SortableItem` automatically hides and retargets drop-settle with no manual `SettleSlot`.
 
 ## Gotchas
 
@@ -89,9 +93,10 @@ fn Board() -> Element {
   never collide with explicit IDs.
 - **Keep `position` fresh each render** so keyboard reordering resolves `Before` vs `After`
   accurately.
-- **Render one `LiveRegion::<SortablePayload<K>>` per provider** for screen-reader announcements.
-- **Use `apply_group_reorder` / `apply_group_reorder_by`** for multi-column boards; both leave the
-  map untouched on missing active or target IDs.
+- **Enable `live_region: true` on `SortableProvider<K>`** (or mount `SortableLiveRegion::<K> {}`)
+  for screen-reader announcements, and use `use_sortable_dnd::<K>()` instead of `use_dnd::<K>()`.
+- **Use `apply_group_reorder` / `apply_group_reorder_by`** (or `apply_multi_group_reorder*` when
+  passing `selection`) for multi-column boards; all leave the map untouched on missing IDs.
 
 ## Related
 

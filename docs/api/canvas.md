@@ -60,10 +60,13 @@ land where the ghost sat. Renders a wrapper `div` forwarding arbitrary attribute
 | `accepts` | `Option<Callback<T, bool>>` | `None` | Return `false` to reject a payload (suppresses highlight and drop). |
 | `accepts_query` | `Option<Callback<DropQuery<T>, bool>>` | `None` | Rich acceptance predicate with source, effect, input mode, pointer kind, and drag id. |
 | `allowed_effects` | `DropEffects` | `DropEffects::ALL` | Effects this canvas zone accepts. |
+| `priority` | `i32` | `0` | Collision priority for overlapping or competing zones (higher wins). |
+| `as_tag` | `ElementTag` | `Div` | Semantic HTML element rendered for the wrapper. |
 | `on_drop` | `EventHandler<CanvasDrop<T>>` | required | Receives the corrected drop. |
 
-- Sets `data-active="true"` while an accepted drag with a non-`None` effect is in flight and
-  `data-over="true"` while hovered.
+- Sets `data-active="true"` while an accepted drag with a non-`None` effect is in flight,
+  `data-over="true"` while hovered by an acceptable drag, and `data-rejected="true"` while hovered
+  by a rejecting drag.
 - Registers in the zone registry and measures at mount; `snap`, `bounds`, `viewport`, and `keyboard`
   are live props read on same-frame drops.
 - Keyboard drops resolve the pointer via `keyboard` with zero grab offset before snap and bounds.
@@ -135,15 +138,19 @@ let p = apply_modifiers(&chain, Point::new(123.0, 999.0), &ctx);
 assert_eq!((p.x, p.y), (0.0, 260.0));
 ```
 
-- `ModifierCtx` (non-exhaustive): build with `ModifierCtx::new()`, `.with_container(Rect)`, and
-  `.with_element(Rect)`.
+- `ModifierCtx` (non-exhaustive): build with `ModifierCtx::new()`, `.with_container(Rect)`,
+  `.with_element(Rect)`, `.with_origin(Point)`, and `.with_viewport(Size)`.
+  `DragOverlay { modifiers }` populates `origin`, `element`, and `viewport` automatically.
 - `DragModifier::RestrictToAxis(Axis)`: allows movement only along `Axis::Horizontal` or
-  `Axis::Vertical`, zeroing the orthogonal coordinate (run over movement deltas rather than absolute
-  positions).
+  `Axis::Vertical`, locking the orthogonal coordinate to `ModifierCtx::origin` (or `0.0` when
+  `origin` is `None`).
 - `DragModifier::Snap { x, y }`: per-axis grid snap (`<= 0` leaves axis unchanged).
 - `DragModifier::KeepInside`: clamps `element` inside `container` (no-op if either is `None`;
   oversized element pins to container origin). Order matters: snap before `KeepInside` lets clamp
   win at edges; snap after stays on-grid but may overflow.
+- `DragModifier::KeepInsideWindow`: clamps `element` (or point if `element` is `None`) inside the
+  viewport `[0..viewport.width, 0..viewport.height]` using `ModifierCtx::viewport`.
+- `DragModifier::Custom(fn(Point, &ModifierCtx) -> Point)`: pure custom constraint function.
 
 ## Related references
 

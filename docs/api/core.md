@@ -50,6 +50,7 @@ Read accessors:
 | `drag_id()` / `has_explicit_drag_id()` | `Option<DragId>` / `bool` | Stable active draggable id / whether it was explicitly supplied. |
 | `drag_session_id()` | `Option<DragSessionId>` | Fresh identity of the active tracked session (pointer or keyboard). |
 | `over()` / `source()` | `Option<ZoneId>` | Currently hovered zone / origin zone. |
+| `rejected_over()` / `is_rejected_over(zone)` | `Vec<ZoneId>` / `bool` | Zones under the pointer currently rejecting the active drag. |
 | `pointer()` / `grab()` | `Point` | Last client pointer position / grab offset inside the dragged element. |
 | `source_rect()` | `Option<Rect>` | Measured pickup client rect; `None` until measured or if unset. |
 | `effect()` / `mode()` | `DropEffect` / `DragMode` | Base drop effect / input mode (`Pointer(PointerKind)` or `Keyboard`). |
@@ -105,6 +106,7 @@ Stable identity, tracked session, live modifier-adjusted effect, and terminal ph
 | `use_zone_id()` | `ZoneId` | Stable auto-generated id for this component instance. |
 | `use_rect_refresh()` / `try_use_rect_refresh()` | `RectRefresh` / `Option<RectRefresh>` | Provider tree's re-measure channel; panicking and fallible forms. |
 | `use_dnd_monitor::<T>(handler)` | `()` | Subscribes to `DndEvent<T>` lifecycle events; unsubscribes on unmount. |
+| `use_drop_zone_attrs` / `use_draggable_attrs` | `DropZoneAttrs` / `DraggableAttrs` | Headless target/source hooks without wrapper elements ([drag-and-drop.md](drag-and-drop.md#headless-attribute-hooks)). |
 | `client_point(&DragEvent)` | `Point` | Viewport coordinates of a native `DragEvent`. |
 | `element_point(&DragEvent)` | `Point` | Element-relative coordinates of a native `DragEvent`. |
 
@@ -123,9 +125,9 @@ candidates before invoking acceptance callbacks, making reentrant mutations safe
 query/effect/edge policy is set via `DropZone` props). Methods: `accepts_payload(&payload)` (true
 if `accepts` is `None`), `cached_rect()`, `mounted_handle()`. Fields: `id: ZoneId`,
 `parent: Option<ZoneId>` (enclosing zone), `label: Option<String>`,
-`on_drop: Callback<DropOutcome<T>>`, `accepts: Option<Callback<T, bool>>`,
-`mounted: Option<Rc<MountedData>>` (update via `set_mounted`), and `rect: Option<Rect>` (update via
-`set_rect_if_present`).
+`on_drop: Callback<DropOutcome<T>>`, `accepts: Option<Callback<T, bool>>`, `priority: i32`
+(collision tie-breaker, higher wins, default `0`), `mounted: Option<Rc<MountedData>>` (update via
+`set_mounted`), and `rect: Option<Rect>` (update via `set_rect_if_present`).
 
 ### `ZoneRegistry<T>`
 
@@ -195,9 +197,14 @@ fn App() -> Element {
 - `CollisionStrategy`: `PointerWithin` (default), `ClosestCenter`, `ClosestCorners`,
   `RectIntersection`.
 - `CollisionDetector<T>`: `BuiltIn(CollisionStrategy)` (default `PointerWithin`),
+  `FirstMatch(Vec<CollisionStrategy>)` (shorthand `ReleasePolicy::first_match(strategies)` tries
+  each strategy in order and takes the first non-empty match),
   `Fn(fn(CollisionRequest<T>) -> Vec<Collision>)` (pure function usable without a Dioxus runtime),
-  or `Custom(Callback<CollisionRequest<T>, Vec<Collision>>)`. Lower scores win; ties keep
-  later-registration precedence.
+  or `Custom(Callback<CollisionRequest<T>, Vec<Collision>>)`.
+- `rank_collisions(detector, request) -> Vec<Collision>`: runs a detector over a `CollisionRequest`
+  whose `ZoneCandidate`s carry `priority: i32` (`ZoneCandidate::new(id, rect, order)` +
+  `.with_priority(i32)`). Higher `priority` wins first, then lower `score`, then later registration
+  `order`.
 - `HoverRetention`: `Exact` (default; hover clears immediately on miss) or `Sticky` (retains the
   current acceptable target across an exact miss within `recovery_radius`, 48px default; final
   release still runs the detector and effect negotiation).
@@ -237,8 +244,10 @@ assert!(matches!(fx, GestureEffect::Begin { .. }));
 
 | Type | Details |
 |---|---|
-| `ZoneId(pub u64)` | Drop zone id (`ZoneId::new(u32)`, `From<u32>`, `From<u64>`). `ZoneId::auto()` starts at 2^32 (use via `use_zone_id` / `use_hook`); explicit `u32`-range ids never collide. |
-| `DragId(pub u64)` | Draggable id (`DragId::new(u32)`, `From<u32>`, `From<u64>`). `DragId::auto()` shares the 2^32+ sequence. |
+| `DndPayload` | Blanket marker trait for `T: Clone + PartialEq + 'static` with actionable compiler diagnostics. |
+| `ElementTag` | Non-exhaustive semantic HTML tag enum (`Div` default, `Span`, `Li`, `Ul`, `Ol`, `Tr`, `Tbody`, `Td`, `Section`, `Article`, `Aside`, `Main`, `Nav`, `Header`, `Footer`) used by `as_tag` / `item_tag`. |
+| `ZoneId` | Opaque drop zone id with private inner `u64`: `ZoneId::new(u32)` / `From<u32>` / `try_new(u64)` enforce `< 2^32`; `ZoneId::auto()` starts at `2^32` (use via `use_zone_id` / `use_hook`); helpers `as_u64()` and `is_auto()`. |
+| `DragId` | Opaque draggable id with private inner `u64`: `DragId::new(u32)` / `From<u32>` / `try_new(u64)` enforce `< 2^32`; `DragId::auto()` shares the `2^32+` sequence; helpers `as_u64()` and `is_auto()`. |
 | `DragSessionId` | Opaque fresh id per tracked gesture (`as_u64()`) for once-only completion. |
 | `SettleGeneration` | Opaque monotonic generation token (`as_u64()`) for an active drop-settle glide. |
 | `PointerId(pub i32)` | DOM `PointerEvent.pointerId` (`PointerId::new(i32)`, `as_i32()`, `From<i32>`). |
