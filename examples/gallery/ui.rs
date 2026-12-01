@@ -170,11 +170,11 @@ html.dnd-no-theme-transition *::after {
 .dnd-tree-row[data-intent="after"]::after {
   bottom: -0.75px;
 }
-.dnd-sortable-item > [data-edge] {
+.dnd-sortable-item[data-edge] {
   position: relative;
 }
-.dnd-sortable-item > [data-edge="top"]:not(:has([data-dragging="true"]))::before,
-.dnd-sortable-item > [data-edge="bottom"]:not(:has([data-dragging="true"]))::after {
+.dnd-sortable-item[data-edge="top"]:not([data-dragging="true"])::before,
+.dnd-sortable-item[data-edge="bottom"]:not([data-dragging="true"])::after {
   content: "";
   position: absolute;
   left: 4px;
@@ -185,10 +185,10 @@ html.dnd-no-theme-transition *::after {
   pointer-events: none;
   z-index: 20;
 }
-.dnd-sortable-item > [data-edge="top"]:not(:has([data-dragging="true"]))::before {
+.dnd-sortable-item[data-edge="top"]:not([data-dragging="true"])::before {
   top: -5px;
 }
-.dnd-sortable-item > [data-edge="bottom"]:not(:has([data-dragging="true"]))::after {
+.dnd-sortable-item[data-edge="bottom"]:not([data-dragging="true"])::after {
   bottom: -5px;
 }
 html {

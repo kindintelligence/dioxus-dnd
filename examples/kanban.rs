@@ -66,7 +66,7 @@ fn App() -> Element {
         SortableProvider::<u32> {
             // One announcer per provider: voices pick-up/over/drop/cancel
             // for screen readers.
-            LiveRegion::<SortablePayload<u32>> {}
+            live_region: true,
             div { class: "board",
                 for (name, col) in [("Todo", TODO), ("Doing", DOING), ("Done", DONE)] {
                     div { key: "{col}", class: "column",
@@ -140,14 +140,14 @@ body { font-family: sans-serif; margin: 2rem; }
 .column { background: #f0f0f4; border-radius: 8px; padding: .75rem; width: 220px; }
 .column-scroll { max-height: 300px; overflow-y: auto; }
 .column-items { min-height: 120px; display: flex; flex-direction: column; gap: 6px; }
-.card-wrap > [data-edge] { position: relative; }
-.card-wrap > [data-edge="top"]::before,
-.card-wrap > [data-edge="bottom"]::after {
+.card-wrap[data-edge] { position: relative; }
+.card-wrap[data-edge="top"]:not([data-dragging="true"])::before,
+.card-wrap[data-edge="bottom"]:not([data-dragging="true"])::after {
     content: ""; position: absolute; left: 2px; right: 2px; height: 2px;
     background: #18181b; z-index: 10; pointer-events: none;
 }
-.card-wrap > [data-edge="top"]::before { top: -4px; }
-.card-wrap > [data-edge="bottom"]::after { bottom: -4px; }
+.card-wrap[data-edge="top"]:not([data-dragging="true"])::before { top: -4px; }
+.card-wrap[data-edge="bottom"]:not([data-dragging="true"])::after { bottom: -4px; }
 .card { background: white; border-radius: 6px; padding: .6rem .8rem;
         box-shadow: 0 1px 3px rgba(0,0,0,.15); cursor: grab; }
 .card:focus-within { outline: 2px solid #4a7dff; outline-offset: 2px; }

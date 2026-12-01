@@ -150,6 +150,9 @@ pub struct DraggableOptions<T: DndPayload> {
     /// Fired when the drag ends with a [`DragCompletion`] (`Dropped` or
     /// `Cancelled(CancelReason)`).
     pub on_drag_end: Option<EventHandler<DragCompletion>>,
+    /// Internal click listener invoked only when a click is not suppressed as
+    /// a trailing post-drag click.
+    pub(crate) on_click: Option<Callback<MouseEvent>>,
 }
 
 impl<T: DndPayload> Clone for DraggableOptions<T> {
@@ -165,6 +168,7 @@ impl<T: DndPayload> Clone for DraggableOptions<T> {
             label: self.label.clone(),
             on_drag_start: self.on_drag_start,
             on_drag_end: self.on_drag_end,
+            on_click: self.on_click,
         }
     }
 }
@@ -181,6 +185,7 @@ impl<T: DndPayload> PartialEq for DraggableOptions<T> {
             && self.label == other.label
             && self.on_drag_start == other.on_drag_start
             && self.on_drag_end == other.on_drag_end
+            && self.on_click == other.on_click
     }
 }
 
@@ -216,6 +221,7 @@ impl<T: DndPayload> DraggableOptions<T> {
             label: None,
             on_drag_start: None,
             on_drag_end: None,
+            on_click: None,
         }
     }
 
@@ -270,6 +276,15 @@ impl<T: DndPayload> DraggableOptions<T> {
     #[must_use]
     pub fn with_on_drag_end(mut self, on_drag_end: EventHandler<DragCompletion>) -> Self {
         self.on_drag_end = Some(on_drag_end);
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn with_on_click(
+        mut self,
+        on_click: impl Into<Option<Callback<MouseEvent>>>,
+    ) -> Self {
+        self.on_click = on_click.into();
         self
     }
 }
@@ -508,6 +523,7 @@ pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> Dragg
         label,
         on_drag_start,
         on_drag_end,
+        on_click: on_click_cb,
     } = options;
 
     let auto_drag_id = use_hook(DragId::auto);
@@ -1211,6 +1227,10 @@ pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> Dragg
             swallow_click.set(false);
             evt.prevent_default();
             evt.stop_propagation();
+            return;
+        }
+        if let Some(cb) = &on_click_cb {
+            cb.call(evt);
         }
     });
 
@@ -1560,6 +1580,7 @@ fn DraggableInstance<T: DndPayload>(
         label,
         on_drag_start,
         on_drag_end,
+        on_click: None,
     });
     let mut attributes = attributes;
     let custom_tabindex = take_attribute(&mut attributes, "tabindex");

@@ -25,13 +25,13 @@ pub fn SprintBoardPage() -> Element {
             PropsTable {
                 title: "Keyed Groups & Kanban",
                 rows: vec![
-                    ("SortableProvider<K>", "component", "Shared drag context spanning one or more SortableGroup instances."),
+                    ("SortableProvider<K>", "live_region, on_event", "Shared drag context spanning one or more SortableGroup instances."),
                     ("SortableGroup<K>", "id, label, accepts, on_reorder", "Named group boundary; accepts is inherited by every nested SortableItem."),
-                    ("SortableItem<K>", "id, position, label", "Keyed item wrapper exposing data-edge=\"top\" | \"bottom\" for gap insertion lines."),
+                    ("SortableItem<K>", "id, position, label", "Single-element keyed item exposing data-edge, data-dragging, and automatic drop-settle."),
+                    ("SortableOverlay<K>", "settle, match_source, render", "Floating drag ghost scoped to SortableProvider with automatic SortableItem settle retargeting."),
                     ("SortableHandle", "label", "Accessible drag handle paired with ActivationPolicy::handle(...)."),
                     ("DropPlacement<K>", "Before(K) | After(K) | On(K) | Append", "Typed placement target carried on every ReorderEvent<K>."),
                     ("apply_group_reorder / _by", "fn(&mut HashMap, &ReorderEvent)", "Applies same-group and cross-group moves atomically to id or struct Vecs."),
-                    ("SettleSlot<SortablePayload<K>>", "active", "Hides the landing card until DragOverlay finishes its settle glide."),
                 ],
             }
         }
@@ -39,6 +39,7 @@ pub fn SprintBoardPage() -> Element {
 }
 
 const SNIPPET: &str = r#"SortableProvider::<u32> {
+    live_region: true,
     SortableGroup::<u32> {
         id: DOING,
         label: "In progress",
@@ -53,6 +54,11 @@ const SNIPPET: &str = r#"SortableProvider::<u32> {
                 TaskCard { card: card.clone() }
             }
         }
+    }
+    SortableOverlay::<u32> {
+        match_source: true,
+        settle: SettleConfig::default(),
+        render: move |p| rsx! { TaskCard { card: find_card(p.item) } },
     }
 }"#;
 
@@ -92,17 +98,22 @@ fn SprintDemo() -> Element {
         m.insert(SHIPPED, vec![Card::new(5, "Pointer capture", "Sam Ortiz")]);
         m
     });
-    let mut landing = use_signal(|| None::<u32>);
-    let on_settled = use_callback(move |()| landing.set(None));
     rsx! {
         SortableProvider::<u32> {
-            LiveRegion::<SortablePayload<u32>> {}
-            SprintColumns { board, landing }
-            DragOverlay::<SortablePayload<u32>> {
+            live_region: true,
+            SprintColumns { board }
+            SortableOverlay::<u32> {
                 match_source: true,
-                settle: gallery_settle().with_on_settled(on_settled),
+                settle: gallery_settle(),
                 class: GHOST,
-                SprintCardGhost { board }
+                render: move |p: SortablePayload<u32>| {
+                    let card = find_card(&board.read(), p.item);
+                    rsx! {
+                        if let Some(card) = card {
+                            SprintCardFace { card }
+                        }
+                    }
+                },
             }
         }
     }
@@ -123,35 +134,14 @@ fn SprintCardFace(card: Card) -> Element {
 }
 
 #[component]
-fn SprintCardGhost(board: Signal<HashMap<SortableGroupId, Vec<Card>>>) -> Element {
-    let dnd = use_dnd::<SortablePayload<u32>>();
-    let card = dnd.payload().and_then(|p| find_card(&board.read(), p.item));
-    rsx! {
-        if let Some(card) = card {
-            SprintCardFace { card }
-        }
-    }
-}
-
-#[component]
-fn SprintColumns(
-    mut board: Signal<HashMap<SortableGroupId, Vec<Card>>>,
-    mut landing: Signal<Option<u32>>,
-) -> Element {
-    let dnd = use_dnd::<SortablePayload<u32>>();
+fn SprintColumns(mut board: Signal<HashMap<SortableGroupId, Vec<Card>>>) -> Element {
     let count = move |col: SortableGroupId| board.read().get(&col).map(|v| v.len()).unwrap_or(0);
     let on_reorder = move |ev: ReorderEvent<u32>| {
-        if apply_group_reorder_by(&mut board.write(), &ev, |c| c.id) == ReorderOutcome::Applied
-            && dnd.settling().is_some()
-            && dnd.mode().is_pointer()
-        {
-            landing.set(Some(ev.active));
-        }
+        apply_group_reorder_by(&mut board.write(), &ev, |c| c.id);
     };
     let wip_gate = move |col: SortableGroupId, p: SortablePayload<u32>| {
         col != DOING || p.group == DOING || count(DOING) < WIP
     };
-    let landing_id = landing();
 
     rsx! {
         div { class: "grid grid-cols-1 gap-3.5 sm:grid-cols-3",
@@ -180,18 +170,15 @@ fn SprintColumns(
                         accepts: move |p: SortablePayload<u32>| wip_gate(col, p),
                         class: "flex-1 space-y-2 p-2.5 min-h-40 transition-colors data-over:bg-zinc-100/80 dark:data-over:bg-zinc-900/60",
                         for (ix, card) in board.read().get(&col).cloned().unwrap_or_default().into_iter().enumerate() {
-                            SettleSlot::<SortablePayload<u32>> {
+                            SortableItem::<u32> {
                                 key: "{card.id}",
-                                active: landing_id == Some(card.id),
-                                SortableItem::<u32> {
-                                    id: card.id,
-                                    position: ix,
-                                    label: card.title.clone(),
-                                    class: "dnd-sortable-item [&_[data-dragging]]:!opacity-0",
-                                    div { class: "{ITEM} cursor-grab",
-                                        div { class: ROW,
-                                            SprintCardFace { card }
-                                        }
+                                id: card.id,
+                                position: ix,
+                                label: card.title.clone(),
+                                class: "dnd-sortable-item data-dragging:!opacity-0",
+                                div { class: "{ITEM} cursor-grab",
+                                    div { class: ROW,
+                                        SprintCardFace { card }
                                     }
                                 }
                             }

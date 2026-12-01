@@ -461,10 +461,11 @@ macro_rules! render_tree_tag {
 ///
 /// Uses the shared `DndContext<T>` and zone registry (reachable by pointer and
 /// keyboard drags). Sets `data-intent="before" | "after" | "into"` while a
-/// pointer drag hovers an accepted band (absent otherwise), and
-/// `data-target-depth="<n>"` when both `depth` and `indent_width` are provided.
-/// Keyboard drops use `Into`, falling back to `After` then `Before` when `Into`
-/// is rejected.
+/// pointer drag hovers an accepted band, `data-rejected="true"` while hovered
+/// by a rejecting drag (such as a cycle or disallowed band), and
+/// `data-target-depth="<n>"` when both `depth` and `indent_width` are provided
+/// (all attributes omitted when inactive). Keyboard drops use `Into`, falling
+/// back to `After` then `Before` when `Into` is rejected.
 #[component]
 pub fn TreeNodeTarget<T: DndPayload>(
     /// The node this row represents.
@@ -571,8 +572,10 @@ pub fn TreeNodeTarget<T: DndPayload>(
         policy,
     );
 
+    let dragging = dnd.dragging();
+    let is_over = dragging && is_zone_over(&dnd, joined, zone_id);
     let current_hover = (|| -> Option<(DropIntent, Option<usize>)> {
-        if !dnd.dragging() || !is_zone_over(&dnd, joined, zone_id) {
+        if !is_over {
             return None;
         }
         let mode = dnd.mode();
@@ -591,6 +594,13 @@ pub fn TreeNodeTarget<T: DndPayload>(
     })();
     let current_intent = current_hover.map(|(intent, _)| intent);
     let current_target_depth = current_hover.and_then(|(_, d)| d);
+    // Gate rejected check so idle, accepted, or unconditionally-accepting rows
+    // never subscribe to `rejected_over`.
+    let is_rejected = dragging
+        && !is_over
+        && current_intent.is_none()
+        && (accepts.is_some() || dnd.proposed_effect() == crate::core::DropEffect::None)
+        && crate::core::hooks::is_zone_rejected(&dnd, joined, zone_id);
     let hovering_into = current_intent == Some(DropIntent::Into);
 
     use_effect(use_reactive!(|(
@@ -664,7 +674,12 @@ pub fn TreeNodeTarget<T: DndPayload>(
     let mut attributes = attributes;
     crate::core::components::protect_attributes(
         &mut attributes,
-        &["data-intent", "data-target-depth", "onmounted"],
+        &[
+            "data-intent",
+            "data-rejected",
+            "data-target-depth",
+            "onmounted",
+        ],
     );
     let content = rsx! {
         if let Some(delay) = timer_delay {
@@ -691,6 +706,7 @@ pub fn TreeNodeTarget<T: DndPayload>(
     };
     render_tree_tag!(as_tag, {
         "data-intent": intent_str,
+        "data-rejected": if is_rejected { "true" },
         "data-target-depth": target_depth_str,
         onmounted: move |evt: Event<MountedData>| {
             crate::core::hooks::mount_and_measure_zone(registry, registration, evt.data());
@@ -1650,5 +1666,166 @@ mod tests {
                 ]
             );
         });
+    }
+
+    #[test]
+    fn tree_target_emits_data_rejected_on_cycle_and_disallowed_band_and_clears_on_accept_or_leave()
+    {
+        use crate::core::components::update_drag_hover;
+        use crate::core::{DndContext, DndProvider, DropEffect, Point, ZoneRegistry};
+        use std::cell::RefCell;
+
+        thread_local! {
+            static STATE: RefCell<Option<(DndContext<&'static str>, ZoneRegistry<&'static str>)>> =
+                const { RefCell::new(None) };
+        }
+
+        #[component]
+        fn Probe() -> Element {
+            let ctx = use_dnd::<&'static str>();
+            let reg = use_zone_registry::<&'static str>();
+            STATE.with_borrow_mut(|slot| *slot = Some((ctx, reg)));
+            rsx! {}
+        }
+
+        fn app() -> Element {
+            rsx! {
+                DndProvider::<&'static str> {
+                    TreeNodeTarget::<&'static str> {
+                        node: NodeId(10),
+                        id: "cycle-row",
+                        "data-rejected": "fake",
+                        accepts: move |_: (&'static str, DropIntent)| false,
+                        on_drop: move |_| {},
+                        "cycle"
+                    }
+                    TreeNodeTarget::<&'static str> {
+                        node: NodeId(20),
+                        id: "into-only-row",
+                        accepts: move |(_, intent): (&'static str, DropIntent)| {
+                            intent == DropIntent::Into
+                        },
+                        on_drop: move |_| {},
+                        "into-only"
+                    }
+                    TreeNodeTarget::<&'static str> {
+                        node: NodeId(30),
+                        id: "open-row",
+                        on_drop: move |_| {},
+                        "open"
+                    }
+                    Probe {}
+                }
+            }
+        }
+
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+
+        // Idle: caller-supplied `data-rejected` must be stripped and no row is rejected.
+        let idle_html = dioxus_ssr::render(&dom);
+        assert!(
+            !idle_html.contains("data-rejected"),
+            "idle tree rows must omit data-rejected (and strip caller overrides): {idle_html}"
+        );
+
+        let (mut ctx, mut reg) = STATE.with_borrow(|slot| slot.expect("probe mounted"));
+        let zones = dom.in_runtime(|| reg.records());
+        let cycle_zone = zones[0].id;
+        let into_only_zone = zones[1].id;
+        let open_zone = zones[2].id;
+
+        dom.in_runtime(|| {
+            reg.set_rect(cycle_zone, Rect::new(0.0, 0.0, 200.0, 100.0));
+            reg.set_rect(into_only_zone, Rect::new(0.0, 100.0, 200.0, 100.0));
+            reg.set_rect(open_zone, Rect::new(0.0, 200.0, 200.0, 100.0));
+            ctx.start(
+                "dragged",
+                None,
+                Point::default(),
+                Point::default(),
+                DropEffect::Move,
+                DragMode::default(),
+            );
+            // 1. Hover cycle-rejected node.
+            let p = Point::new(50.0, 50.0);
+            ctx.update_pointer(p);
+            update_drag_hover(reg, &mut ctx, None, p, DropEffect::Move);
+        });
+        dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        let cycle_html = dioxus_ssr::render(&dom);
+        assert!(
+            cycle_html.contains(r#"data-rejected="true" id="cycle-row""#)
+                || cycle_html.contains(r#"id="cycle-row" data-rejected="true""#),
+            "cycle-rejected row must emit data-rejected=\"true\": {cycle_html}"
+        );
+        assert!(
+            !cycle_html.contains("data-intent"),
+            "rejected row must not emit data-intent: {cycle_html}"
+        );
+
+        // 2. Hover disallowed Before band (top 25%) on Into-only node.
+        dom.in_runtime(|| {
+            let p = Point::new(50.0, 110.0);
+            ctx.update_pointer(p);
+            update_drag_hover(reg, &mut ctx, None, p, DropEffect::Move);
+        });
+        dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        let disallowed_band_html = dioxus_ssr::render(&dom);
+        assert!(
+            disallowed_band_html.contains(r#"data-rejected="true" id="into-only-row""#)
+                || disallowed_band_html.contains(r#"id="into-only-row" data-rejected="true""#),
+            "disallowed band must emit data-rejected=\"true\": {disallowed_band_html}"
+        );
+        assert!(
+            !disallowed_band_html.contains(r#"data-rejected="true" id="cycle-row""#)
+                && !disallowed_band_html.contains(r#"id="cycle-row" data-rejected="true""#),
+            "leaving cycle row must clear its data-rejected: {disallowed_band_html}"
+        );
+
+        // 3. Move into accepted Into band on Into-only node -> data-intent="into", no data-rejected.
+        dom.in_runtime(|| {
+            let p = Point::new(50.0, 150.0);
+            ctx.update_pointer(p);
+            update_drag_hover(reg, &mut ctx, None, p, DropEffect::Move);
+        });
+        dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        let accepted_html = dioxus_ssr::render(&dom);
+        assert!(
+            accepted_html.contains(r#"data-intent="into""#),
+            "accepted Into band must emit data-intent=\"into\": {accepted_html}"
+        );
+        assert!(
+            !accepted_html.contains("data-rejected"),
+            "accepted band must clear data-rejected: {accepted_html}"
+        );
+
+        // 4. Hover open node with DropEffect::None -> rejected; moving off clears it.
+        dom.in_runtime(|| {
+            let p = Point::new(50.0, 250.0);
+            ctx.update_pointer(p);
+            ctx.set_proposed_effect(DropEffect::None);
+            update_drag_hover(reg, &mut ctx, None, p, DropEffect::None);
+        });
+        dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        let none_effect_html = dioxus_ssr::render(&dom);
+        assert!(
+            none_effect_html.contains(r#"data-rejected="true" id="open-row""#)
+                || none_effect_html.contains(r#"id="open-row" data-rejected="true""#),
+            "DropEffect::None over open row must emit data-rejected=\"true\": {none_effect_html}"
+        );
+
+        dom.in_runtime(|| {
+            let p = Point::new(500.0, 500.0);
+            ctx.update_pointer(p);
+            ctx.set_proposed_effect(DropEffect::Move);
+            update_drag_hover(reg, &mut ctx, None, p, DropEffect::Move);
+        });
+        dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        let left_html = dioxus_ssr::render(&dom);
+        assert!(
+            !left_html.contains("data-rejected") && !left_html.contains("data-intent"),
+            "leaving all rows must clear data-rejected and data-intent: {left_html}"
+        );
     }
 }
