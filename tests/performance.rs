@@ -1110,8 +1110,8 @@ fn sortable_list_64_items_deterministic_boundaries_and_direction_reversal() {
         (2520.0, Some(62), "exact downward boundary 62|63"),
         // Lower half of final row 63 -> 63.
         (2545.0, Some(63), "final row 63"),
-        // Upward reversal: lower half of row 10 [400, 440] holds at 63 until midpoint 420.
-        (430.0, Some(63), "upward midpoint hysteresis on row 10"),
+        // Upward reversal jump: lower half of row 10 [400, 440] settles at adjacent slot 11 until midpoint 420.
+        (430.0, Some(11), "upward midpoint hysteresis on row 10"),
         // Upper half of row 10 crosses midpoint -> 10.
         (410.0, Some(10), "upward cross row 10 midpoint"),
         // Exact boundary 9|10 (y=400): row 9 owns boundary with pos=40 (not < 20), holds 10.

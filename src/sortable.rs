@@ -808,15 +808,20 @@ fn resolve_pointer_target_hit(
         Axis::Horizontal => (at.x - rect.x, rect.width),
     };
     let origin = current.unwrap_or(from);
-    let crossed = if origin < ix {
-        pos > size * 0.5
-    } else {
-        pos < size * 0.5
-    };
-    if crossed {
+    if origin < ix {
+        if pos > size * 0.5 {
+            Some(ix)
+        } else if ix - 1 == from {
+            None
+        } else {
+            Some(ix - 1)
+        }
+    } else if pos < size * 0.5 {
         Some(ix)
+    } else if ix + 1 == from {
+        None
     } else {
-        current
+        Some(ix + 1)
     }
 }
 

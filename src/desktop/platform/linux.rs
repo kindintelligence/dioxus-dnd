@@ -77,19 +77,16 @@ impl X11PointerSampler {
 
 fn run_x11_sampler(receiver: Receiver<X11SampleReply>) {
     let pointer = match x11rb::connect(None) {
-        Ok((connection, screen)) => match connection.setup().roots.get(screen) {
-            Some(screen_info) => X11Pointer {
-                connection,
-                root: screen_info.root,
-            },
-            None => {
+        Ok((connection, screen)) => {
+            let Some(root) = connection.setup().roots.get(screen).map(|info| info.root) else {
                 tracing::warn!(
                     screen,
                     "X11 display reported no root window for default screen; disabling X11 pointer sampler"
                 );
                 return;
-            }
-        },
+            };
+            X11Pointer { connection, root }
+        }
         Err(error) => {
             tracing::warn!(%error, "failed to connect to X11 display for pointer sampler");
             return;

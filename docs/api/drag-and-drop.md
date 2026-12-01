@@ -83,7 +83,6 @@ drags.
   `DndContext`).
 - `ActivationConstraint` (non-exhaustive): `Distance(f64)`,
   `Delay { duration: Duration, tolerance: f64 }`, or `Either(Vec<ActivationConstraint>)`.
-
 - `DragHandle` renders an accessible, keyboard-operable `<button type="button">` (defaults
   `label = "Drag"`, `disabled = false`, sets `data-dnd-handle`) targeting the nearest
   handle-configured `Draggable`, claiming touch only on the handle while the card stays scrollable
