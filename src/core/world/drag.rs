@@ -5,165 +5,244 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use dioxus::prelude::*;
 
-use crate::core::monitor::CancelReason;
 use crate::core::session::DragCompletion;
-use crate::core::types::{DragSessionId, Point, Rect};
+use crate::core::types::{DragSessionId, GlobalPoint, Point, Rect, ScaleFactor};
 
 use super::geometry::WindowKey;
-use super::state::{DndWorld, WindowRecord, ZoneLocation};
+use super::state::{
+    clear_if_some, set_if_changed, try_peek_copy, DndWorld, WindowRecord, ZoneLocation,
+};
 
-// Identity freshness only: Relaxed is sufficient because the counter carries
-// no synchronization. Correctness assumes this process-lifetime u64 never
-// wraps; do not narrow it.
+// Identity only (no synchronization); Relaxed suffices. Must stay u64 so it never wraps.
 static NEXT_WORLD_DRAG_GENERATION: AtomicU64 = AtomicU64::new(1);
 
+/// Monotonic generation token minted per [`DndWorld::begin_from`] so even
+/// untracked drags (`session: None`) cannot collide with a successor drag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct WorldDragGeneration(u64);
+
+impl WorldDragGeneration {
+    pub(crate) fn next() -> Self {
+        Self(NEXT_WORLD_DRAG_GENERATION.fetch_add(1, Ordering::Relaxed))
+    }
+
+    #[cfg(all(feature = "desktop", test))]
+    pub(crate) const fn from_raw(raw: u64) -> Self {
+        Self(raw)
+    }
+}
+
+/// Composite drag token pairing the mandatory world generation with an optional
+/// tracked pointer session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct WorldDragToken {
+    pub(crate) world: WorldDragGeneration,
+    pub(crate) session: Option<DragSessionId>,
+}
+
+/// Lifecycle phase of an active world drag or drop-settle glide.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct ActiveDrag {
-    pub(super) origin: WindowKey,
-    /// Fresh for every `begin_from`, including custom/untracked sources. Host
-    /// adapters bind observations to this rather than treating `session: None`
-    /// as an authority token that could attach to a successor drag.
-    pub(super) generation: u64,
-    pub(super) session: Option<DragSessionId>,
-    pub(super) origin_scale: f64,
-    pub(super) source_location: Option<ZoneLocation>,
-    pub(super) modifiers: Modifiers,
+pub(super) enum WorldPhase {
+    Dragging {
+        origin: WindowKey,
+        generation: WorldDragGeneration,
+        session: Option<DragSessionId>,
+        origin_scale: ScaleFactor,
+        source_location: Option<ZoneLocation>,
+    },
+    Settling {
+        origin: WindowKey,
+        origin_scale: ScaleFactor,
+    },
+}
+
+impl WorldPhase {
+    pub(super) const fn origin(self) -> WindowKey {
+        match self {
+            Self::Dragging { origin, .. } | Self::Settling { origin, .. } => origin,
+        }
+    }
+
+    pub(super) const fn origin_scale(self) -> ScaleFactor {
+        match self {
+            Self::Dragging { origin_scale, .. } | Self::Settling { origin_scale, .. } => {
+                origin_scale
+            }
+        }
+    }
+
+    pub(super) const fn drag_token(self) -> Option<WorldDragToken> {
+        match self {
+            Self::Dragging {
+                generation,
+                session,
+                ..
+            } => Some(WorldDragToken {
+                world: generation,
+                session,
+            }),
+            Self::Settling { .. } => None,
+        }
+    }
+
+    pub(super) const fn session(self) -> Option<DragSessionId> {
+        match self {
+            Self::Dragging { session, .. } => session,
+            Self::Settling { .. } => None,
+        }
+    }
 }
 
 impl<T: Clone + 'static> DndWorld<T> {
-    /// Mark a drag as begun from `key` and reset stale presentation state.
-    /// `Draggable` calls this at pickup; call it from custom drag sources
-    /// so the world knows which window's client px `ctx.pointer()` is in.
+    /// Anchor the active drag to `key` and clear stale presentation state.
+    /// Called by `Draggable` at pickup; custom sources must call it so `ctx.pointer()` maps to `key`.
     pub fn begin_from(&self, key: WindowKey) {
         let origin = self.record(key);
-        let active_drag = ActiveDrag {
+        let phase = WorldPhase::Dragging {
             origin: key,
-            generation: NEXT_WORLD_DRAG_GENERATION.fetch_add(1, Ordering::Relaxed),
-            // Receiver code may synchronously start an untracked drag while
-            // the old source result is committed but not yet finalized. Do
-            // not attach that old generation to the replacement.
+            generation: WorldDragGeneration::next(),
+            // Do not attach a committed-but-unfinalized prior session if receiver
+            // code synchronously started an untracked replacement drag.
             session: self
                 .ctx
                 .active_session()
                 .filter(|session| self.ctx.session_result(*session).is_none()),
-            origin_scale: origin.map_or(1.0, |record| record.geometry.scale()),
+            origin_scale: origin.map_or(ScaleFactor::ONE, |record| record.geometry.scale()),
             source_location: self
                 .ctx
-                .source()
+                .source_peek()
                 .map(|zone| ZoneLocation { window: key, zone }),
-            modifiers: Modifiers::empty(),
         };
-        let mut active = self.active;
-        if *active.peek() != Some(active_drag) {
-            active.set(Some(active_drag));
-        }
-        let mut settle_claim = self.settle_claim;
-        if settle_claim.peek().is_some() {
-            settle_claim.set(None);
-        }
-        let mut global_pointer = self.global_pointer;
+        set_if_changed(self.active, Some(phase));
+        set_if_changed(self.modifiers, Modifiers::empty());
+        clear_if_some(self.settle_claim);
         let initial_global =
-            origin.and_then(|record| record.geometry.to_global(self.ctx.pointer()));
-        if *global_pointer.peek() != initial_global {
-            global_pointer.set(initial_global);
-        }
-        let mut over_location = self.over_location;
-        if over_location.peek().is_some() {
-            over_location.set(None);
-        }
+            origin.and_then(|record| record.geometry.to_global(self.ctx.pointer_peek()));
+        set_if_changed(self.global_pointer, initial_global);
+        clear_if_some(self.over_location);
     }
 
     /// The record of the window the in-flight drag started in.
+    #[must_use]
     pub fn active_record(&self) -> Option<WindowRecord<T>> {
-        let origin = self.active.peek().as_ref()?.origin;
+        let origin = self.active_phase()?.origin();
         self.record(origin)
     }
 
-    pub(super) fn active_drag(&self) -> Option<ActiveDrag> {
-        *self.active.peek()
+    pub(super) fn active_phase(&self) -> Option<WorldPhase> {
+        try_peek_copy(self.active).flatten()
     }
 
-    /// The in-flight pointer in global physical px. `None` until a world
+    fn transition_to_settling(&self) {
+        if let Some(phase) = self.active_phase() {
+            set_if_changed(
+                self.active,
+                Some(WorldPhase::Settling {
+                    origin: phase.origin(),
+                    origin_scale: phase.origin_scale(),
+                }),
+            );
+            set_if_changed(self.modifiers, Modifiers::empty());
+        }
+    }
+
+    /// The in-flight pointer in global desktop coordinates (physical px on
+    /// Windows/X11, AppKit logical points on macOS). `None` until a world
     /// pointer can be resolved or after the world drag finishes.
-    pub fn global_pointer(&self) -> Option<Point> {
+    #[must_use]
+    pub fn global_pointer(&self) -> Option<GlobalPoint> {
         *self.global_pointer.read()
     }
 
-    /// Window-qualified source and hover locations for the active world
-    /// drag. The legacy `DndContext` id accessors remain unchanged.
+    /// Window-qualified source zone for the active world drag.
+    #[must_use]
     pub fn source_location(&self) -> Option<ZoneLocation> {
-        self.active
-            .read()
-            .as_ref()
-            .and_then(|active| active.source_location)
+        let dragging = self.ctx.dragging();
+        let phase = (*self.active.read())?;
+        let WorldPhase::Dragging {
+            session,
+            source_location,
+            ..
+        } = phase
+        else {
+            return None;
+        };
+        // Stay readable during a committed-but-unfinalized `on_drop` callback,
+        // but clear during settle or after direct context cancellation.
+        if !dragging && !session.is_some_and(|session| self.ctx.is_session(session)) {
+            return None;
+        }
+        source_location
     }
 
+    #[must_use]
     pub fn over_location(&self) -> Option<ZoneLocation> {
-        *self.over_location.read()
+        if !self.ctx.dragging() {
+            return None;
+        }
+        let location = (*self.over_location.read())?;
+        (self.ctx.over() == Some(location.zone)).then_some(location)
+    }
+
+    pub(crate) fn over_location_peek(&self) -> Option<ZoneLocation> {
+        if !self.ctx.dragging_peek() {
+            return None;
+        }
+        let location = try_peek_copy(self.over_location).flatten()?;
+        (self.ctx.over_peek() == Some(location.zone)).then_some(location)
     }
 
     /// Current tracked pointer-drag generation, if this world owns one.
+    #[must_use]
     pub fn drag_session(&self) -> Option<DragSessionId> {
-        self.active.peek().as_ref()?.session
+        self.active_phase()?.session()
     }
 
-    /// Private host-adapter token for the current world drag. The generation
-    /// is mandatory; the optional source session adds exactly-once completion
-    /// ownership for built-in tracked sources.
-    #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
-    pub(crate) fn drag_generation(&self) -> Option<(u64, Option<DragSessionId>)> {
-        let active = self.active.read();
-        let active = active.as_ref()?;
-        Some((active.generation, active.session))
+    /// Subscribing token read so async pollers restart on `begin_from`.
+    #[cfg_attr(
+        not(all(feature = "desktop", any(target_os = "linux", target_os = "macos"))),
+        allow(dead_code)
+    )]
+    pub(crate) fn drag_generation(&self) -> Option<WorldDragToken> {
+        let phase = (*self.active.read())?;
+        phase.drag_token()
     }
 
-    /// Non-subscribing generation read for imperative host event handlers.
-    /// Async resources use [`Self::drag_generation`] so `begin_from` wakes a
-    /// new run even when all other drag gates retain the same values.
-    #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
-    pub(crate) fn drag_generation_peek(&self) -> Option<(u64, Option<DragSessionId>)> {
-        let active = self.active_drag()?;
-        Some((active.generation, active.session))
+    pub(crate) fn drag_generation_peek(&self) -> Option<WorldDragToken> {
+        self.active_phase()?.drag_token()
     }
 
-    /// Whether both halves of a captured host token still name the active
-    /// drag. For untracked custom sources, `None` is valid only alongside the
-    /// matching mandatory world generation.
-    #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
-    pub(crate) fn is_drag_generation(
-        &self,
-        generation: u64,
-        session: Option<DragSessionId>,
-    ) -> bool {
-        let Some(active) = self.active_drag() else {
+    pub(crate) fn is_drag_generation(&self, token: WorldDragToken) -> bool {
+        let Some(current) = self.drag_generation_peek() else {
             return false;
         };
-        if !self.ctx.dragging() || active.generation != generation || active.session != session {
+        if !self.ctx.dragging_peek() || current != token {
             return false;
         }
-        session.is_none_or(|session| self.ctx.is_session(session))
+        token
+            .session
+            .is_none_or(|session| self.ctx.is_session(session))
     }
 
     pub(crate) fn is_drag_session(&self, session: DragSessionId) -> bool {
         self.drag_session() == Some(session) && self.ctx.is_session(session)
     }
 
-    pub(crate) fn commit_session(&self, session: DragSessionId, dropped: bool) -> bool {
+    pub(crate) fn commit_session(
+        &self,
+        session: DragSessionId,
+        completion: DragCompletion,
+    ) -> bool {
         if !self.is_drag_session(session) {
             return false;
         }
         let mut ctx = self.ctx;
-        ctx.commit_source(session, dropped)
+        ctx.commit_source(session, completion)
     }
 
     pub(crate) fn finalize_session(&self, session: DragSessionId) -> bool {
-        let Some(result) = self.ctx.session_result(session) else {
+        let Some(completion) = self.ctx.session_result(session) else {
             return false;
-        };
-        let completion = if result {
-            DragCompletion::Dropped
-        } else {
-            DragCompletion::Cancelled(CancelReason::User)
         };
         self.finish_session(session, completion)
     }
@@ -178,18 +257,12 @@ impl<T: Clone + 'static> DndWorld<T> {
             return false;
         }
         let owns_metadata = self.drag_session() == Some(session);
-        let result = ctx
-            .session_result(session)
-            .unwrap_or_else(|| completion.dropped());
-        let finished = if ctx.session_result(session).is_some() {
-            ctx.finalize_source(session)
-        } else if completion.dropped() {
-            ctx.finish_source(session, true)
-        } else {
-            let DragCompletion::Cancelled(reason) = completion else {
-                unreachable!("dropped completion handled above")
-            };
-            ctx.cancel_session(session, reason)
+        let committed = ctx.session_result(session);
+        let effective = committed.unwrap_or(completion);
+        let finished = match (committed, completion) {
+            (Some(_), _) => ctx.finalize_source(session),
+            (None, DragCompletion::Dropped) => ctx.finish_source(session, DragCompletion::Dropped),
+            (None, DragCompletion::Cancelled(reason)) => ctx.cancel_session(session, reason),
         };
         if !finished {
             return false;
@@ -197,18 +270,12 @@ impl<T: Clone + 'static> DndWorld<T> {
         if !owns_metadata || self.drag_session() != Some(session) {
             return true;
         }
-        // Source notification is user code and may synchronously begin a
-        // replacement. Its new begin_from call owns the metadata now.
-        if ctx.dragging() {
+        // Source completion callback may have synchronously started a replacement drag.
+        if ctx.dragging_peek() {
             return true;
         }
-        if result && ctx.settling().is_some() {
-            let mut active = self.active;
-            let current = *active.peek();
-            if let Some(mut current) = current {
-                current.session = None;
-                active.set(Some(current));
-            }
+        if effective.is_dropped() && ctx.settling_peek() {
+            self.transition_to_settling();
             self.clear_hover();
         } else {
             self.clear_world_state();
@@ -219,17 +286,27 @@ impl<T: Clone + 'static> DndWorld<T> {
     pub(crate) fn finish_untracked(&self, completion: DragCompletion) {
         let mut ctx = self.ctx;
         if let DragCompletion::Cancelled(reason) = completion {
-            if ctx.dragging() {
+            if ctx.dragging_peek() {
                 ctx.cancel_with_reason(reason);
             }
         }
-        if ctx.dragging() {
+        if ctx.dragging_peek() {
             return;
         }
-        if completion.dropped() && ctx.settling().is_some() {
+        if completion.is_dropped() && ctx.settling_peek() {
+            self.transition_to_settling();
             self.clear_hover();
         } else {
             self.clear_world_state();
+        }
+    }
+
+    pub(crate) fn finish_active(&self, session: Option<DragSessionId>, completion: DragCompletion) {
+        match session {
+            Some(session) => {
+                let _ = self.finish_session(session, completion);
+            }
+            None => self.finish_untracked(completion),
         }
     }
 
@@ -238,15 +315,12 @@ impl<T: Clone + 'static> DndWorld<T> {
         destination: WindowRecord<T>,
         pointer: Point,
     ) -> Option<Rect> {
-        let source = self.ctx.source_rect()?;
-        let active = self.active_drag()?;
-        let destination_scale = destination.geometry.scale();
-        let scale = if active.origin_scale > 0.0 && destination_scale > 0.0 {
-            active.origin_scale / destination_scale
-        } else {
-            1.0
-        };
-        let grab = self.ctx.grab();
+        let source = self.ctx.source_rect_peek()?;
+        let phase = self.active_phase()?;
+        let origin_scale = phase.origin_scale().get();
+        let destination_scale = destination.geometry.scale().get();
+        let scale = origin_scale / destination_scale;
+        let grab = self.ctx.grab_peek();
         Some(Rect::new(
             pointer.x - grab.x * scale,
             pointer.y - grab.y * scale,
@@ -256,33 +330,26 @@ impl<T: Clone + 'static> DndWorld<T> {
     }
 
     pub(super) fn clear_world_state(&self) {
-        let mut active = self.active;
-        active.set(None);
-        let mut global_pointer = self.global_pointer;
-        global_pointer.set(None);
-        let mut over_location = self.over_location;
-        over_location.set(None);
-        let mut settle_claim = self.settle_claim;
-        settle_claim.set(None);
+        clear_if_some(self.active);
+        set_if_changed(self.modifiers, Modifiers::empty());
+        clear_if_some(self.global_pointer);
+        clear_if_some(self.over_location);
+        clear_if_some(self.settle_claim);
     }
 
     pub(super) fn enter_location(&self, location: ZoneLocation) {
-        let mut over_location = self.over_location;
-        if *over_location.peek() != Some(location) {
-            over_location.set(Some(location));
-        }
+        set_if_changed(self.over_location, Some(location));
         let mut ctx = self.ctx;
         ctx.enter(location.zone);
     }
 
     pub(super) fn clear_hover(&self) {
+        // Clear before `ctx.leave` so monitors see consistent state and
+        // synchronous re-entries are not clobbered.
+        clear_if_some(self.over_location);
         let mut ctx = self.ctx;
-        if let Some(over) = ctx.over() {
+        if let Some(over) = ctx.over_peek() {
             ctx.leave(over);
-        }
-        let mut over_location = self.over_location;
-        if over_location.peek().is_some() {
-            over_location.set(None);
         }
     }
 }
@@ -292,18 +359,19 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
+    use crate::core::monitor::CancelReason;
     use crate::core::types::{DragMode, DropEffect};
 
     thread_local! {
         static WORLD: RefCell<Option<DndWorld<String>>> = const { RefCell::new(None) };
-        static COMPLETION: RefCell<Option<Callback<bool>>> = const { RefCell::new(None) };
+        static COMPLETION: RefCell<Option<Callback<DragCompletion>>> = const { RefCell::new(None) };
         static REPLACEMENT_ORIGIN: RefCell<Option<WindowKey>> = const { RefCell::new(None) };
     }
 
     fn test_app() -> Element {
         let world = use_hook(DndWorld::<String>::new);
-        let completion = use_callback(move |dropped: bool| {
-            assert!(dropped);
+        let completion = use_callback(move |result: DragCompletion| {
+            assert_eq!(result, DragCompletion::Dropped);
             let replacement =
                 REPLACEMENT_ORIGIN.with_borrow(|key| key.expect("replacement origin"));
             let mut ctx = world.context();
@@ -313,7 +381,7 @@ mod tests {
                 Point::new(20.0, 30.0),
                 Point::default(),
                 DropEffect::Move,
-                DragMode::Pointer,
+                DragMode::default(),
             );
             world.begin_from(replacement);
         });
@@ -350,11 +418,50 @@ mod tests {
             assert!(ctx.dragging());
             assert_eq!(ctx.payload().as_deref(), Some("replacement"));
             assert_eq!(
-                world.active_drag().map(|drag| drag.origin),
+                world.active_phase().map(WorldPhase::origin),
                 Some(replacement)
             );
             assert_eq!(world.drag_session(), None);
             world.finish_untracked(DragCompletion::Cancelled(CancelReason::User));
         });
+    }
+
+    #[test]
+    fn cancel_drag_falls_through_when_world_session_is_stale() {
+        let mut dom = VirtualDom::new(|| {
+            let world = use_hook(DndWorld::<String>::new);
+            let completion = use_callback(|_: DragCompletion| {});
+            let mut ctx = world.context();
+            let origin = WindowKey::auto();
+            let session = ctx.start_tracked(
+                "first".to_string(),
+                None,
+                Point::new(10.0, 10.0),
+                Point::default(),
+                DropEffect::Move,
+                completion,
+            );
+            world.begin_from(origin);
+            assert_eq!(world.drag_session(), Some(session));
+
+            ctx.start(
+                "untracked-replacement".to_string(),
+                None,
+                Point::new(20.0, 20.0),
+                Point::default(),
+                DropEffect::Move,
+                DragMode::default(),
+            );
+            assert!(ctx.dragging());
+            assert_eq!(world.drag_session(), Some(session));
+            assert!(!ctx.is_session(session));
+
+            world.cancel_drag();
+            assert!(!ctx.dragging());
+            assert!(ctx.payload().is_none());
+            assert_eq!(world.drag_session(), None);
+            rsx! {}
+        });
+        dom.rebuild_in_place();
     }
 }

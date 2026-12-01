@@ -1,34 +1,39 @@
 //! Shared identity, geometry and result types used by every drop module.
 
+use std::borrow::Cow;
+use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Auto-generated ids start far above any id a human writes by hand. The
-/// zone registry replaces records by id, so if the auto sequence began at 1
-/// it would eventually collide with explicit low ids (`ZoneId(11)`) in the
-/// same provider and *silently knock that zone out of the registry* - e.g. a
-/// `BoardSlot`'s auto id landing on a neighboring column's hand-picked id.
-/// Reserving everything below 2^32 for explicit ids makes the collision
-/// impossible: any id that fits in a `u32` can never clash with an auto id.
-const AUTO_ID_BASE: u64 = 1 << 32;
+// Reserve 0..2^32 for explicit user ids so auto ids cannot collide and
+// overwrite hand-picked zones in the registry.
+pub(crate) const AUTO_ID_BASE: u64 = 1 << 32;
 
-// Identity freshness only: Relaxed is sufficient because these counters carry
-// no synchronization. Correctness assumes these process-lifetime u64 counters
-// never wrap; do not narrow them.
+// Monotonic identity only; Relaxed suffices and u64 must not be narrowed (assumes no wrap).
 static NEXT_ID: AtomicU64 = AtomicU64::new(AUTO_ID_BASE);
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
-/// Identifies a drop zone (a list, a column, a canvas, a tree node…).
+/// Identifies a drop zone (a list, a column, a canvas, a tree node).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ZoneId(pub u64);
 
 impl ZoneId {
-    /// Generate a process-unique zone id. Handy when you don't care about
-    /// stable ids across renders - call it inside `use_hook` so it sticks.
-    ///
-    /// Auto ids live at `2^32` and above; explicit ids below that (anything
-    /// that fits in a `u32`) can never collide with them.
+    /// Construct an explicit zone id in the user-owned `u32` range.
+    #[must_use]
+    pub const fn new(id: u32) -> Self {
+        Self(id as u64)
+    }
+
+    /// Generate a process-unique zone id (`>= 2^32`, disjoint from `u32`-range
+    /// explicit ids). Call inside `use_hook` for a stable id across renders.
+    #[must_use]
     pub fn auto() -> Self {
         Self(NEXT_ID.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+impl From<u32> for ZoneId {
+    fn from(v: u32) -> Self {
+        Self(v as u64)
     }
 }
 
@@ -38,14 +43,33 @@ impl From<u64> for ZoneId {
     }
 }
 
+impl fmt::Display for ZoneId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
 /// Identifies a draggable item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DragId(pub u64);
 
 impl DragId {
+    /// Construct an explicit drag id in the user-owned `u32` range.
+    #[must_use]
+    pub const fn new(id: u32) -> Self {
+        Self(id as u64)
+    }
+
     /// Generate a process-unique drag id.
+    #[must_use]
     pub fn auto() -> Self {
         Self(NEXT_ID.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+impl From<u32> for DragId {
+    fn from(v: u32) -> Self {
+        Self(v as u64)
     }
 }
 
@@ -55,19 +79,195 @@ impl From<u64> for DragId {
     }
 }
 
-/// Identifies one pointer-drag gesture from pickup through its exactly-once
-/// completion. Unlike [`DragId`], which applications may use as item
-/// identity, this id is generated afresh for every gesture.
+impl fmt::Display for DragId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+/// Process-unique id minted per pointer-drag gesture (unlike [`DragId`], which
+/// may identify an item).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct DragSessionId(pub u64);
+pub struct DragSessionId(u64);
 
 impl DragSessionId {
     pub(crate) fn auto() -> Self {
         Self(NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed))
     }
+
+    /// Raw numeric value for diagnostics.
+    #[must_use]
+    pub const fn as_u64(self) -> u64 {
+        self.0
+    }
 }
 
-/// A 2D point in CSS pixels.
+impl fmt::Display for DragSessionId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+/// Monotonic generation token for an active drop-settle glide.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SettleGeneration(u64);
+
+impl SettleGeneration {
+    pub(crate) const fn from_raw(raw: u64) -> Self {
+        Self(raw)
+    }
+
+    /// Raw numeric value for diagnostics.
+    #[must_use]
+    pub const fn as_u64(self) -> u64 {
+        self.0
+    }
+}
+
+impl fmt::Display for SettleGeneration {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+/// DOM pointer identifier (`PointerEvent.pointerId`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PointerId(pub i32);
+
+impl PointerId {
+    #[must_use]
+    pub const fn new(id: i32) -> Self {
+        Self(id)
+    }
+
+    #[must_use]
+    pub const fn as_i32(self) -> i32 {
+        self.0
+    }
+}
+
+impl From<i32> for PointerId {
+    fn from(id: i32) -> Self {
+        Self(id)
+    }
+}
+
+impl fmt::Display for PointerId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+/// Primary layout or constraint axis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Axis {
+    Horizontal,
+    #[default]
+    Vertical,
+}
+
+impl Axis {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Axis::Horizontal => "horizontal",
+            Axis::Vertical => "vertical",
+        }
+    }
+}
+
+impl AsRef<str> for Axis {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl fmt::Display for Axis {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Direction for cyclic keyboard navigation across drop zones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Step {
+    Next,
+    Prev,
+}
+
+/// CSS easing function for settle and FLIP transitions.
+#[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
+pub enum Easing {
+    #[default]
+    Ease,
+    Linear,
+    EaseIn,
+    EaseOut,
+    EaseInOut,
+    CubicBezier(f64, f64, f64, f64),
+    Custom(Cow<'static, str>),
+}
+
+impl From<&'static str> for Easing {
+    fn from(s: &'static str) -> Self {
+        Self::Custom(Cow::Borrowed(s))
+    }
+}
+
+impl From<String> for Easing {
+    fn from(s: String) -> Self {
+        Self::Custom(Cow::Owned(s))
+    }
+}
+
+impl From<Cow<'static, str>> for Easing {
+    fn from(s: Cow<'static, str>) -> Self {
+        Self::Custom(s)
+    }
+}
+
+impl fmt::Display for Easing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Easing::Ease => f.write_str("ease"),
+            Easing::Linear => f.write_str("linear"),
+            Easing::EaseIn => f.write_str("ease-in"),
+            Easing::EaseOut => f.write_str("ease-out"),
+            Easing::EaseInOut => f.write_str("ease-in-out"),
+            Easing::CubicBezier(x1, y1, x2, y2) => {
+                write!(f, "cubic-bezier({x1}, {y1}, {x2}, {y2})")
+            }
+            Easing::Custom(s) => f.write_str(s),
+        }
+    }
+}
+
+/// A 2D size with width and height.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Size {
+    pub width: f64,
+    pub height: f64,
+}
+
+impl Size {
+    #[must_use]
+    pub const fn new(width: f64, height: f64) -> Self {
+        Self { width, height }
+    }
+
+    #[must_use]
+    pub fn is_finite(self) -> bool {
+        self.width.is_finite() && self.height.is_finite()
+    }
+
+    #[must_use]
+    pub fn is_positive(self) -> bool {
+        self.is_finite() && self.width > 0.0 && self.height > 0.0
+    }
+}
+
+/// A 2D point in CSS pixels (client, element, or canvas coordinates).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Point {
     pub x: f64,
@@ -75,8 +275,24 @@ pub struct Point {
 }
 
 impl Point {
-    pub fn new(x: f64, y: f64) -> Self {
+    #[must_use]
+    pub const fn new(x: f64, y: f64) -> Self {
         Self { x, y }
+    }
+
+    #[must_use]
+    pub fn is_finite(self) -> bool {
+        self.x.is_finite() && self.y.is_finite()
+    }
+
+    #[must_use]
+    pub fn length(self) -> f64 {
+        self.x.hypot(self.y)
+    }
+
+    #[must_use]
+    pub fn distance_to(self, other: Point) -> f64 {
+        (self - other).length()
     }
 }
 
@@ -94,6 +310,74 @@ impl std::ops::Add for Point {
     }
 }
 
+/// A 2D point in global desktop coordinates (physical px on Windows/X11,
+/// AppKit logical points on macOS). Distinct from [`Point`] (CSS px) to
+/// prevent mixing window-local and desktop-global spaces.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct GlobalPoint {
+    pub x: f64,
+    pub y: f64,
+}
+
+impl GlobalPoint {
+    #[must_use]
+    pub const fn new(x: f64, y: f64) -> Self {
+        Self { x, y }
+    }
+
+    #[must_use]
+    pub fn is_finite(self) -> bool {
+        self.x.is_finite() && self.y.is_finite()
+    }
+}
+
+impl std::ops::Sub for GlobalPoint {
+    type Output = GlobalPoint;
+    fn sub(self, rhs: GlobalPoint) -> GlobalPoint {
+        GlobalPoint::new(self.x - rhs.x, self.y - rhs.y)
+    }
+}
+
+impl std::ops::Add for GlobalPoint {
+    type Output = GlobalPoint;
+    fn add(self, rhs: GlobalPoint) -> GlobalPoint {
+        GlobalPoint::new(self.x + rhs.x, self.y + rhs.y)
+    }
+}
+
+/// Validated positive display scale factor (finite and `> 0.0`; defaults to `1.0`).
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+pub struct ScaleFactor(f64);
+
+impl ScaleFactor {
+    /// Identity scale factor (`1.0`).
+    pub const ONE: Self = Self(1.0);
+
+    /// Construct a scale factor, falling back to `1.0` if `scale` is non-finite
+    /// or non-positive.
+    #[must_use]
+    pub fn new(scale: f64) -> Self {
+        Self::try_new(scale).unwrap_or(Self::ONE)
+    }
+
+    /// Construct a scale factor if `scale` is finite and strictly positive.
+    #[must_use]
+    pub fn try_new(scale: f64) -> Option<Self> {
+        (scale.is_finite() && scale > 0.0).then_some(Self(scale))
+    }
+
+    #[must_use]
+    pub const fn get(self) -> f64 {
+        self.0
+    }
+}
+
+impl Default for ScaleFactor {
+    fn default() -> Self {
+        Self::ONE
+    }
+}
+
 /// An axis-aligned rectangle in client (viewport) coordinates.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Rect {
@@ -104,7 +388,8 @@ pub struct Rect {
 }
 
 impl Rect {
-    pub fn new(x: f64, y: f64, width: f64, height: f64) -> Self {
+    #[must_use]
+    pub const fn new(x: f64, y: f64, width: f64, height: f64) -> Self {
         Self {
             x,
             y,
@@ -113,26 +398,40 @@ impl Rect {
         }
     }
 
+    #[must_use]
+    pub fn is_finite(&self) -> bool {
+        self.x.is_finite()
+            && self.y.is_finite()
+            && self.width.is_finite()
+            && self.height.is_finite()
+    }
+
+    #[must_use]
+    pub const fn size(&self) -> Size {
+        Size::new(self.width, self.height)
+    }
+
     /// Is the point inside (inclusive of edges)?
+    #[must_use]
     pub fn contains(&self, p: Point) -> bool {
         p.x >= self.x && p.x <= self.x + self.width && p.y >= self.y && p.y <= self.y + self.height
     }
 
     /// Center point.
+    #[must_use]
     pub fn center(&self) -> Point {
         Point::new(self.x + self.width / 2.0, self.y + self.height / 2.0)
     }
 
     /// Top-left corner.
-    pub fn origin(&self) -> Point {
+    #[must_use]
+    pub const fn origin(&self) -> Point {
         Point::new(self.x, self.y)
     }
 }
 
-/// `v` held within `min..=max`, without panicking: std `f64::clamp` panics
-/// when a bound is NaN or when `min > max`. A NaN bound leaves that side
-/// unconstrained, and an inverted finite range (an item larger than its
-/// container) pins to `min`. The one clamp every geometry helper uses.
+/// Panic-free clamp: NaN bounds leave that side unconstrained, and `min > max`
+/// pins to `min`.
 pub(crate) fn clamp_axis(v: f64, min: f64, max: f64) -> f64 {
     let lo = if min.is_nan() { f64::NEG_INFINITY } else { min };
     let hi = if max.is_nan() { f64::INFINITY } else { max };
@@ -142,12 +441,8 @@ pub(crate) fn clamp_axis(v: f64, min: f64, max: f64) -> f64 {
     v.clamp(lo, hi)
 }
 
-/// One side of a drop zone's rectangle - which edge the pointer is nearest.
-/// The vocabulary for insertion indicators on a bare drop zone: "drop
-/// *above* this row" is `Top`, "append after it" is `Bottom`. Edges are
-/// physical (styling targets a screen side), not logical, so they don't
-/// mirror under RTL.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Physical side of a drop zone rectangle (does not mirror under RTL).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Edge {
     Top,
     Right,
@@ -156,9 +451,9 @@ pub enum Edge {
 }
 
 impl Edge {
-    /// The attribute value [`crate::core::components::DropZone`] renders in
-    /// `data-edge`.
-    pub fn as_str(self) -> &'static str {
+    /// Value rendered in `data-edge` by [`crate::core::components::DropZone`].
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
             Edge::Top => "top",
             Edge::Right => "right",
@@ -168,10 +463,20 @@ impl Edge {
     }
 }
 
-/// Which edges compete in [`edge_of`]. Named by stacking direction, like
-/// [`crate::sortable::Axis`]: a `Vertical` list stacks items top to bottom,
-/// so its insertion candidates are the top and bottom edges.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+impl AsRef<str> for Edge {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl fmt::Display for Edge {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Candidate edges for [`edge_of`], named by item stacking direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum EdgeSet {
     /// All four edges.
     #[default]
@@ -182,58 +487,41 @@ pub enum EdgeSet {
     Horizontal,
 }
 
-impl EdgeSet {
-    fn allows(self, edge: Edge) -> bool {
-        match self {
-            EdgeSet::All => true,
-            EdgeSet::Vertical => matches!(edge, Edge::Top | Edge::Bottom),
-            EdgeSet::Horizontal => matches!(edge, Edge::Left | Edge::Right),
-        }
-    }
-}
-
-/// The zone edge nearest to `point` - the generic closest-edge primitive
-/// for insertion indicators (drop above/below, insert left/right).
+/// Nearest allowed edge of `rect` to `point`.
 ///
-/// The point is clamped into the rect first, so out-of-range coordinates
-/// (a touch drop snapped from outside, a degenerate rect) still resolve.
-/// Ties prefer `Top`, then `Bottom`, then `Left`, then `Right`, so a dead
-/// center point over `EdgeSet::All` reads `Top`.
-///
-/// [`crate::core::components::DropZone`]'s opt-in `edge` prop renders this
-/// as a live `data-edge` attribute and delivers it in [`DropOutcome::edge`];
-/// call it directly for custom zones (e.g. against
-/// [`DropOutcome::element`] with the zone rect at the origin).
+/// Clamps `point` into `rect` first so out-of-range coordinates and degenerate
+/// rects still resolve. Ties break in order: `Top`, `Bottom`, `Left`, `Right`.
+#[must_use]
 pub fn edge_of(point: Point, rect: Rect, edges: EdgeSet) -> Edge {
     let w = rect.width.max(0.0);
     let h = rect.height.max(0.0);
     let x = (point.x - rect.x).clamp(0.0, w);
     let y = (point.y - rect.y).clamp(0.0, h);
-    let candidates = [
-        (Edge::Top, y),
-        (Edge::Bottom, h - y),
-        (Edge::Left, x),
-        (Edge::Right, w - x),
-    ];
-    let mut best: Option<(Edge, f64)> = None;
-    for (edge, distance) in candidates {
-        if !edges.allows(edge) {
-            continue;
+    let top = (Edge::Top, y);
+    let bottom = (Edge::Bottom, h - y);
+    let left = (Edge::Left, x);
+    let right = (Edge::Right, w - x);
+
+    let pick = |first: (Edge, f64), rest: &[(Edge, f64)]| -> Edge {
+        let mut best = first;
+        for &candidate in rest {
+            if candidate.1 < best.1 {
+                best = candidate;
+            }
         }
-        if best.is_none_or(|(_, d)| distance < d) {
-            best = Some((edge, distance));
-        }
+        best.0
+    };
+
+    match edges {
+        EdgeSet::All => pick(top, &[bottom, left, right]),
+        EdgeSet::Vertical => pick(top, &[bottom]),
+        EdgeSet::Horizontal => pick(left, &[right]),
     }
-    // Every EdgeSet variant allows at least two edges.
-    best.expect("EdgeSet allows at least one edge").0
 }
 
-/// Horizontal layout direction. Keyboard navigation mirrors under RTL:
-/// ArrowRight ascends instead of descending (the WAI-ARIA tree convention)
-/// and spatial zone ordering runs right-to-left within a row. Set it on
-/// [`crate::core::DndProvider`] (or via
-/// [`crate::core::ZoneRegistry::set_direction`] when using the hooks).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// Horizontal layout direction for keyboard navigation and spatial zone order
+/// (`ArrowRight` ascends under RTL, rows sort right-to-left).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Direction {
     /// Left-to-right (the default).
     #[default]
@@ -243,53 +531,59 @@ pub enum Direction {
 }
 
 /// How the current drag is being driven.
-///
-/// Non-exhaustive: input paths accrete (gamepad and switch-access drags
-/// are plausible futures), so compare against the variants you handle
-/// rather than matching exhaustively.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum DragMode {
-    /// Pointer-event driven drag.
-    #[default]
-    Pointer,
+    /// Pointer-event driven drag carrying the active [`PointerKind`].
+    Pointer(PointerKind),
     /// Keyboard-driven drag (Space/Enter to pick up, arrows to navigate).
     Keyboard,
 }
 
-/// Which kind of pointer device is driving a pointer drag. Recorded at
-/// pickup (see [`crate::core::DndContext::set_pointer_kind`]) so
-/// host-side glue can decide which input layers need bridging: a touch
-/// contact is implicitly captured by the browser - the source element
-/// keeps receiving the whole gesture, out-of-viewport moves and the
-/// release included - while mouse and pen go blind at the viewport edge
-/// whenever native capture is unavailable. Feeding a captured pointer's
-/// drag from a second host-side source (cursor pollers, raw input)
-/// double-drives it: on Windows the touch-synthesized mouse cursor
-/// trails the finger, and its synthesized button transitions can end
-/// the drag early.
-///
-/// Non-exhaustive: pointer taxonomies grow with input hardware. Glue
-/// deciding whether to bridge must use [`PointerKind::implicitly_captured`],
-/// which encodes the safe default for kinds it has never heard of.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+impl Default for DragMode {
+    fn default() -> Self {
+        Self::Pointer(PointerKind::Mouse)
+    }
+}
+
+impl DragMode {
+    #[must_use]
+    pub const fn is_pointer(self) -> bool {
+        matches!(self, Self::Pointer(_))
+    }
+
+    #[must_use]
+    pub const fn is_keyboard(self) -> bool {
+        matches!(self, Self::Keyboard)
+    }
+
+    /// Pointer device when this is a [`Self::Pointer`] drag, or `None` for keyboard drags.
+    #[must_use]
+    pub const fn pointer_kind(self) -> Option<PointerKind> {
+        match self {
+            Self::Pointer(kind) => Some(kind),
+            Self::Keyboard => None,
+        }
+    }
+}
+
+/// Pointer device driving a pointer drag. Use [`Self::implicitly_captured`]
+/// when deciding whether host-side input bridging is needed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum PointerKind {
-    /// A mouse - or anything unrecognized, because the safe default for
-    /// glue is to bridge (an unbridged blind pointer loses drops; a
-    /// double-driven captured one merely jitters).
+    /// Mouse, or any unrecognized device (safe default for host bridging).
     #[default]
     Mouse,
     /// A touch contact; implicitly captured by the browser.
     Touch,
-    /// A pen/stylus. The engines this crate targets route pen like
-    /// mouse for capture purposes, so glue should bridge it too.
+    /// Pen/stylus (not implicitly captured; bridged like `Mouse`).
     Pen,
 }
 
 impl PointerKind {
-    /// Map a DOM `pointerType` string (`"mouse"` / `"touch"` / `"pen"`,
-    /// or empty when the browser cannot tell) to a kind.
+    /// Map a DOM `pointerType` string (`"touch"`, `"pen"`, else `Mouse`).
+    #[must_use]
     pub fn from_pointer_type(pointer_type: &str) -> Self {
         match pointer_type {
             "touch" => Self::Touch,
@@ -298,39 +592,38 @@ impl PointerKind {
         }
     }
 
-    /// Does the browser implicitly capture this pointer to the source
-    /// element - i.e. does the webview itself keep streaming the whole
-    /// gesture, making host-side bridging unnecessary (and harmful)?
-    pub fn implicitly_captured(&self) -> bool {
+    /// Whether the browser implicitly captures this pointer (true for `Touch`),
+    /// meaning host-side bridging should not forward it.
+    #[must_use]
+    pub const fn implicitly_captured(self) -> bool {
         matches!(self, Self::Touch)
     }
 }
 
-/// How a `Draggable` (or a whole-row sortable) shares touch input with the
-/// page's native gestures.
-///
-/// A mouse is unaffected: it always promotes on plain travel past the
-/// threshold. Fingers and pens follow the chosen policy.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+impl From<&str> for PointerKind {
+    fn from(pointer_type: &str) -> Self {
+        Self::from_pointer_type(pointer_type)
+    }
+}
+
+/// Touch/pen promotion policy for scrollable vs non-scrolling surfaces (mice
+/// always use plain travel).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
 pub enum TouchSense {
-    /// The safe default for anything that can sit in a scrollable view:
-    /// the element carries `touch-action: pan-y`, so a vertical swipe keeps
-    /// scrolling the page, while a short hold (250ms with the finger still)
-    /// or a sideways-dominant pull picks the item up. Once a drag begins,
-    /// further touch moves are consumed so the page stays put.
+    /// Sets `touch-action: pan-y`; promotes on a 250 ms hold or sideways pull,
+    /// letting vertical swipes scroll.
     #[default]
     Auto,
-    /// The element owns every touch from the first pixel
-    /// (`touch-action: none`): any travel past the threshold drags, and
-    /// finger-scrolling across the element is disabled - the behavior of
-    /// releases before 2.5. Reach for it on surfaces that never scroll
-    /// (a full-screen canvas, a game board).
+    /// Sets `touch-action: none`; promotes on any travel past threshold (for
+    /// non-scrolling surfaces like canvases).
     Immediate,
 }
 
 /// The visual/semantic effect of a drop, mirroring the HTML5
 /// `dropEffect`/`effectAllowed` vocabulary.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
 pub enum DropEffect {
     #[default]
     Move,
@@ -341,7 +634,8 @@ pub enum DropEffect {
 
 impl DropEffect {
     /// The string the native `DataTransfer` API expects.
-    pub fn as_str(&self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
             DropEffect::Move => "move",
             DropEffect::Copy => "copy",
@@ -351,10 +645,21 @@ impl DropEffect {
     }
 }
 
-/// Resolve the drop effect a drag should use given the currently held
-/// modifier keys - the file-manager convention: **Ctrl/Cmd forces Copy**,
-/// **Alt forces Link**, otherwise the drag's base effect applies. A base of
-/// `None` (drops disabled) is never overridden.
+impl AsRef<str> for DropEffect {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl fmt::Display for DropEffect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Resolve drop effect from modifier keys: Ctrl/Cmd -> `Copy`, Alt -> `Link`,
+/// else `base`. `DropEffect::None` is never overridden.
+#[must_use]
 pub fn effective_effect(base: DropEffect, modifiers: dioxus::prelude::Modifiers) -> DropEffect {
     use dioxus::prelude::Modifiers;
     if base == DropEffect::None {
@@ -371,6 +676,7 @@ pub fn effective_effect(base: DropEffect, modifiers: dioxus::prelude::Modifiers)
 
 /// Everything a consumer needs to know about a completed drop.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct DropOutcome<T> {
     /// The payload that was being dragged.
     pub payload: T,
@@ -387,17 +693,71 @@ pub struct DropOutcome<T> {
     pub client: Point,
     /// Pointer position relative to the drop zone's element.
     pub element: Point,
-    /// Where inside the dragged element the pointer grabbed it, at pickup.
-    /// `element - grab` is where the element's top-left should land - what
-    /// [`crate::canvas::CanvasDropZone`] uses for exact free-position drops.
-    /// Zero for keyboard drops (no pointer offset).
+    /// Pickup offset inside the dragged element (`element - grab` gives its
+    /// landing top-left; zero for keyboard drops).
     pub grab: Point,
-    /// The zone edge nearest the release point (see [`edge_of`]) - `Some`
-    /// only when the receiving `DropZone` opted in via its `edge` prop and
-    /// the drop was pointer-driven. Keyboard drops carry `None` (their
-    /// "release point" is the zone center, which names no edge); treat it
-    /// as your neutral intent, e.g. append.
+    /// Nearest zone edge at release (see [`edge_of`]); `Some` only for pointer
+    /// drops on zones with `edge` enabled.
     pub edge: Option<Edge>,
+}
+
+impl<T> DropOutcome<T> {
+    #[must_use]
+    pub fn new(payload: T, to: ZoneId) -> Self {
+        Self {
+            payload,
+            from: None,
+            to,
+            effect: DropEffect::default(),
+            mode: DragMode::default(),
+            client: Point::default(),
+            element: Point::default(),
+            grab: Point::default(),
+            edge: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_from(mut self, from: Option<ZoneId>) -> Self {
+        self.from = from;
+        self
+    }
+
+    #[must_use]
+    pub fn with_effect(mut self, effect: DropEffect) -> Self {
+        self.effect = effect;
+        self
+    }
+
+    #[must_use]
+    pub fn with_mode(mut self, mode: DragMode) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    #[must_use]
+    pub fn with_client(mut self, client: Point) -> Self {
+        self.client = client;
+        self
+    }
+
+    #[must_use]
+    pub fn with_element(mut self, element: Point) -> Self {
+        self.element = element;
+        self
+    }
+
+    #[must_use]
+    pub fn with_grab(mut self, grab: Point) -> Self {
+        self.grab = grab;
+        self
+    }
+
+    #[must_use]
+    pub fn with_edge(mut self, edge: Option<Edge>) -> Self {
+        self.edge = edge;
+        self
+    }
 }
 
 #[cfg(test)]
@@ -411,7 +771,7 @@ mod tests {
         let second = DragSessionId::auto();
 
         assert_ne!(first, second);
-        assert!(second.0 > first.0);
+        assert!(second.as_u64() > first.as_u64());
     }
 
     #[test]
@@ -419,18 +779,33 @@ mod tests {
         assert_eq!(PointerKind::from_pointer_type("mouse"), PointerKind::Mouse);
         assert_eq!(PointerKind::from_pointer_type("touch"), PointerKind::Touch);
         assert_eq!(PointerKind::from_pointer_type("pen"), PointerKind::Pen);
-        // Unrecognized (including the empty string some browsers report)
-        // must fall back to Mouse: glue then bridges, the safe default.
         assert_eq!(PointerKind::from_pointer_type(""), PointerKind::Mouse);
         assert_eq!(
             PointerKind::from_pointer_type("gamepad"),
             PointerKind::Mouse
         );
-        // Only touch is implicitly captured; mouse AND pen need bridging.
+        assert_eq!(PointerKind::from("touch"), PointerKind::Touch);
         assert!(PointerKind::Touch.implicitly_captured());
         assert!(!PointerKind::Mouse.implicitly_captured());
         assert!(!PointerKind::Pen.implicitly_captured());
         assert_eq!(PointerKind::default(), PointerKind::Mouse);
+    }
+
+    #[test]
+    fn drag_mode_embeds_pointer_kind() {
+        assert_eq!(DragMode::default().pointer_kind(), Some(PointerKind::Mouse));
+        assert_eq!(DragMode::Keyboard.pointer_kind(), None);
+        assert!(DragMode::Pointer(PointerKind::Touch).is_pointer());
+        assert!(DragMode::Keyboard.is_keyboard());
+    }
+
+    #[test]
+    fn scale_factor_sanitizes_invalid_values() {
+        assert_eq!(ScaleFactor::new(2.0).get(), 2.0);
+        assert_eq!(ScaleFactor::new(0.0), ScaleFactor::ONE);
+        assert_eq!(ScaleFactor::new(-1.5), ScaleFactor::ONE);
+        assert_eq!(ScaleFactor::new(f64::NAN), ScaleFactor::ONE);
+        assert_eq!(ScaleFactor::try_new(f64::INFINITY), None);
     }
 
     #[test]
@@ -451,12 +826,10 @@ mod tests {
             effective_effect(DropEffect::Move, Modifiers::ALT),
             DropEffect::Link
         );
-        // Ctrl wins over Alt when both held
         assert_eq!(
             effective_effect(DropEffect::Move, Modifiers::CONTROL | Modifiers::ALT),
             DropEffect::Copy
         );
-        // disabled zones stay disabled
         assert_eq!(
             effective_effect(DropEffect::None, Modifiers::CONTROL),
             DropEffect::None
@@ -481,8 +854,6 @@ mod tests {
         );
     }
 
-    /// A wide list row would read Left/Right in its end strips under `All`;
-    /// restricting to the stacking axis keeps insertion indicators sane.
     #[test]
     fn edge_of_respects_the_edge_set() {
         let r = Rect::new(0.0, 0.0, 300.0, 40.0);
@@ -504,13 +875,11 @@ mod tests {
     #[test]
     fn edge_of_clamps_and_breaks_ties_toward_top_then_left() {
         let r = Rect::new(0.0, 0.0, 100.0, 100.0);
-        // Dead center: everything ties; documented order wins.
         assert_eq!(edge_of(Point::new(50.0, 50.0), r, EdgeSet::All), Edge::Top);
         assert_eq!(
             edge_of(Point::new(50.0, 50.0), r, EdgeSet::Horizontal),
             Edge::Left
         );
-        // Out-of-rect points clamp in before comparing.
         assert_eq!(
             edge_of(Point::new(-30.0, 50.0), r, EdgeSet::All),
             Edge::Left
@@ -519,7 +888,6 @@ mod tests {
             edge_of(Point::new(50.0, 500.0), r, EdgeSet::Vertical),
             Edge::Bottom
         );
-        // A degenerate rect resolves instead of panicking.
         assert_eq!(
             edge_of(
                 Point::new(0.0, 0.0),
@@ -536,6 +904,7 @@ mod tests {
         assert_eq!(Edge::Right.as_str(), "right");
         assert_eq!(Edge::Bottom.as_str(), "bottom");
         assert_eq!(Edge::Left.as_str(), "left");
+        assert_eq!(Edge::Top.to_string(), "top");
     }
 
     #[test]
@@ -547,10 +916,6 @@ mod tests {
         assert_eq!(r.center(), Point::new(60.0, 35.0));
     }
 
-    /// Auto ids must never collide with hand-written explicit ids: the zone
-    /// registry replaces records by id, so a `BoardSlot`'s auto id landing on
-    /// a column's explicit `ZoneId(11)` silently unregistered the slot. All
-    /// auto ids live at `2^32` and above; explicit `u32`-range ids are safe.
     #[test]
     fn auto_ids_stay_above_the_explicit_range() {
         for _ in 0..64 {

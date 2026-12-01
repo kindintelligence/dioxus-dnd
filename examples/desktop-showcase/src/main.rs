@@ -11,6 +11,8 @@ mod theme;
 mod ticker;
 mod widgets;
 
+use std::time::Duration;
+
 use dioxus::desktop::tao::dpi::LogicalSize;
 use dioxus::desktop::{window, Config, WindowBuilder};
 use dioxus::prelude::*;
@@ -68,8 +70,15 @@ fn mission_control() -> Element {
     rsx! {
         Chrome {
             header: rsx! {
-                span { class: "brand", "MISSION CONTROL" }
-                span { class: "status-pill", "{linked}" }
+                div { class: "brand-group",
+                    span { class: "brand-logo", DndMark {} }
+                    span { class: "brand", "Mission Control" }
+                    span { class: "brand-sub", "DndWorld" }
+                }
+                span { class: "status-pill",
+                    span { class: "status-node" }
+                    "{linked}"
+                }
                 button { class: "spawn", onclick: open_satellite, "Open satellite" }
             },
             WidgetZone {
@@ -91,8 +100,14 @@ fn satellite_window() -> Element {
     rsx! {
         Chrome {
             header: rsx! {
-                span { class: "brand", {format!("SATELLITE {:02}", satellite.n)} }
-                span { class: "status-pill", "uplinked" }
+                div { class: "brand-group",
+                    span { class: "brand-logo", DndMark {} }
+                    span { class: "brand", {format!("Satellite {:02}", satellite.n)} }
+                }
+                span { class: "status-pill",
+                    span { class: "status-node" }
+                    "uplinked"
+                }
             },
             WidgetZone {
                 zone: satellite.zone,
@@ -100,6 +115,42 @@ fn satellite_window() -> Element {
                 widgets: satellite.widgets,
                 empty_hint: "Drop a live widget here".to_string(),
             }
+        }
+    }
+}
+
+/// Lifted-tile mark matching the gallery's `DndLogo`.
+#[component]
+fn DndMark() -> Element {
+    rsx! {
+        svg {
+            width: "24",
+            height: "24",
+            view_box: "0 0 28 28",
+            fill: "none",
+            "aria-hidden": "true",
+            rect {
+                x: "2.5",
+                y: "8.5",
+                width: "15",
+                height: "15",
+                rx: "3.5",
+                stroke: "#52525B",
+                stroke_width: "1.4",
+                stroke_dasharray: "3 2.5",
+            }
+            rect {
+                x: "9.5",
+                y: "2.5",
+                width: "15.5",
+                height: "15.5",
+                rx: "3.5",
+                fill: "#FAFAFA",
+            }
+            rect { x: "14", y: "7", width: "2.2", height: "2.2", rx: "0.5", fill: "#09090B" }
+            rect { x: "18.3", y: "7", width: "2.2", height: "2.2", rx: "0.5", fill: "#09090B" }
+            rect { x: "14", y: "11.3", width: "2.2", height: "2.2", rx: "0.5", fill: "#09090B" }
+            rect { x: "18.3", y: "11.3", width: "2.2", height: "2.2", rx: "0.5", fill: "#09090B" }
         }
     }
 }
@@ -146,7 +197,11 @@ fn Chrome(header: Element, children: Element) -> Element {
                 header { class: "chrome-head", {header} }
                 {children}
             }
-            DragOverlay::<Widget> { match_source: true, class: "ghost",
+            DragOverlay::<Widget> {
+                match_source: true,
+                settle: SettleConfig::new(Duration::from_millis(200))
+                    .with_easing("cubic-bezier(0.22, 1, 0.36, 1)"),
+                class: "ghost",
                 GhostCard {}
             }
             LiveRegion::<Widget> {}

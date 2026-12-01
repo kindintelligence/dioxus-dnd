@@ -9,6 +9,7 @@
 //! ```
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use dioxus::prelude::*;
 use dioxus_dnd::prelude::*;
@@ -44,6 +45,10 @@ fn App() -> Element {
         FlipFixture {}
         MatchSourceFixture {}
         TypedFixture {}
+        InRailReverseFixture {}
+        SelectionOrderFixture {}
+        FlipProviderStyleFixture {}
+        AutoScrollClockIsolationFixture {}
     }
 }
 
@@ -180,6 +185,7 @@ fn TypedFixture() -> Element {
 fn MatchSourceFixture() -> Element {
     let mut settled = use_signal(|| 0u32);
     let mut landed = use_signal(|| false);
+    let on_settled = use_callback(move |()| settled += 1);
     rsx! {
         section {
             h2 { "Match source" }
@@ -210,8 +216,7 @@ fn MatchSourceFixture() -> Element {
                 }
                 DragOverlay::<u32> {
                     match_source: true,
-                    settle: true,
-                    on_settled: move |_| settled += 1,
+                    settle: SettleConfig::default().with_on_settled(on_settled),
                     class: "ms-ghost",
                     style: "border:1px solid #339; background:#eef; padding:10px;",
                     "ghost"
@@ -253,7 +258,7 @@ fn FlipFixture() -> Element {
                     FlipItem {
                         key: "{name}",
                         epoch: epoch(),
-                        duration: 600.0,
+                        duration: Duration::from_millis(600),
                         div {
                             id: "flip-{name}",
                             style: "width: 80px; height: 40px; background: #eee; \
@@ -428,7 +433,7 @@ fn SortableHandleFixture() -> Element {
             SortableList {
                 len: items.read().len(),
                 item_key: move |index: usize| items.read()[index].clone(),
-                touch_handle: true,
+                handle: DragHandleMode::grip(),
                 on_sort: move |event: SortEvent| apply_sort(&mut items.write(), event),
                 style: "width: 320px;",
                 render: move |index: usize| rsx! {
@@ -487,7 +492,7 @@ fn AutoScrollFixture() -> Element {
                 style: "max-height: 200px; overflow-y: auto; width: 320px; border: 1px solid #ccc;",
                 SortableList {
                     len: rows.read().len(),
-                    touch_handle: true,
+                    handle: DragHandleMode::grip(),
                     on_sort: move |ev: SortEvent| apply_sort(&mut rows.write(), ev),
                     render: move |ix: usize| rsx! {
                         div { style: "padding: 10px; border-bottom: 1px solid #eee;",
@@ -565,15 +570,17 @@ fn CanvasGesturesFixture() -> Element {
                     on_drop: move |d: CanvasDrop<u32>| at.set(d.position),
                     "data-fixture": "cg-canvas",
                     style: "position: relative; width: 480px; height: 240px; border: 1px solid #ccc;",
-                    // Where an app hears a click on the node: the click bubbles
-                    // up to it.
                     div { onclick: move |_| clicks += 1,
                         Draggable::<u32> {
                             payload: 1,
                             label: "Node",
                             touch: TouchSense::Immediate,
-                            on_drag_end: move |dropped: bool| {
-                                end.set(if dropped { "dropped" } else { "cancelled" })
+                            on_drag_end: move |result: DragCompletion| {
+                                end.set(if result.is_dropped() {
+                                    "dropped"
+                                } else {
+                                    "cancelled"
+                                })
                             },
                             id: "cg-node",
                             style: "position: absolute; left: {place.x}px; top: {place.y}px; width: 160px; background: #fff; border: 1px solid #333;",
@@ -651,6 +658,7 @@ fn CopyMoveFixture() -> Element {
                 div { style: "display: flex; gap: 16px;",
                     for (label, zone) in [("Palette", PALETTE), ("Stage", STAGE)] {
                         DropZone::<Block> {
+                            key: "{zone.0}",
                             id: zone,
                             allowed_effects: DropEffects::MOVE | DropEffects::COPY,
                             on_drop,
@@ -658,6 +666,7 @@ fn CopyMoveFixture() -> Element {
                             span { "{label}" }
                             for block in zones.read().get(&zone).cloned().unwrap_or_default() {
                                 Draggable::<Block> {
+                                    key: "{block.id}",
                                     payload: block.clone(),
                                     zone,
                                     label: block.name.clone(),
@@ -806,6 +815,7 @@ fn StaleRectsFixture() -> Element {
                     }
                     for i in 0..8u32 {
                         DropZone::<u32> {
+                            key: "{i}",
                             id: ZoneId(3000 + i as u64),
                             on_drop: move |_o: DropOutcome<u32>| landed.set(format!("zone {i}")),
                             class: "stale-zone",
@@ -836,8 +846,8 @@ fn NativeBoundaryFixture() -> Element {
                 },
                 style: "width: 320px; min-height: 80px; border: 2px dashed #999; padding: 12px;",
                 p { "Click to choose files or drop them here" }
-                for name in files.read().clone() {
-                    span { "{name}" }
+                for (ix, name) in files.read().clone().into_iter().enumerate() {
+                    span { key: "{ix}-{name}", "{name}" }
                 }
             }
         }
@@ -863,7 +873,7 @@ fn NativeBoundaryFixture() -> Element {
 }
 
 // --- drop-settle: the ghost glides into the receiving zone on drop -----------
-// DragOverlay { settle: true }: after a successful pointer drop the overlay
+// DragOverlay { settle: SettleConfig::default() }: after a successful pointer drop the overlay
 // must survive the drop (while the zones unlight immediately), glide its
 // center onto the zone's center, and unmount on transitionend. A cancelled
 // drag just vanishes - settle is for completed drops only.
@@ -892,8 +902,7 @@ fn SettleFixture() -> Element {
                 }
                 // Slowed down so the spec can observe the mid-glide ghost.
                 DragOverlay::<u32> {
-                    settle: true,
-                    duration: 600.0,
+                    settle: SettleConfig::new(Duration::from_millis(600)),
                     class: "settle-ghost",
                     style: "width:120px; padding:10px; border:1px solid #339; background:#eef;",
                     "parcel #5"
@@ -949,36 +958,44 @@ fn EdgeFixture() -> Element {
 // path voices, and closures that read a locale signal follow a live switch
 // with no remount - the next phrase speaks the new language.
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Locale {
+    En,
+    Es,
+}
+
 #[component]
 fn VoiceFixture() -> Element {
-    let locale = use_signal(|| "en");
+    let mut locale = use_signal(|| Locale::En);
     use_context_provider(|| DndStrings {
         picked_up: std::rc::Rc::new(move |name| match *locale.peek() {
-            "es" => format!("Recogiste {name}. Usa las flechas, Enter para soltar."),
-            _ => format!("Picked up {name}. Use arrow keys, Enter to drop."),
+            Locale::Es => format!("Recogiste {name}. Usa las flechas, Enter para soltar."),
+            Locale::En => format!("Picked up {name}. Use arrow keys, Enter to drop."),
         }),
         over: std::rc::Rc::new(move |name| match *locale.peek() {
-            "es" => format!("Sobre {name}."),
-            _ => format!("Over {name}."),
+            Locale::Es => format!("Sobre {name}."),
+            Locale::En => format!("Over {name}."),
         }),
         dropped_in: std::rc::Rc::new(move |name| match *locale.peek() {
-            "es" => format!("Soltado en {name}."),
-            _ => format!("Dropped in {name}."),
+            Locale::Es => format!("Soltado en {name}."),
+            Locale::En => format!("Dropped in {name}."),
         }),
         cancelled: std::rc::Rc::new(move || match *locale.peek() {
-            "es" => "Arrastre cancelado.".to_string(),
-            _ => "Drag cancelled.".to_string(),
+            Locale::Es => "Arrastre cancelado.".to_string(),
+            Locale::En => "Drag cancelled.".to_string(),
         }),
         ..Default::default()
     });
-    let mut locale = locale;
     rsx! {
         section {
             h2 { "Localized voice" }
             button {
                 id: "voice-toggle",
                 onclick: move |_| {
-                    let next = if *locale.peek() == "en" { "es" } else { "en" };
+                    let next = match *locale.peek() {
+                        Locale::En => Locale::Es,
+                        Locale::Es => Locale::En,
+                    };
                     locale.set(next);
                 },
                 "toggle language"
@@ -1106,6 +1123,163 @@ fn VirtualFixture() -> Element {
                     "data-window": "{first}..{last}",
                     "data-scrolls": "{scrolls}",
                     "landed: {landed} window: {first}..{last}"
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn InRailReverseFixture() -> Element {
+    let mut items = use_signal(|| vec!["A", "B", "C", "D"]);
+    let list = items();
+    let order = list.join(",");
+    let key_items = list.clone();
+    let render_items = list.clone();
+
+    rsx! {
+        section {
+            h2 { "In-rail direction reversal" }
+            SortableList {
+                id: "inrail-list",
+                len: list.len(),
+                live_preview: true,
+                item_key: move |ix: usize| key_items[ix].to_string(),
+                on_sort: move |ev: SortEvent| {
+                    apply_sort(&mut items.write(), ev);
+                },
+                render: move |ix: usize| {
+                    let label = render_items[ix];
+                    rsx! {
+                        div {
+                            id: "inrail-row-{label}",
+                            style: "height:44px; box-sizing:border-box; padding:10px; \
+                                    border:1px solid #999; background:#fff; user-select:none;",
+                            "{label}"
+                        }
+                    }
+                },
+            }
+            div { id: "inrail-status", "data-order": "{order}", "{order}" }
+        }
+    }
+}
+
+#[component]
+fn SelectionOrderFixture() -> Element {
+    let selection = use_selection::<u32>();
+    let mut landed = use_signal(String::new);
+    let order = SelectionOrder::from(vec![1u32, 2, 3, 4]);
+    let selected = selection
+        .items()
+        .into_iter()
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+
+    rsx! {
+        section {
+            h2 { "SelectionOrder range drag" }
+            DndProvider::<Vec<u32>> {
+                div {
+                    style: "display:flex; flex-direction:column; gap:6px; width:180px;",
+                    for id in [1u32, 2, 3, 4] {
+                        SelectableDraggable::<u32> {
+                            key: "{id}",
+                            item: id,
+                            selection,
+                            ordered: order.clone(),
+                            id: "selorder-{id}",
+                            style: "padding:8px 10px; border:1px solid #bbb; background:#fff; user-select:none;",
+                            "Row {id}"
+                        }
+                    }
+                }
+                DropZone::<Vec<u32>> {
+                    class: "selorder-zone",
+                    on_drop: move |out: DropOutcome<Vec<u32>>| {
+                        let mut got = out.payload;
+                        got.sort_unstable();
+                        landed.set(
+                            got.into_iter()
+                                .map(|n| n.to_string())
+                                .collect::<Vec<_>>()
+                                .join(","),
+                        );
+                    },
+                    style: "width:180px; min-height:48px; margin-top:10px; border:2px dashed #999;",
+                    "Range target"
+                }
+                div {
+                    id: "selorder-status",
+                    "data-selected": "{selected}",
+                    "data-landed": "{landed}",
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn FlipProviderStyleFixture() -> Element {
+    rsx! {
+        section {
+            h2 { "FlipItem sibling style isolation" }
+            DndProvider::<u32> {
+                div {
+                    id: "flip-provider-list",
+                    for ix in 0..4usize {
+                        FlipItem {
+                            key: "{ix}",
+                            epoch: 0usize,
+                            div { id: "flip-prov-{ix}", "Item {ix}" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+struct RenderCell(std::rc::Rc<std::cell::Cell<usize>>);
+impl PartialEq for RenderCell {
+    fn eq(&self, other: &Self) -> bool {
+        std::rc::Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[component]
+fn IsoScrollChild(renders: RenderCell) -> Element {
+    let count = renders.0.get() + 1;
+    renders.0.set(count);
+    rsx! {
+        div {
+            id: "autoscroll-iso-child",
+            "data-renders": "{count}",
+            style: "height:900px; padding:8px;",
+            "Tall content"
+        }
+    }
+}
+
+#[component]
+fn AutoScrollClockIsolationFixture() -> Element {
+    let renders = use_hook(|| RenderCell(std::rc::Rc::new(std::cell::Cell::new(0))));
+    rsx! {
+        section {
+            h2 { "AutoScroll clock isolation" }
+            DndProvider::<u32> {
+                AutoScroll {
+                    id: "autoscroll-iso-box",
+                    style: "margin-top:8px; width:240px; height:160px; overflow-y:auto; border:1px solid #999;",
+                    Draggable::<u32> {
+                        payload: 1u32,
+                        id: "autoscroll-iso-drag",
+                        style: "width:120px; padding:10px; border:1px solid #333; background:#fff; user-select:none;",
+                        "Drag to scroll"
+                    }
+                    IsoScrollChild { renders }
                 }
             }
         }

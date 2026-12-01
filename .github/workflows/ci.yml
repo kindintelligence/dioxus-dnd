@@ -210,7 +210,7 @@ jobs:
         run: npm run test:web
 
       - name: Build the release gallery
-        run: dx build --example gallery --platform web --features web --release --debug-symbols=false --base-path /dioxus-dnd/
+        run: dx build --example gallery --platform web --features web,serde --release --debug-symbols=false --base-path /dioxus-dnd/
 
       - name: Upload browser diagnostics on failure
         if: failure()

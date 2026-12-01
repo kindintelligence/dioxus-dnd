@@ -1,38 +1,57 @@
-//! Drop targets: [`DropZone`], the two-world [`BridgeDropZone`], and the
-//! N-world [`crate::bridge_drop_zone!`] macro, plus the [`ParentZone`]
-//! context marker nested zones discover their parent through.
-
 use dioxus::html::MountedData;
 use dioxus::prelude::*;
 
-use std::rc::Rc;
-
 use crate::core::hooks::{
-    use_bridge_world, use_dnd, use_zone_id, use_zone_registry, BridgeGeometry,
+    is_zone_over, use_bridge_world, use_dnd, use_zone_id, use_zone_registry, zone_pointer,
+    BridgeGeometry,
 };
-use crate::core::registry::{ZonePolicy, ZoneRecord};
-use crate::core::types::{edge_of, DragMode, DropOutcome, EdgeSet, Rect, ZoneId};
+use crate::core::registry::ZonePolicy;
+use crate::core::types::{edge_of, DropOutcome, EdgeSet, ZoneId};
 use crate::core::world::use_joined_window;
 use crate::core::{DropEffects, DropQuery};
 
 /// Context marker a `DropZone` provides so zones nested inside it can
 /// discover their parent - powering hierarchical keyboard traversal with no
 /// configuration.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ParentZone(pub ZoneId);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ParentScope {
+    Provide,
+    Inherit,
+}
+
 #[derive(Clone, Copy, PartialEq)]
-struct LiveParentZone(Signal<ZoneId>);
+struct LiveParent {
+    /// The `ZoneId` placed in `ParentZone` by the same boundary on mount.
+    /// If a nearer ancestor provides `ParentZone` directly without shadowing
+    /// `LiveParentZone`, its id differs from `anchor` and takes precedence.
+    anchor: ZoneId,
+    live: Signal<ZoneId>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct LiveParentZone(Option<LiveParent>);
 
 /// Read the nearest parent zone, including a bridge whose identity can change.
 ///
 /// Public only for `bridge_drop_zone!` expansions in downstream crates.
 #[doc(hidden)]
 pub fn use_parent_zone() -> Option<ZoneId> {
-    let live = try_use_context::<LiveParentZone>();
-    let fixed = try_use_context::<ParentZone>();
-    live.map(|parent| *parent.0.read())
-        .or_else(|| fixed.map(|parent| parent.0))
+    let live = try_use_context::<LiveParentZone>().and_then(|parent| parent.0);
+    let fixed = try_use_context::<ParentZone>().map(|parent| parent.0);
+    match (live, fixed) {
+        (Some(live), Some(fixed_id)) => {
+            if fixed_id != live.anchor {
+                Some(fixed_id)
+            } else {
+                Some(*live.live.read())
+            }
+        }
+        (Some(live), None) => Some(*live.live.read()),
+        (None, fixed) => fixed,
+    }
 }
 
 /// Keyed context boundary used by the exported bridge macro.
@@ -47,44 +66,35 @@ pub fn BridgeParentZoneBoundary(zone_id: ZoneId, children: Element) -> Element {
             live.set(zone_id);
         }
     }));
-    provide_context(LiveParentZone(live));
-    provide_context(ParentZone(zone_id));
+    use_context_provider(|| {
+        LiveParentZone(Some(LiveParent {
+            anchor: zone_id,
+            live,
+        }))
+    });
+    use_context_provider(|| ParentZone(zone_id));
     rsx! { {children} }
 }
 
 #[component]
 fn FixedParentZoneBoundary(zone_id: ZoneId, children: Element) -> Element {
-    provide_context(ParentZone(zone_id));
+    use_context_provider(|| LiveParentZone(None));
+    use_context_provider(|| ParentZone(zone_id));
     rsx! { {children} }
 }
 
-/// A region that accepts drags carrying `T`.
+/// A drop target registered in the provider's [`crate::core::ZoneRegistry`]
+/// for drags carrying `T`.
 ///
-/// Handles the HTML5 boilerplate for you: `preventDefault` on dragover,
-/// enter/leave depth counting (so child elements don't cause hover flicker),
-/// and acceptance filtering.
+/// Sets `data-active="true"` while an acceptable drag is in flight,
+/// `data-over="true"` while hovered (pointer, touch, or keyboard), and - when
+/// `edge` is set - `data-edge="top" | "right" | "bottom" | "left"` during
+/// pointer hover (also reported in [`DropOutcome::edge`]). All attributes are
+/// omitted when inactive.
 ///
-/// Styling hooks: while an acceptable drag is in flight anywhere, the div
-/// carries `data-active="true"` (reveal your drop targets); while that drag
-/// hovers *this* zone it also carries `data-over="true"` (highlight it).
-/// Both are absent otherwise, so presence-based selectors (CSS
-/// `[data-over]`, Tailwind `data-over:ring-2`) work directly. Driven by the
-/// shared context, so they light up for pointer, touch and keyboard drags
-/// alike.
-///
-/// Opting into `edge` adds the closest-edge signal for insertion
-/// indicators: while an acceptable *pointer* drag hovers this zone, the div
-/// also carries `data-edge="top" | "right" | "bottom" | "left"` (the zone
-/// edge nearest the pointer, live on every move - see [`edge_of`]), and the
-/// delivered [`DropOutcome::edge`] records it at release. Style it with
-/// value selectors, e.g. Tailwind
-/// `data-[edge=top]:shadow-[0_-2px_0_0_currentColor]`.
-///
-/// Overlap precedence follows registry order, not browser paint order: among
-/// overlapping acceptable zones, the later record receives the drop. CSS
-/// `z-index`, stacking contexts, and portals are not inspected. Keep registry
-/// and visual order aligned when targets overlap, or avoid the overlap; a
-/// rejecting later record is skipped at release. Replacing a same-id record
+/// Among overlapping acceptable zones, the later registry record wins
+/// regardless of CSS `z-index`, stacking contexts, or portals; rejecting
+/// later records are skipped at release, and replacing a same-id record
 /// retains its slot.
 #[component]
 pub fn DropZone<T: Clone + PartialEq + 'static>(
@@ -94,10 +104,8 @@ pub fn DropZone<T: Clone + PartialEq + 'static>(
     /// Human label for screen-reader announcements ("Over {label}").
     #[props(default)]
     label: Option<String>,
-    /// Return `false` to reject a payload (zone won't highlight or accept it).
-    /// Keep this predicate cheap. Registry queries snapshot their candidates
-    /// before invoking application callbacks, so reentrant registry work does
-    /// not collide with a live signal borrow.
+    /// Return `false` to reject a payload (suppresses highlight and drop).
+    /// Keep cheap; registry queries snapshot candidates before calling it.
     #[props(default)]
     accepts: Option<Callback<T, bool>>,
     /// Rich acceptance predicate with source, effect, input mode, pointer
@@ -108,10 +116,8 @@ pub fn DropZone<T: Clone + PartialEq + 'static>(
     /// compatibility; prefer `DropEffects::STANDARD` for new zones.
     #[props(default)]
     allowed_effects: DropEffects,
-    /// Track the zone edge nearest the pointer: `EdgeSet::Vertical` for
-    /// top/bottom (a vertical stack), `EdgeSet::Horizontal` for left/right,
-    /// `EdgeSet::All` for all four. Renders `data-edge` while hovered and
-    /// fills [`DropOutcome::edge`]. Off (absent, `None`) by default.
+    /// Nearest-edge tracking for `data-edge` during pointer hover and
+    /// [`DropOutcome::edge`] on drop. Disabled (`None`) by default.
     #[props(default)]
     edge: Option<EdgeSet>,
     /// Fired on a successful drop.
@@ -123,12 +129,12 @@ pub fn DropZone<T: Clone + PartialEq + 'static>(
     let zone_id = id.unwrap_or(auto_id);
     let parent = use_parent_zone();
     rsx! {
-        for (keyed_zone_id, keyed_parent) in [(zone_id, parent)] {
+        for keyed_zone_id in [zone_id] {
             DropZoneInstance::<T> {
-                key: "{keyed_zone_id.0}:{keyed_parent:?}",
+                key: "{keyed_zone_id.0}",
                 zone_id: keyed_zone_id,
-                parent: keyed_parent,
-                provide_parent: true,
+                parent,
+                parent_scope: ParentScope::Provide,
                 label: label.clone(),
                 accepts,
                 accepts_query,
@@ -146,7 +152,7 @@ pub fn DropZone<T: Clone + PartialEq + 'static>(
 fn DropZoneInstance<T: Clone + PartialEq + 'static>(
     zone_id: ZoneId,
     parent: Option<ZoneId>,
-    provide_parent: bool,
+    parent_scope: ParentScope,
     label: Option<String>,
     accepts: Option<Callback<T, bool>>,
     accepts_query: Option<Callback<DropQuery<T>, bool>>,
@@ -158,125 +164,73 @@ fn DropZoneInstance<T: Clone + PartialEq + 'static>(
 ) -> Element {
     let dnd = use_dnd::<T>();
     let joined = use_joined_window::<T>();
-    let mut registry = use_zone_registry::<T>();
-    // Nesting is automatic: a DropZone inside another discovers its parent
-    // via context, and provides itself to zones deeper down.
-    // Register with the zone registry so keyboard navigation and pointer
-    // hit-testing can find this zone. Callbacks are stable handles, so
-    // registering once per mount is enough.
-    let registered_label = label.clone();
-    let registration = use_hook(|| {
-        registry.register_with_policy(
-            ZoneRecord {
-                id: zone_id,
-                parent,
-                label: registered_label.clone(),
-                on_drop: Callback::new(move |outcome: DropOutcome<T>| on_drop.call(outcome)),
-                accepts,
-                mounted: None,
-                rect: None,
-            },
-            ZonePolicy {
-                accepts_query,
-                allowed_effects,
-                edge,
-            },
-        )
-    });
-    use_drop(move || {
-        registry.unregister_registration(registration);
-    });
-    let label_for_sync = label.clone();
-    use_effect(use_reactive!(|(label_for_sync)| {
-        registry.sync_label(zone_id, label_for_sync);
-    }));
-    use_effect(use_reactive!(|(parent)| {
-        registry.sync_parent(registration, parent);
-    }));
-    use_effect(use_reactive!(|(
+    let registry = use_zone_registry::<T>();
+    let registered_drop = use_callback(move |outcome: DropOutcome<T>| on_drop.call(outcome));
+    let registration = crate::core::hooks::use_registered_zone(
+        registry,
+        zone_id,
+        parent,
+        label,
+        registered_drop,
         accepts,
-        accepts_query,
-        allowed_effects,
-        edge,
-    )| {
-        registry.sync_policy(
-            registration,
-            accepts,
-            ZonePolicy {
-                accepts_query,
-                allowed_effects,
-                edge,
-            },
-        );
-    }));
+        ZonePolicy {
+            accepts_query,
+            allowed_effects,
+            edge,
+        },
+    );
 
-    let acceptable = move || -> bool {
-        let Some(payload) = dnd.payload() else {
-            return false;
-        };
-        let query = super::delivery::drop_query(&dnd, payload.clone(), dnd.proposed_effect());
-        query.proposed_effect != crate::core::DropEffect::None
-            && accepts.is_none_or(|callback| callback.call(payload.clone()))
-            && accepts_query.is_none_or(|callback| callback.call(query.clone()))
-            && allowed_effects.negotiate(query.proposed_effect).is_some()
+    let dragging = dnd.dragging();
+    let is_over = dragging && is_zone_over(&dnd, joined, zone_id);
+    let is_acceptable = dragging && {
+        let proposed = dnd.proposed_effect();
+        proposed != crate::core::DropEffect::None
+            && allowed_effects.negotiate(proposed).is_some()
+            && match dnd.payload() {
+                Some(payload) => match (accepts, accepts_query) {
+                    (Some(cb), Some(query_cb)) => {
+                        cb.call(payload.clone())
+                            && query_cb.call(super::delivery::drop_query(&dnd, payload, proposed))
+                    }
+                    (Some(cb), None) => cb.call(payload),
+                    (None, Some(query_cb)) => {
+                        query_cb.call(super::delivery::drop_query(&dnd, payload, proposed))
+                    }
+                    (None, None) => true,
+                },
+                None => false,
+            }
     };
-    let is_over = move || match joined {
-        Some(joined) => joined.is_over(zone_id),
-        None => dnd.over() == Some(zone_id),
-    };
-    // Live closest-edge readout while an acceptable pointer drag hovers.
-    // Guards run cheapest-first, and the pointer signal is only read (so
-    // this zone only re-renders per pointer move) once actually hovered
-    // with the prop set.
-    let live_edge = move || -> Option<&'static str> {
-        let set = edge?;
-        if !is_over() || dnd.mode() != DragMode::Pointer || !acceptable() {
+    // Read the pointer signal only after the hover/mode guards so non-hovered
+    // zones do not subscribe to per-move re-renders.
+    let live_edge: Option<&'static str> = edge.and_then(|set| {
+        if !is_over || !is_acceptable || !dnd.mode().is_pointer() {
             return None;
         }
         let r = registry.cached_rect(zone_id)?;
-        let pointer = joined
-            .and_then(|joined| joined.local_pointer())
-            .unwrap_or_else(|| dnd.pointer());
+        let pointer = zone_pointer(&dnd, joined);
         Some(edge_of(pointer, r, set).as_str())
-    };
+    });
     let mut attributes = attributes;
     super::protect_attributes(
         &mut attributes,
         &["data-active", "data-over", "data-edge", "onmounted"],
     );
 
-    let content = if provide_parent {
-        rsx! {
+    let content = match parent_scope {
+        ParentScope::Provide => rsx! {
             FixedParentZoneBoundary { zone_id, {children} }
-        }
-    } else {
-        children
+        },
+        ParentScope::Inherit => children,
     };
 
     rsx! {
         div {
-            "data-active": if dnd.dragging() && acceptable() { "true" },
-            "data-over": if is_over() && acceptable() { "true" },
-            "data-edge": live_edge(),
+            "data-active": if is_acceptable { "true" },
+            "data-over": if is_over && is_acceptable { "true" },
+            "data-edge": live_edge,
             onmounted: move |evt: Event<MountedData>| {
-                let m: Rc<MountedData> = evt.data();
-                let mut registry = registry;
-                registry.set_mounted(registration, m.clone());
-                // Measure immediately, not just at drag start: a zone that
-                // mounts mid-drag (a virtualized list recycling rows under
-                // the pointer) missed the pickup measurement, and the last
-                // scroll ping ran before this row rendered. Hit-testing
-                // must see the zone as soon as it exists.
-                spawn(async move {
-                    if let Ok(r) = m.get_client_rect().await {
-                        registry.set_rect_if_present(registration, Rect::new(
-                            r.origin.x,
-                            r.origin.y,
-                            r.size.width,
-                            r.size.height,
-                        ));
-                    }
-                });
+                crate::core::hooks::mount_and_measure_zone(registry, registration, evt.data());
             },
             ..attributes,
             {content}
@@ -298,12 +252,12 @@ pub(crate) fn FlatDropZone<T: Clone + PartialEq + 'static>(
 ) -> Element {
     let parent = use_parent_zone();
     rsx! {
-        for (keyed_zone_id, keyed_parent) in [(zone_id, parent)] {
+        for keyed_zone_id in [zone_id] {
             DropZoneInstance::<T> {
-                key: "{keyed_zone_id.0}:{keyed_parent:?}",
+                key: "{keyed_zone_id.0}",
                 zone_id: keyed_zone_id,
-                parent: keyed_parent,
-                provide_parent: false,
+                parent,
+                parent_scope: ParentScope::Inherit,
                 label: label.clone(),
                 accepts: None,
                 accepts_query,
@@ -317,28 +271,15 @@ pub(crate) fn FlatDropZone<T: Clone + PartialEq + 'static>(
     }
 }
 
-/// A drop target registered in two payload worlds at once - the bridge
-/// between two coexisting providers (`DndProvider<A>` and `DndProvider<B>`).
+/// A drop target registered in two coexisting payload worlds
+/// (`DndProvider<A>` and `DndProvider<B>`) under one shared `ZoneId`.
 ///
-/// Zone ids are process-global while registries are per-type, so one element
-/// can hold the *same* `ZoneId` in both registries. The element fans its
-/// mounted handle and each measurement into both provider-owned geometry
-/// records. Each world's machinery - hit-testing, `accepts` filtering,
-/// keyboard navigation - then finds the zone independently, and every drop
-/// arrives through its own typed callback: an `A` drag can only reach
-/// `on_drop_a`, a `B` drag only `on_drop_b`. No downcasts, no shared erased
-/// channel.
+/// Prefer a single [`DropZone`] with an enum payload unless two providers
+/// genuinely coexist. For three or more worlds, see
+/// [`crate::bridge_drop_zone!`] or [`use_bridge_world`].
 ///
-/// Reach for this only when two providers genuinely coexist (say, tickets
-/// and teammates as separate features). If one drag world merely carries
-/// several shapes, make the payload an enum and use a plain [`DropZone`].
-/// For more than two worlds, generate a component for your exact type list
-/// with [`crate::bridge_drop_zone!`] - or go lower-level and call
-/// [`use_bridge_world`] once per world yourself.
-///
-/// Styling hooks match `DropZone`: `data-active="true"` while an acceptable
-/// drag from *either* world is in flight, `data-over="true"` while one
-/// hovers this zone.
+/// Sets `data-active="true"` and `data-over="true"` whenever an acceptable
+/// drag from either world qualifies.
 #[component]
 pub fn BridgeDropZone<A: Clone + PartialEq + 'static, B: Clone + PartialEq + 'static>(
     /// Stable identity for this zone, valid in both worlds. Auto-generated
@@ -365,11 +306,11 @@ pub fn BridgeDropZone<A: Clone + PartialEq + 'static, B: Clone + PartialEq + 'st
     let zone_id = id.unwrap_or(auto_id);
     let parent = use_parent_zone();
     rsx! {
-        for (keyed_zone_id, keyed_parent) in [(zone_id, parent)] {
+        for keyed_zone_id in [zone_id] {
             BridgeDropZoneInstance::<A, B> {
-                key: "{keyed_zone_id.0}:{keyed_parent:?}",
+                key: "{keyed_zone_id.0}",
                 zone_id: keyed_zone_id,
-                parent: keyed_parent,
+                parent,
                 label: label.clone(),
                 accepts_a,
                 accepts_b,
@@ -394,12 +335,10 @@ fn BridgeDropZoneInstance<A: Clone + PartialEq + 'static, B: Clone + PartialEq +
     attributes: Vec<Attribute>,
     children: Element,
 ) -> Element {
-    // One unambiguous parent id that resolves in both registries, so nested
-    // zones of either type ascend correctly.
-    provide_context(ParentZone(zone_id));
+    // Shadow any ancestor bridge's `LiveParentZone` so nested zones attach to this zone.
+    use_context_provider(|| LiveParentZone(None));
+    use_context_provider(|| ParentZone(zone_id));
     let geometry = use_hook(BridgeGeometry::default);
-    // One `use_bridge_world` per world: same id and element, independent
-    // provider-owned geometry, each drop through its own typed callback.
     let a = use_bridge_world::<A>(
         zone_id,
         parent,
@@ -424,23 +363,7 @@ fn BridgeDropZoneInstance<A: Clone + PartialEq + 'static, B: Clone + PartialEq +
             "data-active": if a.active || b.active { "true" },
             "data-over": if a.over || b.over { "true" },
             onmounted: move |evt: Event<MountedData>| {
-                let m: Rc<MountedData> = evt.data();
-                geometry.set_mounted(&m);
-                // Same as DropZone: measure at mount so a bridge appearing
-                // mid-drag is immediately hit-testable in both worlds. One
-                // DOM read fans out into both provider-owned registries.
-                let geometry = geometry.clone();
-                spawn(async move {
-                    if let Ok(r) = m.get_client_rect().await {
-                        let rect = Rect::new(
-                            r.origin.x,
-                            r.origin.y,
-                            r.size.width,
-                            r.size.height,
-                        );
-                        geometry.set_rect_if_present(rect);
-                    }
-                });
+                geometry.mount_and_measure(evt.data());
             },
             ..attributes,
             {children}
@@ -448,21 +371,16 @@ fn BridgeDropZoneInstance<A: Clone + PartialEq + 'static, B: Clone + PartialEq +
     }
 }
 
-/// Generate a bridge drop-zone component for **any number** of coexisting
-/// payload worlds - [`BridgeDropZone`]'s recipe, packaged for N > 2 without
-/// `dyn Any` (Rust has no variadic generics, so the component is generated
-/// per concrete type list rather than parameterized over one).
+/// Generates a bridge drop-zone component for N coexisting payload worlds.
 ///
-/// Each `(Type, accepts_prop, on_drop_prop)` row becomes one world: an
-/// optional `accepts_prop: Callback<Type, bool>` filter and a required
-/// `on_drop_prop: EventHandler<DropOutcome<Type>>`. The generated component
-/// also takes the shared `id`/`label` props, forwards extra attributes to
-/// its div, and carries the same styling hooks as [`DropZone`]
-/// (`data-active` / `data-over`, lit by whichever world's drag qualifies).
+/// Each `(Type, accepts_prop, on_drop_prop)` entry registers one world with an
+/// optional `Callback<Type, bool>` filter and required
+/// `EventHandler<DropOutcome<Type>>`. The generated component accepts `id`,
+/// `label`, and forwarded `div` attributes, and sets `data-active`/`data-over`
+/// whenever any world qualifies.
 ///
-/// Requires `use dioxus::prelude::*;` in scope, and an ancestor
-/// `DndProvider` for every listed type. Before reaching for three worlds,
-/// consider whether one provider with an enum payload reads better.
+/// Requires `use dioxus::prelude::*;` in scope and an ancestor `DndProvider`
+/// for each listed type.
 ///
 /// ```text
 /// use dioxus::prelude::*;
@@ -547,24 +465,7 @@ macro_rules! bridge_drop_zone {
                         "data-active": if active { "true" },
                         "data-over": if over { "true" },
                         onmounted: move |evt: Event<::dioxus::html::MountedData>| {
-                            let m = evt.data();
-                            geometry.set_mounted(&m);
-                            // Same as DropZone: measure at mount so a bridge
-                            // appearing mid-drag is immediately hit-testable in
-                            // every world. One DOM read fans out into every
-                            // provider-owned registry.
-                            let geometry = geometry.clone();
-                            spawn(async move {
-                                if let Ok(r) = m.get_client_rect().await {
-                                    let rect = $crate::core::Rect::new(
-                                        r.origin.x,
-                                        r.origin.y,
-                                        r.size.width,
-                                        r.size.height,
-                                    );
-                                    geometry.set_rect_if_present(rect);
-                                }
-                            });
+                            geometry.mount_and_measure(evt.data());
                         },
                         ..attributes,
                         {children}
@@ -581,7 +482,7 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
-    use crate::core::{DndProvider, DragMode, DropEffect, Point};
+    use crate::core::{DndProvider, DropEffect, Point};
 
     #[component]
     fn ProposedEffectProbe() -> Element {
@@ -593,7 +494,7 @@ mod tests {
                 Point::new(10.0, 10.0),
                 Point::default(),
                 DropEffect::Move,
-                DragMode::Pointer,
+                crate::core::DragMode::default(),
             );
             dnd.set_proposed_effect(DropEffect::Copy);
         });
@@ -681,5 +582,197 @@ mod tests {
         phase.set(true);
         dom.mark_dirty(ScopeId::APP);
         dom.render_immediate(&mut dioxus::core::NoOpMutations);
+    }
+
+    #[component]
+    fn CustomParentBoundary(zone_id: ZoneId, children: Element) -> Element {
+        provide_context(ParentZone(zone_id));
+        rsx! { {children} }
+    }
+
+    #[test]
+    fn nested_drop_zones_inside_bridge_parent_boundary_shadow_live_parent() {
+        type ParentLog = Rc<std::cell::RefCell<Vec<(ZoneId, Option<ZoneId>)>>>;
+        let parents: ParentLog = Rc::new(std::cell::RefCell::new(Vec::new()));
+
+        #[derive(Clone, Props)]
+        struct NestingProps {
+            parents: ParentLog,
+        }
+        impl PartialEq for NestingProps {
+            fn eq(&self, other: &Self) -> bool {
+                Rc::ptr_eq(&self.parents, &other.parents)
+            }
+        }
+
+        #[component]
+        fn RecordParents(parents: ParentLog) -> Element {
+            let registry = use_zone_registry::<u8>();
+            let mut out = parents.borrow_mut();
+            out.clear();
+            for id in [ZoneId(20), ZoneId(30), ZoneId(40), ZoneId(50)] {
+                out.push((id, registry.parent_of(id)));
+            }
+            rsx! {}
+        }
+
+        fn nesting_app(props: NestingProps) -> Element {
+            rsx! {
+                DndProvider::<u8> {
+                    DndProvider::<String> {
+                        BridgeParentZoneBoundary { zone_id: ZoneId(10),
+                            DropZone::<u8> { id: ZoneId(20), on_drop: move |_| {},
+                                DropZone::<u8> { id: ZoneId(30), on_drop: move |_| {}, "leaf" }
+                            }
+                            BridgeDropZone::<u8, String> {
+                                id: ZoneId(21),
+                                on_drop_a: move |_| {},
+                                on_drop_b: move |_| {},
+                                DropZone::<u8> { id: ZoneId(40), on_drop: move |_| {}, "bridge-leaf" }
+                            }
+                            CustomParentBoundary { zone_id: ZoneId(22),
+                                DropZone::<u8> { id: ZoneId(50), on_drop: move |_| {}, "custom-leaf" }
+                            }
+                        }
+                        RecordParents { parents: props.parents }
+                    }
+                }
+            }
+        }
+
+        let mut dom = VirtualDom::new_with_props(
+            nesting_app,
+            NestingProps {
+                parents: parents.clone(),
+            },
+        );
+        dom.rebuild_in_place();
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+
+        assert_eq!(
+            parents.borrow().as_slice(),
+            &[
+                (ZoneId(20), Some(ZoneId(10))),
+                (ZoneId(30), Some(ZoneId(20))),
+                (ZoneId(40), Some(ZoneId(21))),
+                (ZoneId(50), Some(ZoneId(22))),
+            ]
+        );
+    }
+
+    #[test]
+    fn drop_zone_evaluates_accepts_once_per_render_and_syncs_parent_without_remounting() {
+        let accepts_calls = Rc::new(Cell::new(0usize));
+        let child_mounts = Rc::new(Cell::new(0usize));
+        let parent_id = Rc::new(Cell::new(ZoneId(100)));
+        let registry_slot = Rc::new(Cell::new(None::<crate::core::ZoneRegistry<u8>>));
+
+        #[derive(Clone, Props)]
+        struct Props {
+            accepts_calls: Rc<Cell<usize>>,
+            child_mounts: Rc<Cell<usize>>,
+            parent_id: Rc<Cell<ZoneId>>,
+            registry_slot: Rc<Cell<Option<crate::core::ZoneRegistry<u8>>>>,
+        }
+        impl PartialEq for Props {
+            fn eq(&self, other: &Self) -> bool {
+                Rc::ptr_eq(&self.accepts_calls, &other.accepts_calls)
+            }
+        }
+
+        #[component]
+        fn ChildCounter(mounts: Rc<Cell<usize>>) -> Element {
+            use_hook(|| mounts.set(mounts.get() + 1));
+            rsx! { "child" }
+        }
+
+        #[component]
+        fn ActiveDrag(
+            zone_parent: ZoneId,
+            accepts_calls: Rc<Cell<usize>>,
+            child_mounts: Rc<Cell<usize>>,
+            registry_slot: Rc<Cell<Option<crate::core::ZoneRegistry<u8>>>>,
+        ) -> Element {
+            let mut dnd = use_dnd::<u8>();
+            let registry = use_zone_registry::<u8>();
+            registry_slot.set(Some(registry));
+            use_hook(move || {
+                dnd.start(
+                    1,
+                    None,
+                    Point::new(10.0, 10.0),
+                    Point::default(),
+                    crate::core::DropEffect::Move,
+                    crate::core::DragMode::default(),
+                );
+                dnd.enter(ZoneId(200));
+            });
+            rsx! {
+                BridgeParentZoneBoundary { zone_id: zone_parent,
+                    DropZone::<u8> {
+                        id: ZoneId(200),
+                        edge: EdgeSet::All,
+                        accepts: move |_: u8| {
+                            accepts_calls.set(accepts_calls.get() + 1);
+                            true
+                        },
+                        on_drop: move |_| {},
+                        ChildCounter { mounts: child_mounts }
+                    }
+                }
+            }
+        }
+
+        fn app(props: Props) -> Element {
+            let zone_parent = props.parent_id.get();
+            rsx! {
+                DndProvider::<u8> {
+                    ActiveDrag {
+                        zone_parent,
+                        accepts_calls: props.accepts_calls,
+                        child_mounts: props.child_mounts,
+                        registry_slot: props.registry_slot,
+                    }
+                }
+            }
+        }
+
+        let mut dom = VirtualDom::new_with_props(
+            app,
+            Props {
+                accepts_calls: accepts_calls.clone(),
+                child_mounts: child_mounts.clone(),
+                parent_id: parent_id.clone(),
+                registry_slot: registry_slot.clone(),
+            },
+        );
+        dom.rebuild_in_place();
+        let registry = registry_slot.get().expect("registry");
+        assert_eq!(
+            accepts_calls.get(),
+            1,
+            "accepts must be called once per render"
+        );
+        assert_eq!(child_mounts.get(), 1);
+        assert_eq!(
+            dom.in_runtime(|| registry.parent_of(ZoneId(200))),
+            Some(ZoneId(100))
+        );
+
+        parent_id.set(ZoneId(101));
+        dom.mark_dirty(ScopeId::APP);
+        for _ in 0..4 {
+            dom.process_events();
+            dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        }
+        assert_eq!(
+            child_mounts.get(),
+            1,
+            "children must not remount on parent change"
+        );
+        assert_eq!(
+            dom.in_runtime(|| registry.parent_of(ZoneId(200))),
+            Some(ZoneId(101))
+        );
     }
 }

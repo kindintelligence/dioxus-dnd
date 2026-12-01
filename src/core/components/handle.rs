@@ -1,14 +1,82 @@
-//! Explicit drag activators and interactive-child escape hatches.
+use std::rc::Rc;
 
+use dioxus::html::MountedData;
 use dioxus::prelude::*;
+
+use crate::core::monitor::CancelReason;
+use crate::core::types::PointerId;
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum PendingActivation {
+    #[default]
+    None,
+    Pointer(PointerId),
+    Keyboard,
+}
+
+#[derive(Clone)]
+pub(crate) enum HandleMount {
+    Unmounted { focus_pending: bool },
+    Mounted(Rc<MountedData>),
+}
+
+impl Default for HandleMount {
+    fn default() -> Self {
+        Self::Unmounted {
+            focus_pending: false,
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct ActivatorContext {
-    pub pointer: Signal<Option<i32>>,
-    pub keyboard: Signal<bool>,
-    /// Ends the draggable's keyboard drag; the handle calls it as focus leaves
-    /// it, which the draggable can't hear (blur doesn't bubble).
-    pub cancel: Callback<crate::core::monitor::CancelReason>,
+    pub pending: CopyValue<PendingActivation>,
+    pub mount: CopyValue<HandleMount>,
+    /// Called on handle blur to end keyboard drags (`blur` does not bubble to the draggable).
+    pub cancel: Callback<CancelReason>,
+}
+
+impl ActivatorContext {
+    pub(crate) fn focus_or_defer(&mut self) {
+        let current = self.mount.read().clone();
+        match current {
+            HandleMount::Mounted(handle) => {
+                spawn(async move {
+                    let _ = handle.set_focus(true).await;
+                });
+            }
+            HandleMount::Unmounted { .. } => {
+                self.mount.set(HandleMount::Unmounted {
+                    focus_pending: true,
+                });
+            }
+        }
+    }
+
+    fn attach_handle(&mut self, handle: Rc<MountedData>) {
+        let should_focus = matches!(
+            &*self.mount.read(),
+            HandleMount::Unmounted {
+                focus_pending: true
+            }
+        );
+        self.mount.set(HandleMount::Mounted(handle.clone()));
+        if should_focus {
+            spawn(async move {
+                let _ = handle.set_focus(true).await;
+            });
+        }
+    }
+
+    fn detach_if_owned(&mut self, mine: &Rc<MountedData>) {
+        if let Ok(mut slot) = self.mount.try_write() {
+            if matches!(&*slot, HandleMount::Mounted(current) if Rc::ptr_eq(current, mine)) {
+                *slot = HandleMount::Unmounted {
+                    focus_pending: false,
+                };
+            }
+        }
+    }
 }
 
 /// An accessible button that activates the nearest handle-only
@@ -21,6 +89,28 @@ pub fn DragHandle(
     children: Element,
 ) -> Element {
     let activator = try_use_context::<ActivatorContext>();
+    let mut own_node = use_hook(|| CopyValue::new(None::<Rc<MountedData>>));
+    use_effect(use_reactive!(|disabled| {
+        let Some(mut context) = activator else {
+            return;
+        };
+        let Some(mine) = own_node.try_read().ok().and_then(|n| n.clone()) else {
+            return;
+        };
+        if disabled {
+            context.detach_if_owned(&mine);
+        } else {
+            context.attach_handle(mine);
+        }
+    }));
+    use_drop(move || {
+        let Some(mine) = own_node.try_read().ok().and_then(|n| n.clone()) else {
+            return;
+        };
+        if let Some(mut context) = activator {
+            context.detach_if_owned(&mine);
+        }
+    });
     super::protect_attributes(
         &mut attributes,
         &[
@@ -28,6 +118,7 @@ pub fn DragHandle(
             "disabled",
             "aria-label",
             "data-dnd-handle",
+            "onmounted",
             "onpointerdown",
             "onkeydown",
             "onblur",
@@ -35,8 +126,13 @@ pub fn DragHandle(
     );
     let style = super::merge_style_invariant_last(
         &mut attributes,
-        "touch-action: none; user-select: none;",
-        &["touch-action", "user-select"],
+        "touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;",
+        &[
+            "touch-action",
+            "user-select",
+            "-webkit-user-select",
+            "-webkit-touch-callout",
+        ],
     );
     rsx! {
         button {
@@ -45,26 +141,33 @@ pub fn DragHandle(
             aria_label: label,
             "data-dnd-handle": "true",
             style,
+            onmounted: move |evt: Event<MountedData>| {
+                let m: Rc<MountedData> = evt.data();
+                own_node.set(Some(m.clone()));
+                if let Some(mut context) = activator {
+                    if !disabled {
+                        context.attach_handle(m);
+                    }
+                }
+            },
             onpointerdown: move |event: PointerEvent| {
                 if !super::primary_press(&event) {
                     return;
                 }
-                if let Some(context) = activator.filter(|_| !disabled) {
-                    let mut pointer = context.pointer;
-                    pointer.set(Some(event.pointer_id()));
+                if let Some(mut context) = activator.filter(|_| !disabled) {
+                    context
+                        .pending
+                        .set(PendingActivation::Pointer(PointerId(event.pointer_id())));
                 }
             },
             onkeydown: move |_| {
-                if let Some(context) = activator.filter(|_| !disabled) {
-                    let mut keyboard = context.keyboard;
-                    keyboard.set(true);
+                if let Some(mut context) = activator.filter(|_| !disabled) {
+                    context.pending.set(PendingActivation::Keyboard);
                 }
             },
-            // Focus leaving the handle ends a keyboard drag it began, as
-            // Escape does: Tab away and the item goes back.
             onblur: move |_| {
                 if let Some(context) = activator {
-                    context.cancel.call(crate::core::monitor::CancelReason::User);
+                    context.cancel.call(CancelReason::User);
                 }
             },
             ..attributes,
@@ -74,9 +177,9 @@ pub fn DragHandle(
 }
 
 /// Stop pointer and keyboard events in an interactive subtree from
-/// activating a surface-driven draggable, and give its text back the
-/// selection a draggable turns off (`user-select: none` is inherited, which
-/// breaks selecting in a field and typing in `contenteditable`).
+/// activating a surface-driven draggable, and restore text selection inside
+/// it (`user-select: none` is inherited from the draggable, which otherwise
+/// blocks selecting in inputs and editing `contenteditable`).
 #[component]
 pub fn NoDrag(
     #[props(extends = span, extends = GlobalAttributes)] attributes: Vec<Attribute>,

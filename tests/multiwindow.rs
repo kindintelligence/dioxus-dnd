@@ -69,7 +69,7 @@ fn window_a_settling() -> Element {
                 on_drop: move |o: DropOutcome<String>| log_drop("A", &o),
                 "zone-a"
             }
-            DragOverlay::<String> { settle: true, "GHOST" }
+            DragOverlay::<String> { settle: SettleConfig::default(), "GHOST" }
         }
     }
 }
@@ -128,8 +128,7 @@ fn window_b_with_query_policy() -> Element {
                 accepts_query: move |query: DropQuery<String>| {
                     query.source == Some(ZONE_A1)
                         && query.proposed_effect == DropEffect::Copy
-                        && query.mode == DragMode::Pointer
-                        && query.pointer_kind == PointerKind::Mouse
+                        && query.mode == DragMode::Pointer(PointerKind::Mouse)
                         && query.drag_id.is_some()
                 },
                 on_drop: move |o: DropOutcome<String>| log_drop("B", &o),
@@ -229,7 +228,7 @@ fn window_b_settling() -> Element {
                 on_drop: move |o: DropOutcome<String>| log_drop("B", &o),
                 "zone-b"
             }
-            DragOverlay::<String> { settle: true, "GHOST" }
+            DragOverlay::<String> { settle: SettleConfig::default(), "GHOST" }
         }
     }
 }
@@ -277,7 +276,7 @@ fn window_b_duplicate_id() -> Element {
 fn window_c_settling() -> Element {
     rsx! {
         DndProvider::<String> {
-            DragOverlay::<String> { settle: true, "GHOST" }
+            DragOverlay::<String> { settle: SettleConfig::default(), "GHOST" }
         }
     }
 }
@@ -328,7 +327,7 @@ fn ReplacementDragZone() -> Element {
                     Point::new(10.0, 10.0),
                     Point::default(),
                     DropEffect::Move,
-                    DragMode::Pointer,
+                    DragMode::Pointer(PointerKind::Mouse),
                 );
                 joined.world.begin_from(joined.key);
             },
@@ -371,14 +370,18 @@ fn two_windows_from(a_app: fn() -> Element, b_app: fn() -> Element) -> TwoWindow
     assert_eq!(windows.len(), 2, "both providers joined");
     let (rec_a, rec_b) = (windows[0], windows[1]);
     dom_a.in_runtime(|| {
-        rec_a
-            .geometry
-            .set(Point::new(0.0, 0.0), (800.0, 600.0), 1.0);
+        rec_a.geometry.set(
+            GlobalPoint::new(0.0, 0.0),
+            Size::new(800.0, 600.0),
+            ScaleFactor::new(1.0),
+        );
     });
     dom_b.in_runtime(|| {
-        rec_b
-            .geometry
-            .set(Point::new(1000.0, 0.0), (800.0, 600.0), 2.0);
+        rec_b.geometry.set(
+            GlobalPoint::new(1000.0, 0.0),
+            Size::new(800.0, 600.0),
+            ScaleFactor::new(2.0),
+        );
     });
 
     let sim = drag_sim::<String>();
@@ -430,7 +433,7 @@ fn drag_crosses_from_a_into_b_and_drops_in_b_local_coords() {
     // Release delivers in B, with client coords in B's OWN space.
     assert_eq!(sim.release(&tw.dom_a), Some(ZONE_B1));
     assert!(!sim.dragging(&tw.dom_a));
-    assert_eq!(sim.completions(&tw.dom_a), vec![true]);
+    assert_eq!(sim.completions(&tw.dom_a), vec![DragCompletion::Dropped]);
     DROPS.with_borrow(|d| {
         assert_eq!(d.len(), 1);
         let (tag, payload, to, client) = &d[0];
@@ -494,9 +497,11 @@ fn overlapping_windows_resolve_to_the_most_recently_focused() {
     // moved to (100, 100)... keep it simple: same scale for this test).
     let rec_b = tw.dom_a.in_runtime(|| tw.world.record(tw.key_b)).unwrap();
     tw.dom_b.in_runtime(|| {
-        rec_b
-            .geometry
-            .set(Point::new(100.0, 100.0), (800.0, 600.0), 1.0);
+        rec_b.geometry.set(
+            GlobalPoint::new(100.0, 100.0),
+            Size::new(800.0, 600.0),
+            ScaleFactor::new(1.0),
+        );
     });
     // Re-place B's zone so it contains B-local (300, 100) = global (400, 200).
     sim.place_in(
@@ -572,7 +577,7 @@ fn origin_window_closing_aborts_its_drag() {
             Point::new(10.0, 10.0),
             Point::default(),
             DropEffect::Move,
-            DragMode::Pointer,
+            DragMode::Pointer(PointerKind::Mouse),
         );
         world.begin_from(key_b);
     });
@@ -632,7 +637,7 @@ fn cross_window_settle_presents_in_the_receiving_window() {
     assert!(tw.dom_a.in_runtime(|| ctx.settling().is_some()));
     assert_eq!(tw.world.settling_in(), Some(tw.key_b));
     assert!(tw.dom_a.in_runtime(|| ctx.payload().is_some()));
-    assert_eq!(sim.completions(&tw.dom_a), vec![true]);
+    assert_eq!(sim.completions(&tw.dom_a), vec![DragCompletion::Dropped]);
 
     // The RECEIVING window presents the glide.
     rerender_both(&mut tw);
@@ -666,7 +671,7 @@ fn cancelling_a_committed_cross_window_settle_only_finishes_its_visual_phase() {
     tw.dom_a.in_runtime(|| tw.world.cancel_drag());
 
     TERMINALS.with_borrow(|events| assert_eq!(events.as_slice(), ["dropped"]));
-    assert_eq!(sim.completions(&tw.dom_a), vec![true]);
+    assert_eq!(sim.completions(&tw.dom_a), vec![DragCompletion::Dropped]);
     assert!(tw
         .dom_a
         .in_runtime(|| tw.world.context().payload().is_none()));
@@ -694,19 +699,25 @@ fn only_the_elected_window_can_finish_a_world_settle() {
     assert_eq!(windows.len(), 3);
     let (rec_a, rec_b, rec_c) = (windows[0], windows[1], windows[2]);
     dom_a.in_runtime(|| {
-        rec_a
-            .geometry
-            .set(Point::new(0.0, 0.0), (800.0, 600.0), 1.0)
+        rec_a.geometry.set(
+            GlobalPoint::new(0.0, 0.0),
+            Size::new(800.0, 600.0),
+            ScaleFactor::new(1.0),
+        )
     });
     dom_b.in_runtime(|| {
-        rec_b
-            .geometry
-            .set(Point::new(1000.0, 0.0), (800.0, 600.0), 2.0)
+        rec_b.geometry.set(
+            GlobalPoint::new(1000.0, 0.0),
+            Size::new(800.0, 600.0),
+            ScaleFactor::new(2.0),
+        )
     });
     dom_c.in_runtime(|| {
-        rec_c
-            .geometry
-            .set(Point::new(2000.0, 0.0), (400.0, 400.0), 1.0)
+        rec_c.geometry.set(
+            GlobalPoint::new(2000.0, 0.0),
+            Size::new(400.0, 400.0),
+            ScaleFactor::new(1.0),
+        )
     });
     let mut sim = drag_sim::<String>();
     sim.place(&dom_a, ZONE_A1, Rect::new(0.0, 100.0, 200.0, 80.0));
@@ -774,7 +785,7 @@ fn custom_world_settle_claim_and_finish_keep_metadata_coherent() {
             Point::new(100.0, 140.0),
             Point::default(),
             DropEffect::Move,
-            DragMode::Pointer,
+            DragMode::Pointer(PointerKind::Mouse),
         );
         tw.world.begin_from(tw.key_a);
         tw.world.claim_settle(tw.key_b);
@@ -801,7 +812,7 @@ fn claimless_legacy_settle_cannot_outlive_its_origin_window() {
             Point::new(100.0, 140.0),
             Point::default(),
             DropEffect::Move,
-            DragMode::Pointer,
+            DragMode::Pointer(PointerKind::Mouse),
         );
         tw.world.begin_from(tw.key_a);
         assert!(ctx
@@ -828,9 +839,11 @@ fn world_creator_closing_first_leaves_survivors_fully_functional() {
     dom_b.rebuild_in_place();
     let rec_b = dom_b.in_runtime(|| world.windows())[1];
     dom_b.in_runtime(|| {
-        rec_b
-            .geometry
-            .set(Point::new(1000.0, 0.0), (800.0, 600.0), 2.0);
+        rec_b.geometry.set(
+            GlobalPoint::new(1000.0, 0.0),
+            Size::new(800.0, 600.0),
+            ScaleFactor::new(2.0),
+        );
     });
     let sim = drag_sim::<String>(); // B's probe mounted last
     sim.place(&dom_b, ZONE_B1, Rect::new(50.0, 50.0, 100.0, 100.0));
@@ -865,7 +878,7 @@ fn host_side_tracking_drives_the_drag_where_webviews_are_blind() {
     // zone (global (1200,200) = B-local (100,100)) the shared state
     // updates exactly as webview moves would have.
     tw.dom_a
-        .in_runtime(|| tw.world.track_global(Point::new(1200.0, 200.0)));
+        .in_runtime(|| tw.world.track_global(GlobalPoint::new(1200.0, 200.0)));
     assert_eq!(sim.over(&tw.dom_a), Some(ZONE_B1));
     rerender_both(&mut tw);
     assert!(dioxus_ssr::render(&tw.dom_b).contains("data-over"));
@@ -877,7 +890,7 @@ fn host_side_tracking_drives_the_drag_where_webviews_are_blind() {
 
     // Over dead space: hover clears, drag continues.
     tw.dom_a
-        .in_runtime(|| tw.world.track_global(Point::new(5000.0, 5000.0)));
+        .in_runtime(|| tw.world.track_global(GlobalPoint::new(5000.0, 5000.0)));
     assert_eq!(sim.over(&tw.dom_a), None);
     assert!(sim.dragging(&tw.dom_a));
 
@@ -885,10 +898,16 @@ fn host_side_tracking_drives_the_drag_where_webviews_are_blind() {
     // the glue completes the drop at that global position.
     let dropped = tw
         .dom_b
-        .in_runtime(|| tw.world.drop_at_global(Point::new(1200.0, 200.0)));
-    assert_eq!(dropped, Some(ZONE_B1));
+        .in_runtime(|| tw.world.drop_at_global(GlobalPoint::new(1200.0, 200.0)));
+    assert_eq!(
+        dropped,
+        Some(ZoneLocation {
+            window: tw.key_b,
+            zone: ZONE_B1,
+        })
+    );
     assert!(!sim.dragging(&tw.dom_a));
-    assert_eq!(sim.completions(&tw.dom_a), vec![true]);
+    assert_eq!(sim.completions(&tw.dom_a), vec![DragCompletion::Dropped]);
     DROPS.with_borrow(|d| {
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].0, "B");
@@ -899,22 +918,28 @@ fn host_side_tracking_drives_the_drag_where_webviews_are_blind() {
     // after the host already delivered is a harmless no-op.
     assert_eq!(sim.release(&tw.dom_a), None);
     DROPS.with_borrow(|d| assert_eq!(d.len(), 1));
-    assert_eq!(sim.completions(&tw.dom_a), vec![true]);
+    assert_eq!(sim.completions(&tw.dom_a), vec![DragCompletion::Dropped]);
 
     // A repeated host echo is inert too.
     let host_echo = tw
         .dom_a
-        .in_runtime(|| tw.world.drop_at_global(Point::new(1200.0, 200.0)));
+        .in_runtime(|| tw.world.drop_at_global(GlobalPoint::new(1200.0, 200.0)));
     assert_eq!(host_echo, None);
     DROPS.with_borrow(|d| assert_eq!(d.len(), 1));
-    assert_eq!(sim.completions(&tw.dom_a), vec![true]);
+    assert_eq!(sim.completions(&tw.dom_a), vec![DragCompletion::Dropped]);
 
     // Host completion retired the source generation, so the same source can
     // immediately begin another gesture.
     sim.pick_up(&tw.dom_a, "card-again".to_string());
     assert!(sim.dragging(&tw.dom_a));
     tw.dom_a.in_runtime(|| tw.world.cancel_drag());
-    assert_eq!(sim.completions(&tw.dom_a), vec![true, false]);
+    assert_eq!(
+        sim.completions(&tw.dom_a),
+        vec![
+            DragCompletion::Dropped,
+            DragCompletion::Cancelled(CancelReason::User),
+        ]
+    );
 }
 
 #[test]
@@ -926,12 +951,15 @@ fn host_drive_uses_the_complete_drop_query_and_effect_policy() {
         .in_runtime(|| tw.world.update_modifiers(Modifiers::CONTROL));
 
     tw.dom_a
-        .in_runtime(|| tw.world.track_global(Point::new(1200.0, 200.0)));
+        .in_runtime(|| tw.world.track_global(GlobalPoint::new(1200.0, 200.0)));
     assert_eq!(sim.over(&tw.dom_a), Some(ZONE_B1));
     assert_eq!(
         tw.dom_b
-            .in_runtime(|| tw.world.drop_at_global(Point::new(1200.0, 200.0))),
-        Some(ZONE_B1)
+            .in_runtime(|| tw.world.drop_at_global(GlobalPoint::new(1200.0, 200.0))),
+        Some(ZoneLocation {
+            window: tw.key_b,
+            zone: ZONE_B1,
+        })
     );
     EFFECTS.with_borrow(|effects| assert_eq!(effects.as_slice(), &[DropEffect::Copy]));
 }
@@ -945,10 +973,13 @@ fn host_release_honors_the_receiving_providers_recovery_radius() {
     // B-local (160, 100), ten CSS px beyond a zone ending at x=150.
     assert_eq!(
         tw.dom_b
-            .in_runtime(|| tw.world.drop_at_global(Point::new(1320.0, 200.0))),
+            .in_runtime(|| tw.world.drop_at_global(GlobalPoint::new(1320.0, 200.0))),
         None
     );
-    assert_eq!(sim.completions(&tw.dom_a), vec![false]);
+    assert_eq!(
+        sim.completions(&tw.dom_a),
+        vec![DragCompletion::Cancelled(CancelReason::NoTarget)]
+    );
     DROPS.with_borrow(|drops| assert!(drops.is_empty()));
 }
 
@@ -983,7 +1014,7 @@ fn kill_switch_makes_host_drive_inert_and_reversible() {
     // Host drive is inert at the world boundary, not merely unpolled: even
     // a custom host calling `track_global` directly moves nothing.
     tw.dom_a
-        .in_runtime(|| tw.world.track_global(Point::new(1200.0, 200.0)));
+        .in_runtime(|| tw.world.track_global(GlobalPoint::new(1200.0, 200.0)));
     assert_eq!(sim.over(&tw.dom_a), None);
     rerender_both(&mut tw);
     assert!(!dioxus_ssr::render(&tw.dom_b).contains("data-over"));
@@ -992,7 +1023,7 @@ fn kill_switch_makes_host_drive_inert_and_reversible() {
     // the origin webview's own event paths.
     let dropped = tw
         .dom_b
-        .in_runtime(|| tw.world.drop_at_global(Point::new(1200.0, 200.0)));
+        .in_runtime(|| tw.world.drop_at_global(GlobalPoint::new(1200.0, 200.0)));
     assert_eq!(dropped, None);
     assert!(sim.dragging(&tw.dom_a));
     DROPS.with_borrow(|d| assert!(d.is_empty()));
@@ -1008,12 +1039,18 @@ fn kill_switch_makes_host_drive_inert_and_reversible() {
     tw.dom_a.in_runtime(|| tw.world.set_bridging(true));
     sim.pick_up(&tw.dom_a, "card-2".to_string());
     tw.dom_a
-        .in_runtime(|| tw.world.track_global(Point::new(1200.0, 200.0)));
+        .in_runtime(|| tw.world.track_global(GlobalPoint::new(1200.0, 200.0)));
     assert_eq!(sim.over(&tw.dom_a), Some(ZONE_B1));
     let dropped = tw
         .dom_b
-        .in_runtime(|| tw.world.drop_at_global(Point::new(1200.0, 200.0)));
-    assert_eq!(dropped, Some(ZONE_B1));
+        .in_runtime(|| tw.world.drop_at_global(GlobalPoint::new(1200.0, 200.0)));
+    assert_eq!(
+        dropped,
+        Some(ZoneLocation {
+            window: tw.key_b,
+            zone: ZONE_B1,
+        })
+    );
     DROPS.with_borrow(|d| assert_eq!(d.len(), 2));
 }
 
@@ -1025,14 +1062,14 @@ fn local_completion_is_idempotent_with_a_late_host_echo() {
     sim.pick_up(&tw.dom_a, "card".to_string());
     sim.move_to(&tw.dom_a, Point::new(1200.0, 200.0));
     assert_eq!(sim.release(&tw.dom_a), Some(ZONE_B1));
-    assert_eq!(sim.completions(&tw.dom_a), vec![true]);
+    assert_eq!(sim.completions(&tw.dom_a), vec![DragCompletion::Dropped]);
     DROPS.with_borrow(|drops| assert_eq!(drops.len(), 1));
 
     let host_echo = tw
         .dom_a
-        .in_runtime(|| tw.world.drop_at_global(Point::new(1200.0, 200.0)));
+        .in_runtime(|| tw.world.drop_at_global(GlobalPoint::new(1200.0, 200.0)));
     assert_eq!(host_echo, None);
-    assert_eq!(sim.completions(&tw.dom_a), vec![true]);
+    assert_eq!(sim.completions(&tw.dom_a), vec![DragCompletion::Dropped]);
     DROPS.with_borrow(|drops| assert_eq!(drops.len(), 1));
 }
 
@@ -1056,10 +1093,16 @@ fn foreign_and_host_releases_fall_through_overlapping_rejector() {
     sim.pick_up(&tw.dom_a, "host".to_string());
     assert_eq!(
         tw.dom_b
-            .in_runtime(|| tw.world.drop_at_global(Point::new(1200.0, 200.0))),
-        Some(ZONE_B1)
+            .in_runtime(|| tw.world.drop_at_global(GlobalPoint::new(1200.0, 200.0))),
+        Some(ZoneLocation {
+            window: tw.key_b,
+            zone: ZONE_B1,
+        })
     );
-    assert_eq!(sim.completions(&tw.dom_a), vec![true, true]);
+    assert_eq!(
+        sim.completions(&tw.dom_a),
+        vec![DragCompletion::Dropped, DragCompletion::Dropped]
+    );
     DROPS.with_borrow(|drops| {
         assert_eq!(drops.len(), 2);
         assert!(drops.iter().all(|drop| drop.2 == ZONE_B1));
@@ -1076,7 +1119,7 @@ fn receiver_reads_the_host_pointer_in_its_own_coordinate_space() {
     // edge. In origin-local coordinates y=102 would choose the bottom edge
     // of B's (50..150) rect, so this distinguishes the coordinate spaces.
     tw.dom_a
-        .in_runtime(|| tw.world.track_global(Point::new(1200.0, 102.0)));
+        .in_runtime(|| tw.world.track_global(GlobalPoint::new(1200.0, 102.0)));
     let rec_b = tw.world.record(tw.key_b).unwrap();
     let joined_b = JoinedWindow {
         world: tw.world,
@@ -1106,14 +1149,18 @@ fn receiver_tree_intent_uses_the_receiver_local_pointer() {
     let windows = world.windows();
     let (rec_a, rec_b) = (windows[0], windows[1]);
     dom_a.in_runtime(|| {
-        rec_a
-            .geometry
-            .set(Point::new(0.0, 0.0), (800.0, 600.0), 1.0)
+        rec_a.geometry.set(
+            GlobalPoint::new(0.0, 0.0),
+            Size::new(800.0, 600.0),
+            ScaleFactor::new(1.0),
+        )
     });
     dom_b.in_runtime(|| {
-        rec_b
-            .geometry
-            .set(Point::new(1000.0, 0.0), (800.0, 600.0), 2.0)
+        rec_b.geometry.set(
+            GlobalPoint::new(1000.0, 0.0),
+            Size::new(800.0, 600.0),
+            ScaleFactor::new(2.0),
+        )
     });
     let tree_zone = dom_b.in_runtime(|| rec_b.registry.records()[0].id);
     let mut sim = drag_sim::<String>();
@@ -1127,7 +1174,7 @@ fn receiver_tree_intent_uses_the_receiver_local_pointer() {
 
     // B-local y=51 is in the row's top quarter. The origin-local y=102
     // would resolve to the middle band and incorrectly report `into`.
-    dom_a.in_runtime(|| world.track_global(Point::new(1200.0, 102.0)));
+    dom_a.in_runtime(|| world.track_global(GlobalPoint::new(1200.0, 102.0)));
     rerender(&mut dom_b);
     let html = dioxus_ssr::render(&dom_b);
     assert!(
@@ -1145,8 +1192,11 @@ fn host_drop_applies_live_modifiers_and_resets_them_per_drag() {
         .in_runtime(|| tw.world.update_modifiers(Modifiers::CONTROL));
     assert_eq!(
         tw.dom_b
-            .in_runtime(|| tw.world.drop_at_global(Point::new(1200.0, 200.0))),
-        Some(ZONE_B1)
+            .in_runtime(|| tw.world.drop_at_global(GlobalPoint::new(1200.0, 200.0))),
+        Some(ZoneLocation {
+            window: tw.key_b,
+            zone: ZONE_B1,
+        })
     );
 
     sim.pick_up(&tw.dom_a, "card-2".to_string());
@@ -1154,15 +1204,21 @@ fn host_drop_applies_live_modifiers_and_resets_them_per_drag() {
         .in_runtime(|| tw.world.update_modifiers(Modifiers::ALT));
     assert_eq!(
         tw.dom_b
-            .in_runtime(|| tw.world.drop_at_global(Point::new(1200.0, 200.0))),
-        Some(ZONE_B1)
+            .in_runtime(|| tw.world.drop_at_global(GlobalPoint::new(1200.0, 200.0))),
+        Some(ZoneLocation {
+            window: tw.key_b,
+            zone: ZONE_B1,
+        })
     );
 
     sim.pick_up(&tw.dom_a, "card-3".to_string());
     assert_eq!(
         tw.dom_b
-            .in_runtime(|| tw.world.drop_at_global(Point::new(1200.0, 200.0))),
-        Some(ZONE_B1)
+            .in_runtime(|| tw.world.drop_at_global(GlobalPoint::new(1200.0, 200.0))),
+        Some(ZoneLocation {
+            window: tw.key_b,
+            zone: ZONE_B1,
+        })
     );
     EFFECTS.with_borrow(|effects| {
         assert_eq!(
@@ -1186,8 +1242,11 @@ fn host_drive_cannot_hijack_a_keyboard_world_drag() {
             DragMode::Keyboard,
         );
         tw.world.begin_from(tw.key_a);
-        tw.world.track_global(Point::new(1200.0, 200.0));
-        assert_eq!(tw.world.drop_at_global(Point::new(1200.0, 200.0)), None);
+        tw.world.track_global(GlobalPoint::new(1200.0, 200.0));
+        assert_eq!(
+            tw.world.drop_at_global(GlobalPoint::new(1200.0, 200.0)),
+            None
+        );
     });
     assert!(ctx.dragging());
     assert_eq!(ctx.pointer(), Point::new(11.0, 12.0));
@@ -1208,10 +1267,13 @@ fn source_success_is_committed_before_receiver_user_code() {
 
     assert_eq!(
         tw.dom_b
-            .in_runtime(|| tw.world.drop_at_global(Point::new(1200.0, 200.0))),
-        Some(ZONE_B1)
+            .in_runtime(|| tw.world.drop_at_global(GlobalPoint::new(1200.0, 200.0))),
+        Some(ZoneLocation {
+            window: tw.key_b,
+            zone: ZONE_B1,
+        })
     );
-    assert_eq!(sim.completions(&tw.dom_a), vec![true]);
+    assert_eq!(sim.completions(&tw.dom_a), vec![DragCompletion::Dropped]);
     assert_eq!(tw.world.drag_session(), None);
 }
 
@@ -1223,10 +1285,13 @@ fn receiver_started_drag_does_not_inherit_finalized_source_session() {
 
     assert_eq!(
         tw.dom_b
-            .in_runtime(|| tw.world.drop_at_global(Point::new(1200.0, 200.0))),
-        Some(ZONE_B1)
+            .in_runtime(|| tw.world.drop_at_global(GlobalPoint::new(1200.0, 200.0))),
+        Some(ZoneLocation {
+            window: tw.key_b,
+            zone: ZONE_B1,
+        })
     );
-    assert_eq!(sim.completions(&tw.dom_a), vec![true]);
+    assert_eq!(sim.completions(&tw.dom_a), vec![DragCompletion::Dropped]);
     assert_eq!(tw.world.context().payload().as_deref(), Some("replacement"));
     assert!(tw.world.context().dragging());
     assert_eq!(tw.world.origin_window(), Some(tw.key_b));
@@ -1240,19 +1305,21 @@ fn ineligible_window_is_excluded_without_losing_geometry() {
     let rec_a = tw.world.record(tw.key_a).unwrap();
     let rec_b = tw.world.record(tw.key_b).unwrap();
     tw.dom_b.in_runtime(|| {
-        rec_b
-            .geometry
-            .set(Point::new(0.0, 0.0), (800.0, 600.0), 1.0);
+        rec_b.geometry.set(
+            GlobalPoint::new(0.0, 0.0),
+            Size::new(800.0, 600.0),
+            ScaleFactor::new(1.0),
+        );
         rec_b.geometry.mark_focused();
     });
-    let point = Point::new(100.0, 100.0);
+    let point = GlobalPoint::new(100.0, 100.0);
     assert_eq!(tw.world.window_under(point).map(|r| r.key), Some(tw.key_b));
 
     tw.dom_b.in_runtime(|| rec_b.geometry.set_eligible(false));
     assert!(!tw.dom_b.in_runtime(|| rec_b.geometry.live()));
     assert_eq!(tw.world.window_under(point).map(|r| r.key), Some(tw.key_a));
     assert_eq!(
-        rec_b.geometry.to_client(Point::new(100.0, 100.0)),
+        rec_b.geometry.to_client(GlobalPoint::new(100.0, 100.0)),
         Some(Point::new(100.0, 100.0)),
         "ineligibility must retain the last geometry"
     );
@@ -1287,14 +1354,18 @@ fn duplicate_zone_ids_are_qualified_by_window() {
     let windows = world.windows();
     let (rec_a, rec_b) = (windows[0], windows[1]);
     dom_a.in_runtime(|| {
-        rec_a
-            .geometry
-            .set(Point::new(0.0, 0.0), (800.0, 600.0), 1.0)
+        rec_a.geometry.set(
+            GlobalPoint::new(0.0, 0.0),
+            Size::new(800.0, 600.0),
+            ScaleFactor::new(1.0),
+        )
     });
     dom_b.in_runtime(|| {
-        rec_b
-            .geometry
-            .set(Point::new(1000.0, 0.0), (800.0, 600.0), 2.0)
+        rec_b.geometry.set(
+            GlobalPoint::new(1000.0, 0.0),
+            Size::new(800.0, 600.0),
+            ScaleFactor::new(2.0),
+        )
     });
     let mut sim = drag_sim::<String>();
     sim.place(&dom_a, ZONE_A1, Rect::new(0.0, 100.0, 200.0, 80.0));
@@ -1340,7 +1411,7 @@ fn duplicate_zone_ids_are_qualified_by_window() {
     assert!(dioxus_ssr::render(&dom_b).contains("data-over"));
 
     assert_eq!(sim.release(&dom_a), Some(ZONE_A1));
-    assert_eq!(sim.completions(&dom_a), vec![true]);
+    assert_eq!(sim.completions(&dom_a), vec![DragCompletion::Dropped]);
     DROPS.with_borrow(|drops| {
         assert_eq!(drops.len(), 1);
         assert_eq!(drops[0].0, "B", "qualified registry must receive the drop");
@@ -1356,12 +1427,18 @@ fn host_side_drop_outside_every_window_cancels() {
     assert_eq!(tw.world.origin_window(), tw.sim.window_key());
     let dropped = tw
         .dom_a
-        .in_runtime(|| tw.world.drop_at_global(Point::new(5000.0, 5000.0)));
+        .in_runtime(|| tw.world.drop_at_global(GlobalPoint::new(5000.0, 5000.0)));
     assert_eq!(dropped, None);
     assert!(!sim.dragging(&tw.dom_a));
-    assert_eq!(sim.completions(&tw.dom_a), vec![false]);
+    assert_eq!(
+        sim.completions(&tw.dom_a),
+        vec![DragCompletion::Cancelled(CancelReason::NoTarget)]
+    );
     tw.dom_a.in_runtime(|| tw.world.cancel_drag());
-    assert_eq!(sim.completions(&tw.dom_a), vec![false]);
+    assert_eq!(
+        sim.completions(&tw.dom_a),
+        vec![DragCompletion::Cancelled(CancelReason::NoTarget)]
+    );
     DROPS.with_borrow(|d| assert!(d.is_empty()));
 
     // The cancelled source is immediately reusable, and the replacement
@@ -1369,7 +1446,13 @@ fn host_side_drop_outside_every_window_cancels() {
     sim.pick_up(&tw.dom_a, "card-again".to_string());
     assert!(sim.dragging(&tw.dom_a));
     tw.dom_a.in_runtime(|| tw.world.cancel_drag());
-    assert_eq!(sim.completions(&tw.dom_a), vec![false, false]);
+    assert_eq!(
+        sim.completions(&tw.dom_a),
+        vec![
+            DragCompletion::Cancelled(CancelReason::NoTarget),
+            DragCompletion::Cancelled(CancelReason::User),
+        ]
+    );
 }
 
 #[test]
@@ -1391,4 +1474,306 @@ fn without_geometry_the_world_degrades_to_single_window_drags() {
     assert_eq!(sim.release(&dom_a), Some(ZONE_A1));
     DROPS.with_borrow(|d| assert_eq!(d[0].0, "A"));
     let _ = dom_b;
+}
+
+fn window_b_starts_replacement_on_cancel() -> Element {
+    rsx! {
+        DndProvider::<String> {
+            CancelReplacementMonitor {}
+            DropZone::<String> {
+                id: ZONE_B1,
+                on_drop: move |o: DropOutcome<String>| log_drop("B", &o),
+                "zone-b"
+            }
+        }
+    }
+}
+
+#[component]
+fn CancelReplacementMonitor() -> Element {
+    let mut dnd = use_dnd::<String>();
+    let joined = use_joined_window::<String>().expect("joined survivor");
+    use_dnd_monitor::<String>(move |event| {
+        if let DndEvent::Cancelled { drag, .. } = event {
+            if drag.payload == "closing-origin" {
+                dnd.start(
+                    "monitor-replacement".to_string(),
+                    Some(ZONE_B1),
+                    Point::new(100.0, 100.0),
+                    Point::default(),
+                    DropEffect::Move,
+                    DragMode::Pointer(PointerKind::Mouse),
+                );
+                joined.world.begin_from(joined.key);
+            }
+        }
+    });
+    rsx! {}
+}
+
+#[test]
+fn origin_window_closing_preserves_monitor_started_replacement_drag() {
+    let tw = two_windows(window_b_starts_replacement_on_cancel);
+    let mut ctx = tw.world.context();
+    tw.dom_a.in_runtime(|| {
+        ctx.start(
+            "closing-origin".to_string(),
+            Some(ZONE_A1),
+            Point::new(50.0, 50.0),
+            Point::default(),
+            DropEffect::Move,
+            DragMode::Pointer(PointerKind::Mouse),
+        );
+        tw.world.begin_from(tw.key_a);
+    });
+
+    // Closing origin window A cancels its drag; Window B's monitor
+    // synchronously starts a replacement drag. `DndWorld::leave` must not
+    // wipe the replacement drag's world state.
+    drop(tw.dom_a);
+    assert!(tw.dom_b.in_runtime(|| ctx.dragging()));
+    assert_eq!(
+        tw.dom_b.in_runtime(|| ctx.payload()).as_deref(),
+        Some("monitor-replacement")
+    );
+    assert_eq!(tw.world.origin_window(), Some(tw.key_b));
+    assert_eq!(
+        tw.world.source_location(),
+        Some(ZoneLocation {
+            window: tw.key_b,
+            zone: ZONE_B1,
+        })
+    );
+    assert!(tw.world.global_pointer().is_some());
+    tw.dom_b.in_runtime(|| tw.world.cancel_drag());
+}
+
+#[test]
+fn origin_window_closing_finishes_settle_claimed_by_unknown_presenter() {
+    let tw = two_windows(window_b);
+    let mut ctx = tw.world.context();
+    let unknown_presenter = WindowKey::auto();
+    tw.dom_a.in_runtime(|| {
+        ctx.start(
+            "card".to_string(),
+            Some(ZONE_A1),
+            Point::new(100.0, 140.0),
+            Point::default(),
+            DropEffect::Move,
+            DragMode::Pointer(PointerKind::Mouse),
+        );
+        tw.world.begin_from(tw.key_a);
+        tw.world.claim_settle(unknown_presenter);
+        assert!(ctx
+            .take_settling(Rect::new(50.0, 50.0, 100.0, 100.0))
+            .is_some());
+    });
+    assert_eq!(tw.world.settling_in(), Some(unknown_presenter));
+
+    // Unknown presenter is not joined; closing the origin must finish the
+    // settle instead of stranding it forever.
+    drop(tw.dom_a);
+    assert!(tw.dom_b.in_runtime(|| ctx.settling().is_none()));
+    assert!(tw.dom_b.in_runtime(|| ctx.payload().is_none()));
+    assert_eq!(tw.world.settling_in(), None);
+}
+
+thread_local! {
+    static MONITOR_SEEN_OVER: RefCell<Vec<Option<ZoneLocation>>> = const { RefCell::new(Vec::new()) };
+}
+
+fn window_a_reentering_leave_monitor() -> Element {
+    let world = use_dnd_world::<String>();
+    WORLD.with_borrow_mut(|slot| *slot = Some(world));
+    rsx! {
+        DndProvider::<String> {
+            LeaveOrderProbe {}
+            DragSimProbe::<String> {}
+            DropZone::<String> {
+                id: ZONE_A1,
+                on_drop: move |o: DropOutcome<String>| log_drop("A", &o),
+                "zone-a"
+            }
+        }
+    }
+}
+
+#[component]
+fn LeaveOrderProbe() -> Element {
+    let joined = use_joined_window::<String>().expect("joined origin");
+    use_dnd_monitor::<String>(move |event| {
+        if let DndEvent::TargetChanged {
+            previous: Some(ZONE_B1),
+            current: None,
+            ..
+        } = event
+        {
+            MONITOR_SEEN_OVER.with_borrow_mut(|seen| seen.push(joined.world.over_location()));
+            // Synchronously re-enter ZONE_A1 from the leave listener. If
+            // `over_location` were cleared after `ctx.leave`, this would be
+            // wiped back to None.
+            joined.enter(joined.location(ZONE_A1));
+        }
+    });
+    rsx! {}
+}
+
+#[test]
+fn clear_hover_and_leave_clear_over_location_before_monitor_notification() {
+    MONITOR_SEEN_OVER.with_borrow_mut(Vec::clear);
+    let tw = two_windows_from(window_a_reentering_leave_monitor, window_b);
+    let mut sim = tw.sim;
+
+    sim.pick_up(&tw.dom_a, "card".to_string());
+    // 1. Test `clear_hover`: move into B1, then out to dead space.
+    tw.dom_a
+        .in_runtime(|| tw.world.track_global(GlobalPoint::new(1200.0, 200.0)));
+    assert_eq!(
+        tw.world.over_location(),
+        Some(ZoneLocation {
+            window: tw.key_b,
+            zone: ZONE_B1,
+        })
+    );
+    tw.dom_a
+        .in_runtime(|| tw.world.track_global(GlobalPoint::new(5000.0, 5000.0)));
+    assert_eq!(
+        tw.world.over_location(),
+        Some(ZoneLocation {
+            window: tw.key_a,
+            zone: ZONE_A1,
+        }),
+        "synchronous re-entry during clear_hover must survive"
+    );
+
+    // 2. Test `leave`: hover B1 again, then close window B.
+    tw.dom_a
+        .in_runtime(|| tw.world.track_global(GlobalPoint::new(1200.0, 200.0)));
+    assert_eq!(
+        tw.world.over_location(),
+        Some(ZoneLocation {
+            window: tw.key_b,
+            zone: ZONE_B1,
+        })
+    );
+    drop(tw.dom_b);
+    assert_eq!(
+        tw.world.over_location(),
+        Some(ZoneLocation {
+            window: tw.key_a,
+            zone: ZONE_A1,
+        }),
+        "synchronous re-entry during window leave must survive"
+    );
+    MONITOR_SEEN_OVER.with_borrow(|seen| {
+        assert_eq!(
+            seen.as_slice(),
+            &[None, None],
+            "monitor must see over_location already cleared on both clear_hover and leave"
+        );
+    });
+    tw.dom_a.in_runtime(|| tw.world.cancel_drag());
+}
+
+#[test]
+fn world_metadata_readers_intersect_with_live_drag_state() {
+    let tw = two_windows(window_b_settling);
+    let mut sim = tw.sim;
+    let rec_b = tw.world.record(tw.key_b).unwrap();
+    let joined_b = JoinedWindow {
+        world: tw.world,
+        key: tw.key_b,
+        geometry: rec_b.geometry,
+    };
+
+    sim.pick_up_from(&tw.dom_a, "card".to_string(), Some(ZONE_A1));
+    tw.dom_a.in_runtime(|| {
+        tw.world.update_modifiers(Modifiers::CONTROL);
+        tw.world.track_global(GlobalPoint::new(1200.0, 200.0));
+    });
+    assert_eq!(tw.world.modifiers(), Modifiers::CONTROL);
+    assert_eq!(
+        tw.world.source_location(),
+        Some(ZoneLocation {
+            window: tw.key_a,
+            zone: ZONE_A1,
+        })
+    );
+    assert_eq!(
+        tw.world.over_location(),
+        Some(ZoneLocation {
+            window: tw.key_b,
+            zone: ZONE_B1,
+        })
+    );
+    assert!(joined_b.is_over(ZONE_B1));
+
+    // Direct context leave immediately clears world `over_location` and `is_over`.
+    tw.dom_a.in_runtime(|| {
+        let mut ctx = tw.world.context();
+        ctx.leave(ZONE_B1);
+    });
+    assert_eq!(tw.world.over_location(), None);
+    assert!(!joined_b.is_over(ZONE_B1));
+
+    // Re-enter and drop into settling window B: modifiers, source_location, and
+    // over_location must all clear when transitioning into settle.
+    tw.dom_a
+        .in_runtime(|| tw.world.track_global(GlobalPoint::new(1200.0, 200.0)));
+    assert_eq!(
+        tw.dom_b
+            .in_runtime(|| tw.world.drop_at_global(GlobalPoint::new(1200.0, 200.0))),
+        Some(ZoneLocation {
+            window: tw.key_b,
+            zone: ZONE_B1,
+        })
+    );
+    assert!(tw
+        .dom_a
+        .in_runtime(|| tw.world.context().settling().is_some()));
+    assert_eq!(tw.world.modifiers(), Modifiers::empty());
+    assert_eq!(tw.world.source_location(), None);
+    assert_eq!(tw.world.over_location(), None);
+    assert!(!joined_b.is_over(ZONE_B1));
+    assert!(tw
+        .dom_b
+        .in_runtime(|| tw.world.finish_settle_from(tw.key_b)));
+
+    // Direct `ctx.cancel()` without calling `world.cancel_drag()` must also
+    // make all world metadata readers return empty/None.
+    sim.pick_up_from(&tw.dom_a, "card-2".to_string(), Some(ZONE_A1));
+    tw.dom_a.in_runtime(|| {
+        tw.world.update_modifiers(Modifiers::ALT);
+        tw.world.track_global(GlobalPoint::new(1200.0, 200.0));
+        let mut ctx = tw.world.context();
+        ctx.cancel();
+    });
+    assert_eq!(tw.world.modifiers(), Modifiers::empty());
+    assert_eq!(tw.world.source_location(), None);
+    assert_eq!(tw.world.over_location(), None);
+    assert!(!joined_b.is_over(ZONE_B1));
+}
+
+#[test]
+fn stationary_modifier_change_updates_hover_and_proposed_effect() {
+    let tw = two_windows(window_b_with_query_policy);
+    let mut sim = tw.sim;
+    sim.pick_up_from(&tw.dom_a, "card".to_string(), Some(ZONE_A1));
+
+    // Hover over Copy-only ZONE_B1 without holding Ctrl: rejected.
+    tw.dom_a
+        .in_runtime(|| tw.world.track_global(GlobalPoint::new(1200.0, 200.0)));
+    assert_eq!(sim.over(&tw.dom_a), None);
+
+    // Press Ctrl with stationary cursor: hover and proposed effect update
+    // immediately without waiting for another pointer move.
+    tw.dom_a
+        .in_runtime(|| tw.world.update_modifiers(Modifiers::CONTROL));
+    assert_eq!(sim.over(&tw.dom_a), Some(ZONE_B1));
+
+    // Release Ctrl with stationary cursor: hover clears immediately.
+    tw.dom_a
+        .in_runtime(|| tw.world.update_modifiers(Modifiers::empty()));
+    assert_eq!(sim.over(&tw.dom_a), None);
+    tw.dom_a.in_runtime(|| tw.world.cancel_drag());
 }

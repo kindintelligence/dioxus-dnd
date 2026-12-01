@@ -32,7 +32,7 @@ pub fn BarsBody(state: Signal<WidgetState>) -> Element {
                     key: "{index}",
                     class: "chart-bar",
                     x: "{x}", y: "{y:.1}",
-                    width: "10", height: "{height:.1}", rx: "1.5",
+                    width: "10", height: "{height:.1}", rx: "2",
                 }
             }
         }

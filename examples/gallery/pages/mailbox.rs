@@ -1,4 +1,4 @@
-//! Mailbox: live demo plus how the pattern works.
+//! Mailbox: multi-select drag stacks with copy/move triage.
 
 use std::collections::HashSet;
 
@@ -10,94 +10,34 @@ use crate::ui::*;
 #[component]
 pub fn MailboxPage() -> Element {
     rsx! {
-        PageIntro {
-            kicker: "Organize",
+        ComponentHeader {
             title: "Mailbox",
-            lead: "Multi-select triage, the way mail apps do it: click to select one, Cmd or Ctrl click to build a stack, then drag any selected row and the whole selection travels as a single payload of keys.",
+            primitive: "SelectableDraggable · Selection<K>",
+            summary: "Build a multi-select stack with Cmd / Ctrl click and drag the selection as Vec<K>.",
         }
-        MailboxDemo {}
-        DocBlock { title: "How it works",
-            Steps {
-                steps: vec![
-                    (
-                        "Selection is shared state.",
-                        "use_selection::<u32>() returns a Selection handle: a cheap-to-copy value you can read and write from anywhere in the tree. It is the single source of truth for which rows are selected.",
-                    ),
-                    (
-                        "Rows wire the click conventions.",
-                        "SelectableDraggable handles the platform behavior for you: a plain click selects only that row, Ctrl or Cmd click toggles it into the stack, and each selected row carries data-selected for styling.",
-                    ),
-                    (
-                        "The payload is a Vec of keys.",
-                        "The provider's type is Vec<u32>, not the whole email struct. Dragging a selected row carries every selected key; dragging an unselected row carries just that one. Keys keep the payload tiny and your model authoritative.",
-                    ),
-                    (
-                        "Drops are ordinary Rust.",
-                        "A zone receives DropOutcome<Vec<u32>>. Remove rows with retain, file labels by extending a HashSet, and branch on the effect: here, Cmd at release means Copy, so Receipts labels the originals instead of moving them.",
-                    ),
-                ],
-            }
+        DemoFrame {
+            code: SNIPPET,
+            hint: "Check rows, click, Shift-click a range, or ⌘-click to multi-select, then drag to triage · ⌘ copies to Receipts",
+            MailboxDemo {}
         }
-        DocBlock { title: "Use it",
-            CodeBlock { code: SNIPPET }
-            Prose {
-                p {
-                    "Note what is absent: no selection bookkeeping in your model, no per-row event handlers, no special multi-drag mode. The selection handle and the Vec payload carry all of it."
-                }
-            }
-            DioxusNote {
-                p {
-                    "Selection is Copy, like all Dioxus signal handles: passing it into a component or closure hands out another key to the same shared state, not a duplicate of the data. That is why every row receives the same selection and they all stay in sync."
-                }
-            }
-        }
-        DocBlock { title: "The API",
+        ApiSection {
             PropsTable {
-                title: "SelectableDraggable props",
+                title: "SelectableDraggable<K>",
                 rows: vec![
-                    ("item", "K, required", "This row's key. K is any Clone + PartialEq type; ids are typical."),
-                    ("selection", "Selection<K>, required", "The shared selection from use_selection."),
-                    ("zone", "Option<ZoneId>", "The zone this row lives in, forwarded to DropOutcome::from."),
-                    ("effect", "DropEffect = Move", "Base effect for drags starting here; modifiers can still override at release."),
-                    ("label", "Option<String>", "Screen-reader name for pickup announcements."),
+                    ("item", "K, required", "Item key added to Selection<K> and dragged as Vec<K>."),
+                    ("selection", "Selection<K>, required", "Shared selection handle from use_selection::<K>()."),
+                    ("ordered", "Option<SelectionOrder<K>>", "Shared O(1) visual item order enabling Shift-click contiguous range selection."),
+                    ("zone", "Option<ZoneId>", "Source zone forwarded to DropOutcome::from."),
+                    ("effect", "DropEffect = Move", "Base drop effect; modifiers override at release."),
+                    ("data-selected", "attribute", "Present while item is in selection."),
                 ],
             }
             PropsTable {
-                title: "Selection<K> methods",
+                title: "Selection<K>",
                 rows: vec![
-                    ("click(key, modifiers)", "", "The standard convention in one call: plain click selects only this key, Ctrl or Cmd click toggles it. SelectableDraggable calls this for you."),
-                    ("select_only / toggle / clear", "", "Direct control when you build custom interactions (a select-all checkbox, shift ranges)."),
-                    ("is_selected(&key)", "-> bool", "Membership test; drives data-selected."),
-                    ("items / len / is_empty", "", "Snapshot of the selected keys in selection order, and the usual size queries."),
-                ],
-            }
-            PropsTable {
-                title: "Ghost helpers",
-                rows: vec![
-                    ("SelectionCount::<K>", "component", "A ready-made \"n item(s)\" badge for DragOverlay::<Vec<K>> when you don't need custom copy."),
-                    ("use_dnd::<Vec<K>>()", "hook", "Inside your own ghost, read the in-flight payload to render a count or a preview, as MailGhost does here."),
-                ],
-            }
-        }
-        DocBlock { title: "Good to know",
-            ApiNotes {
-                notes: vec![
-                    (
-                        "Ghosts stay cheap.",
-                        "Render a count in the DragOverlay instead of cloning rows; dragging forty messages costs the same as dragging one.",
-                    ),
-                    (
-                        "Dragging an unselected row carries just that row.",
-                        "The selection stays as it was, so a stray drag never dismantles a carefully built stack.",
-                    ),
-                    (
-                        "Clear the selection in your drop handler.",
-                        "The library doesn't guess whether a completed triage should keep the stack; this demo clears it after every drop.",
-                    ),
-                    (
-                        "data-selected follows the shared Selection,",
-                        "not component-local state, so a clear-all button anywhere updates every row.",
-                    ),
+                    ("click / click_in_order", "", "Single-select on click, toggle on Cmd / Ctrl click, range on Shift click."),
+                    ("toggle / clear / is_selected", "", "Direct selection state control and queries (ideal for checkboxes)."),
+                    ("SelectionCount::<K>", "component", "Built-in badge helper for DragOverlay::<Vec<K>>."),
                 ],
             }
         }
@@ -105,26 +45,36 @@ pub fn MailboxPage() -> Element {
 }
 
 const SNIPPET: &str = r#"let mut selection = use_selection::<u32>();
+let list = inbox.read().clone();
+let ordered = SelectionOrder::from(list.iter().map(|m| m.id).collect::<Vec<_>>());
+
 rsx! {
     DndProvider::<Vec<u32>> {
-        for mail in inbox() {
-            SelectableDraggable::<u32> { item: mail.id, selection, MailRow { mail } }
+        for mail in list {
+            SelectableDraggable::<u32> {
+                key: "{mail.id}",
+                item: mail.id,
+                selection,
+                ordered: ordered.clone(),
+                NoDrag {
+                    button { onclick: move |_| selection.toggle(mail.id), "Select" }
+                }
+                MailRow { mail }
+            }
         }
         DropZone::<Vec<u32>> {
             label: "Receipts",
             on_drop: move |o: DropOutcome<Vec<u32>>| {
                 if o.effect == DropEffect::Copy {
-                    labeled.write().extend(o.payload);   // originals stay
+                    labeled.write().extend(o.payload);
                 } else {
                     inbox.write().retain(|m| !o.payload.contains(&m.id));
                 }
             },
         }
-        DragOverlay::<Vec<u32>> { StackGhost {} }
+        DragOverlay::<Vec<u32>> { MailGhost {} }
     }
 }"#;
-
-// --- 3. mailbox (multi-select + modifier copy/move, dark skin) ----------------
 
 #[derive(Clone, Copy, PartialEq)]
 struct Email {
@@ -135,7 +85,6 @@ struct Email {
     unread: bool,
 }
 
-/// How many messages, worded for the status line.
 fn messages(n: usize) -> String {
     if n == 1 {
         "1 message".to_string()
@@ -144,8 +93,6 @@ fn messages(n: usize) -> String {
     }
 }
 
-/// The floating stack that follows the pointer: a count, not a copy of the
-/// rows, so dragging forty messages costs the same as dragging one.
 #[component]
 fn MailGhost() -> Element {
     let dnd = use_dnd::<Vec<u32>>();
@@ -176,7 +123,7 @@ fn MailboxDemo() -> Element {
             Email {
                 id: 3,
                 from: "GitHub",
-                subject: "dioxus-dnd v1.0 released",
+                subject: "dioxus-dnd v4.0-alpha released",
                 time: "8:02",
                 unread: false,
             },
@@ -196,164 +143,180 @@ fn MailboxDemo() -> Element {
             },
         ]
     });
-    // Ids that carry the Receipts label (a Cmd-drop keeps them in the inbox).
     let mut labeled = use_signal(HashSet::<u32>::new);
     let mut archived = use_signal(|| 0usize);
     let mut filed = use_signal(|| 0usize);
     let mut trashed = use_signal(|| 0usize);
     let mut status = use_signal(String::new);
 
-    // Shared triage-zone styling: the same data attributes as everywhere
-    // else, dressed as compact rows beside the inbox well.
-    const TRIAGE_ZONE: &str = "flex items-center justify-between gap-2 rounded-lg border border-dashed border-[#7A776C]/30 px-3 py-2.5 text-[12px] font-medium text-[#45423B] transition data-active:border-[#6C9984]/70 data-active:bg-[#6C9984]/10 data-over:border-solid data-over:border-[#1C4A38] data-over:bg-[#1C4A38]/15 data-over:text-[#1A1815]";
+    const TRIAGE_ZONE: &str = "flex items-center justify-between gap-2 rounded-lg border border-dashed border-zinc-300 bg-white px-3 py-2.5 text-[12.5px] font-medium text-zinc-700 transition data-active:border-blue-400 data-active:bg-blue-50/40 data-over:border-solid data-over:border-blue-600 data-over:bg-blue-50 data-over:text-blue-950 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:data-active:border-blue-500/70 dark:data-active:bg-blue-950/30 dark:data-over:border-blue-500 dark:data-over:bg-blue-950/60 dark:data-over:text-blue-200";
 
     rsx! {
-        Section {
-            title: "Mailbox",
-            note: "Click to select, Cmd or Ctrl click to build a stack, then drag it. Archive and Trash move the messages out; drop on Receipts with Cmd held and they're filed as a copy, staying in your inbox.",
-            tag: "DropOutcome::effect",
-            DndProvider::<Vec<u32>> {
-                LiveRegion::<Vec<u32>> {}
-                // No extra panel wrapper: the inbox sits on the section card
-                // as a recessed well, like every other list in the gallery.
-                div { class: "grid grid-cols-1 gap-3 sm:grid-cols-3",
-                    div { class: "sm:col-span-2",
-                        div { class: "mb-2 flex items-baseline justify-between px-1",
-                            p { class: "text-[11px] font-semibold uppercase tracking-[0.12em] text-[#9B988D]",
-                                "Inbox · {inbox.read().len()}"
-                            }
-                            if !selection.is_empty() {
-                                button {
-                                    class: "rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[#1C4A38] transition hover:bg-[#E1DDCE]/50",
-                                    onclick: move |_| selection.clear(),
-                                    "Clear {selection.len()} selected"
-                                }
+        DndProvider::<Vec<u32>> {
+            LiveRegion::<Vec<u32>> {}
+            div { class: "grid grid-cols-1 gap-4 sm:grid-cols-3",
+                div { class: "sm:col-span-2",
+                    div { class: "mb-2 flex items-center justify-between px-0.5",
+                        p { class: "text-[11.5px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400",
+                            "Inbox · {inbox.read().len()}"
+                        }
+                        if !selection.is_empty() {
+                            button {
+                                r#type: "button",
+                                class: "rounded px-1.5 py-0.5 text-[11.5px] font-medium text-blue-600 transition hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/50",
+                                onclick: move |_| selection.clear(),
+                                "Clear {selection.len()} selected"
                             }
                         }
-                        div { class: "overflow-hidden rounded-lg bg-[#EEEADF] ring-1 ring-[#E8E5D9]",
-                            if inbox.read().is_empty() {
-                                p { class: "py-8 text-center text-[12px] text-[#9B988D]",
-                                    "Inbox zero. Beautiful."
-                                }
+                    }
+                    div { class: "overflow-hidden rounded-lg border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900",
+                        if inbox.read().is_empty() {
+                            p { class: "py-8 text-center text-[12.5px] text-zinc-400 dark:text-zinc-500",
+                                "Inbox zero"
                             }
-                            for e in inbox.read().clone() {
-                                SelectableDraggable::<u32> {
-                                    key: "{e.id}",
-                                    item: e.id,
-                                    selection,
-                                    label: e.subject,
-                                    class: "block cursor-grab select-none border-b border-[#E8E5D9] px-3 py-2.5 text-[13px] transition last:border-0 hover:bg-[#E1DDCE]/50 active:cursor-grabbing data-selected:bg-[#1C4A38]/15 [&_[data-dragging]]:opacity-40",
-                                    div { class: "flex w-full items-center gap-2.5",
-                                        span { class: if e.unread { "h-1.5 w-1.5 shrink-0 rounded-full bg-[#1C4A38]" } else { "h-1.5 w-1.5 shrink-0 rounded-full bg-transparent" } }
-                                        span { class: if e.unread { "w-24 shrink-0 truncate font-semibold text-[#1A1815]" } else { "w-24 shrink-0 truncate font-medium text-[#45423B]" },
-                                            "{e.from}"
-                                        }
-                                        span { class: if e.unread { "min-w-0 flex-1 truncate text-[#2C2A25]" } else { "min-w-0 flex-1 truncate text-[#7A776C]" },
-                                            "{e.subject}"
-                                        }
-                                        if labeled.read().contains(&e.id) {
-                                            span { class: "shrink-0 rounded bg-[#6C9984]/20 px-1.5 py-0.5 text-[10px] font-semibold text-[#6C9984]",
-                                                "Receipts"
+                        }
+                        {
+                            let list = inbox.read().clone();
+                            let ordered =
+                                SelectionOrder::from(list.iter().map(|m| m.id).collect::<Vec<_>>());
+                            rsx! {
+                                for e in list {
+                                    {
+                                        let is_selected = selection.is_selected(&e.id);
+                                        rsx! {
+                                            SelectableDraggable::<u32> {
+                                                key: "{e.id}",
+                                                item: e.id,
+                                                selection,
+                                                ordered: ordered.clone(),
+                                                label: e.subject,
+                                                class: "block cursor-grab select-none border-b border-zinc-100 px-3 py-2.5 text-[13px] transition last:border-0 hover:bg-zinc-50 active:cursor-grabbing data-selected:bg-blue-50/80 [&_[data-dragging]]:opacity-40 dark:border-zinc-800/80 dark:hover:bg-zinc-800/60 dark:data-selected:bg-blue-950/50",
+                                                div { class: "flex w-full items-center gap-2.5",
+                                                    NoDrag {
+                                                        class: "inline-flex shrink-0 items-center",
+                                                        button {
+                                                            r#type: "button",
+                                                            role: "checkbox",
+                                                            aria_checked: if is_selected { "true" } else { "false" },
+                                                            aria_label: format!("Select {}", e.subject),
+                                                            onclick: move |evt: MouseEvent| {
+                                                                evt.stop_propagation();
+                                                                selection.toggle(e.id);
+                                                            },
+                                                            class: if is_selected {
+                                                                "grid h-4 w-4 shrink-0 place-items-center rounded-[4px] border border-zinc-900 bg-zinc-900 text-white transition dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-950"
+                                                            } else {
+                                                                "grid h-4 w-4 shrink-0 place-items-center rounded-[4px] border border-zinc-300 bg-white text-transparent transition hover:border-zinc-400 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:border-zinc-500"
+                                                            },
+                                                            svg {
+                                                                class: "h-2.5 w-2.5",
+                                                                "viewBox": "0 0 12 12",
+                                                                fill: "none",
+                                                                stroke: "currentColor",
+                                                                "stroke-width": "2",
+                                                                "stroke-linecap": "round",
+                                                                "stroke-linejoin": "round",
+                                                                "aria-hidden": "true",
+                                                                path { d: "M2.5 6.2 5 8.7 9.5 3.5" }
+                                                            }
+                                                        }
+                                                    }
+                                                    span { class: if e.unread { "h-2 w-2 shrink-0 rounded-[2px] bg-blue-600 dark:bg-blue-500" } else { "h-2 w-2 shrink-0 rounded-[2px] bg-transparent" } }
+                                                    span { class: if e.unread { "w-24 shrink-0 truncate font-semibold text-zinc-950 dark:text-zinc-50" } else { "w-24 shrink-0 truncate font-medium text-zinc-600 dark:text-zinc-400" },
+                                                        "{e.from}"
+                                                    }
+                                                    span { class: if e.unread { "min-w-0 flex-1 truncate text-zinc-800 dark:text-zinc-200" } else { "min-w-0 flex-1 truncate text-zinc-500 dark:text-zinc-400" },
+                                                        "{e.subject}"
+                                                    }
+                                                    if labeled.read().contains(&e.id) {
+                                                        span { class: "shrink-0 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 ring-1 ring-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:ring-emerald-800",
+                                                            "Receipts"
+                                                        }
+                                                    }
+                                                    span { class: "shrink-0 font-mono text-[11px] tabular-nums text-zinc-400 dark:text-zinc-500",
+                                                        "{e.time}"
+                                                    }
+                                                }
                                             }
-                                        }
-                                        span { class: "shrink-0 text-[11px] tabular-nums text-[#9B988D]",
-                                            "{e.time}"
                                         }
                                     }
                                 }
                             }
                         }
                     }
-                    div { class: "flex flex-col gap-2",
-                        p { class: "px-1 text-[11px] font-semibold uppercase tracking-[0.12em] text-[#9B988D]",
-                            "Drop to triage"
+                }
+                div { class: "flex flex-col gap-2",
+                    p { class: "px-0.5 text-[11.5px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400",
+                        "Triage"
+                    }
+                    DropZone::<Vec<u32>> {
+                        label: "Archive",
+                        on_drop: move |o: DropOutcome<Vec<u32>>| {
+                            let n = o.payload.len();
+                            inbox.write().retain(|e| !o.payload.contains(&e.id));
+                            selection.clear();
+                            archived += n;
+                            status.set(format!("Archived {}.", messages(n)));
+                        },
+                        class: TRIAGE_ZONE,
+                        span { "Archive" }
+                        span { class: "min-w-5 rounded bg-zinc-100 px-1.5 py-0.5 text-center font-mono text-[10.5px] font-medium tabular-nums text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300",
+                            "{archived}"
                         }
-                        DropZone::<Vec<u32>> {
-                            label: "Archive",
-                            on_drop: move |o: DropOutcome<Vec<u32>>| {
-                                let n = o.payload.len();
+                    }
+                    DropZone::<Vec<u32>> {
+                        label: "Receipts",
+                        on_drop: move |o: DropOutcome<Vec<u32>>| {
+                            let n = o.payload.len();
+                            if o.effect == DropEffect::Copy {
+                                labeled.write().extend(o.payload.iter().copied());
+                                selection.clear();
+                                status.set(format!("Copied {} to Receipts.", messages(n)));
+                            } else {
                                 inbox.write().retain(|e| !o.payload.contains(&e.id));
                                 selection.clear();
-                                archived += n;
-                                status.set(format!("Archived {}.", messages(n)));
-                            },
-                            class: TRIAGE_ZONE,
-                            span { "Archive" }
-                            span { class: "min-w-5 rounded-full bg-[#E4ECDD] px-1.5 py-0.5 text-center text-[10px] font-semibold tabular-nums text-[#1C4A38] ring-1 ring-[#CFDDCF]",
-                                "{archived}"
+                                filed += n;
+                                status.set(format!("Moved {} to Receipts.", messages(n)));
+                            }
+                        },
+                        class: TRIAGE_ZONE,
+                        span {
+                            "Receipts"
+                            span { class: "ml-1.5 font-mono text-[10px] font-normal text-zinc-400 dark:text-zinc-500",
+                                "⌘ copy"
                             }
                         }
-                        DropZone::<Vec<u32>> {
-                            label: "Receipts",
-                            // The one zone where the drop *effect* matters:
-                            // Ctrl/Cmd at release resolves to Copy, so the
-                            // originals stay put and only the label lands.
-                            on_drop: move |o: DropOutcome<Vec<u32>>| {
-                                let n = o.payload.len();
-                                if o.effect == DropEffect::Copy {
-                                    labeled.write().extend(o.payload.iter().copied());
-                                    selection.clear();
-                                    status
-                                        .set(
-                                            format!(
-                                                "Filed a copy of {}. The originals kept their seat.",
-                                                messages(n),
-                                            ),
-                                        );
-                                } else {
-                                    inbox.write().retain(|e| !o.payload.contains(&e.id));
-                                    selection.clear();
-                                    filed += n;
-                                    status
-                                        .set(
-                                            format!(
-                                                "Moved {} to Receipts. Hold Cmd or Ctrl to file a copy instead.",
-                                                messages(n),
-                                            ),
-                                        );
-                                }
-                            },
-                            class: TRIAGE_ZONE,
-                            span {
-                                "Receipts"
-                                span { class: "ml-1.5 text-[10px] font-normal text-[#9B988D]",
-                                    "⌘ copies"
-                                }
-                            }
-                            span { class: "min-w-5 rounded-full bg-[#E4ECDD] px-1.5 py-0.5 text-center text-[10px] font-semibold tabular-nums text-[#1C4A38] ring-1 ring-[#CFDDCF]",
-                                "{filed}"
-                            }
+                        span { class: "min-w-5 rounded bg-zinc-100 px-1.5 py-0.5 text-center font-mono text-[10.5px] font-medium tabular-nums text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300",
+                            "{filed}"
                         }
-                        DropZone::<Vec<u32>> {
-                            label: "Trash",
-                            on_drop: move |o: DropOutcome<Vec<u32>>| {
-                                let n = o.payload.len();
-                                inbox.write().retain(|e| !o.payload.contains(&e.id));
-                                labeled.write().retain(|id| !o.payload.contains(id));
-                                selection.clear();
-                                trashed += n;
-                                status.set(format!("Deleted {}.", messages(n)));
-                            },
-                            class: TRIAGE_ZONE,
-                            span { "Trash" }
-                            span { class: "min-w-5 rounded-full bg-[#E4ECDD] px-1.5 py-0.5 text-center text-[10px] font-semibold tabular-nums text-[#1C4A38] ring-1 ring-[#CFDDCF]",
-                                "{trashed}"
-                            }
+                    }
+                    DropZone::<Vec<u32>> {
+                        label: "Trash",
+                        on_drop: move |o: DropOutcome<Vec<u32>>| {
+                            let n = o.payload.len();
+                            inbox.write().retain(|e| !o.payload.contains(&e.id));
+                            labeled.write().retain(|id| !o.payload.contains(id));
+                            selection.clear();
+                            trashed += n;
+                            status.set(format!("Deleted {}.", messages(n)));
+                        },
+                        class: TRIAGE_ZONE,
+                        span { "Trash" }
+                        span { class: "min-w-5 rounded bg-zinc-100 px-1.5 py-0.5 text-center font-mono text-[10.5px] font-medium tabular-nums text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300",
+                            "{trashed}"
                         }
-                        if !status.read().is_empty() {
-                            p { class: "mt-auto px-1 pt-2 text-[11px] leading-relaxed text-[#6C9984]",
-                                "{status}"
-                            }
+                    }
+                    if !status.read().is_empty() {
+                        p { class: "mt-auto px-0.5 pt-1 text-[11.5px] text-zinc-500 dark:text-zinc-400",
+                            "{status}"
                         }
                     }
                 }
-                DragOverlay::<Vec<u32>> {
-                    settle: true,
-                    duration: 160.0,
-                    easing: "cubic-bezier(0.22, 1, 0.36, 1)",
-                    class: "pointer-events-none rotate-2 rounded-lg bg-[#FBFAF6] px-3.5 py-2 text-[12px] font-semibold text-[#1A1815] shadow-[inset_0_1px_0_rgba(255,255,255,0.4),inset_0_0_0_1px_rgba(26,24,21,0.06),0_2px_4px_rgba(26,24,21,0.10),0_12px_24px_-8px_rgba(26,24,21,0.12)]",
-                    MailGhost {}
-                }
+            }
+            DragOverlay::<Vec<u32>> {
+                settle: gallery_settle(),
+                class: "pointer-events-none rotate-1 rounded-lg border border-zinc-900 bg-zinc-950 px-3 py-1.5 text-[12px] font-medium text-white shadow-lg dark:border-zinc-200 dark:bg-zinc-100 dark:text-zinc-950",
+                MailGhost {}
             }
         }
     }

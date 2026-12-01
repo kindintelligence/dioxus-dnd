@@ -1,23 +1,12 @@
-//! The bridge's sealed platform policy and mechanics.
-//!
-//! Layout policy: a leg lives in a per-OS module only when its MECHANICS
-//! are OS-specific (`windows`: WM_INPUT raw input). Legs that are plain
-//! tao API and merely HAPPEN to matter on some platforms stay in
-//! `fallback` so their implementations cannot drift apart. Linux has two
-//! OS-specific responsibilities while its shared legs remain
-//! portable: `linux` detects the live Tao backend and, on X11, observes the
-//! root pointer's held-button mask so dead-space releases are visible. It
-//! disables every global leg on Wayland by policy. `macos` owns the decision
-//! to keep using only the portable legs, but labels that strategy
-//! runtime-unverified until it is exercised on AppKit/WKWebView.
+//! Sealed per-OS bridge policy and coordinate normalization.
+//! Shared Tao legs live in `fallback`; OS modules hold only OS-specific mechanics.
 
 use dioxus::prelude::*;
+use dioxus_desktop::DesktopContext;
 
-use crate::core::{DndContext, JoinedWindow};
+use crate::core::{DndContext, GlobalPoint, JoinedWindow, Point, ScaleFactor, Size};
 
-// Like `windows` below, `fallback` stays compiled on every desktop target
-// so each toolchain type-checks the shared legs; only the Linux and macOS
-// policies install them, so elsewhere the module is intentionally uncalled.
+// Compiled on all desktop targets so every toolchain type-checks and tests them.
 #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 mod fallback;
 mod windows;
@@ -29,16 +18,26 @@ mod macos;
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 mod unsupported;
 
-/// Whether the host exposes the global window geometry and cursor needed
-/// by cross-window desktop legs. Linux starts unknown because only Tao's
-/// event-loop target can identify the backend actually in use.
+#[cfg(target_os = "linux")]
+use linux as imp;
+#[cfg(target_os = "macos")]
+use macos as imp;
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+use unsupported as imp;
+#[cfg(target_os = "windows")]
+use windows as imp;
+
+/// Whether the host exposes global geometry and cursor coordinates.
+/// Starts `Unknown` on Linux until Tao's event-loop target identifies X11 vs Wayland.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum GlobalCapability {
     #[default]
     Unknown,
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos", target_os = "windows")),
+        allow(dead_code)
+    )]
     Available,
-    // Only the Linux (Wayland) and unsupported-target policies report
-    // Unavailable; Windows and macOS never construct it.
     #[cfg_attr(any(target_os = "windows", target_os = "macos"), allow(dead_code))]
     Unavailable,
 }
@@ -49,38 +48,204 @@ impl GlobalCapability {
     }
 }
 
-#[cfg(target_os = "linux")]
-pub(super) fn use_global_capability() -> Signal<GlobalCapability> {
-    linux::use_global_capability()
-}
-#[cfg(target_os = "macos")]
-pub(super) fn use_global_capability() -> Signal<GlobalCapability> {
-    macos::use_global_capability()
-}
-#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-pub(super) fn use_global_capability() -> Signal<GlobalCapability> {
-    unsupported::use_global_capability()
+/// Unit of global desktop coordinates used by the active platform backend.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum GlobalUnit {
+    /// Physical pixels (Windows, X11).
+    PhysicalPixels,
+    /// AppKit logical points (macOS; 1 pt == 1 CSS px).
+    AppKitPoints,
 }
 
-#[cfg(target_os = "windows")]
-pub(super) fn use_global_capability() -> Signal<GlobalCapability> {
-    use_signal(|| GlobalCapability::Available)
+impl GlobalUnit {
+    pub(super) const fn current() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::AppKitPoints
+        } else {
+            Self::PhysicalPixels
+        }
+    }
 }
 
-/// Install this target's host-side pointer legs without leaking OS branches
-/// into the shared bridge component. The Windows hook is kept compiled on
-/// every desktop target so WSL gates still type-check its Tao integration;
-/// its handler returns before claiming raw input anywhere but Windows.
+pub(super) fn use_global_capability() -> Signal<GlobalCapability> {
+    imp::use_global_capability()
+}
+
+/// Normalize Tao's `inner_position` / `inner_size` / `scale_factor` into the
+/// world's global space. On macOS, Tao scales window bounds by window scale
+/// but `cursor_position` by primary-monitor scale; dividing out `window_scale`
+/// and publishing `ScaleFactor::ONE` keeps all windows in AppKit logical points
+/// (1 pt == 1 CSS px).
+pub(super) fn normalize_window_geometry_for_unit(
+    unit: GlobalUnit,
+    pos: Point,
+    size: Size,
+    window_scale: ScaleFactor,
+) -> (GlobalPoint, Size, ScaleFactor) {
+    match unit {
+        GlobalUnit::AppKitPoints => {
+            let s = window_scale.get();
+            (
+                GlobalPoint::new(pos.x / s, pos.y / s),
+                Size::new(size.width / s, size.height / s),
+                ScaleFactor::ONE,
+            )
+        }
+        GlobalUnit::PhysicalPixels => (GlobalPoint::new(pos.x, pos.y), size, window_scale),
+    }
+}
+
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+pub(super) fn normalize_cursor_position_for_unit(
+    unit: GlobalUnit,
+    pos: Point,
+    primary_scale: ScaleFactor,
+) -> GlobalPoint {
+    match unit {
+        GlobalUnit::AppKitPoints => {
+            let s = primary_scale.get();
+            GlobalPoint::new(pos.x / s, pos.y / s)
+        }
+        GlobalUnit::PhysicalPixels => GlobalPoint::new(pos.x, pos.y),
+    }
+}
+
+/// Normalize `CursorMoved` (physical window px) to the geometry's global unit
+/// (AppKit logical points on macOS, physical px elsewhere).
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+pub(super) fn normalize_window_cursor_for_unit(
+    unit: GlobalUnit,
+    pos: Point,
+    window_scale: ScaleFactor,
+) -> Point {
+    match unit {
+        GlobalUnit::AppKitPoints => {
+            let s = window_scale.get();
+            Point::new(pos.x / s, pos.y / s)
+        }
+        GlobalUnit::PhysicalPixels => pos,
+    }
+}
+
+pub(super) fn normalize_window_geometry(
+    pos: Point,
+    size: Size,
+    window_scale: ScaleFactor,
+) -> (GlobalPoint, Size, ScaleFactor) {
+    normalize_window_geometry_for_unit(GlobalUnit::current(), pos, size, window_scale)
+}
+
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+pub(super) fn normalize_window_cursor(pos: Point, window_scale: ScaleFactor) -> Point {
+    normalize_window_cursor_for_unit(GlobalUnit::current(), pos, window_scale)
+}
+
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+pub(super) fn cursor_position_global(desktop: &DesktopContext) -> Option<GlobalPoint> {
+    let pos = desktop.cursor_position().ok()?;
+    let raw = Point::new(pos.x, pos.y);
+    let unit = GlobalUnit::current();
+    let primary_scale = match unit {
+        GlobalUnit::AppKitPoints => ScaleFactor::new(
+            desktop
+                .primary_monitor()
+                .or_else(|| desktop.current_monitor())
+                .map(|monitor| monitor.scale_factor())
+                .unwrap_or_else(|| desktop.scale_factor()),
+        ),
+        GlobalUnit::PhysicalPixels => ScaleFactor::ONE,
+    };
+    Some(normalize_cursor_position_for_unit(unit, raw, primary_scale))
+}
+
 pub(super) fn use_pointer_legs<T: Clone + PartialEq + 'static>(
     joined: JoinedWindow<T>,
     ctx: DndContext<T>,
     capability: Signal<GlobalCapability>,
 ) {
-    windows::use_raw_input_leg(joined, ctx);
-    let _ = capability;
+    // Keep Windows raw-input type-checked on non-Windows targets without registering a dead handler.
+    #[cfg(not(target_os = "windows"))]
+    if cfg!(target_os = "windows") {
+        windows::use_pointer_legs(joined, ctx, capability);
+    }
 
-    #[cfg(target_os = "linux")]
-    linux::use_portable_legs(joined, ctx, capability);
-    #[cfg(target_os = "macos")]
-    macos::use_portable_legs(joined, ctx, capability);
+    imp::use_pointer_legs(joined, ctx, capability);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn macos_mixed_dpi_normalizes_window_and_cursor_to_appkit_logical_points() {
+        // 2x Retina primary: AppKit (100, 50) 800x600 -> Tao reports window-scaled (200, 100) 1600x1200.
+        let (origin_a, size_a, scale_a) = normalize_window_geometry_for_unit(
+            GlobalUnit::AppKitPoints,
+            Point::new(200.0, 100.0),
+            Size::new(1600.0, 1200.0),
+            ScaleFactor::new(2.0),
+        );
+        assert_eq!(origin_a, GlobalPoint::new(100.0, 50.0));
+        assert_eq!(size_a, Size::new(800.0, 600.0));
+        assert_eq!(scale_a, ScaleFactor::ONE);
+
+        // 1x external: AppKit (1500, 50) 800x600.
+        let (origin_b, size_b, scale_b) = normalize_window_geometry_for_unit(
+            GlobalUnit::AppKitPoints,
+            Point::new(1500.0, 50.0),
+            Size::new(800.0, 600.0),
+            ScaleFactor::new(1.0),
+        );
+        assert_eq!(origin_b, GlobalPoint::new(1500.0, 50.0));
+        assert_eq!(size_b, Size::new(800.0, 600.0));
+        assert_eq!(scale_b, ScaleFactor::ONE);
+
+        // Cursor at AppKit (1600, 200) inside Window B; Tao scales by primary 2x -> (3200, 400).
+        let cursor = normalize_cursor_position_for_unit(
+            GlobalUnit::AppKitPoints,
+            Point::new(3200.0, 400.0),
+            ScaleFactor::new(2.0),
+        );
+        assert_eq!(cursor, GlobalPoint::new(1600.0, 200.0));
+
+        assert!(cursor.x >= origin_b.x && cursor.x <= origin_b.x + size_b.width);
+        assert!(cursor.y >= origin_b.y && cursor.y <= origin_b.y + size_b.height);
+        assert!(cursor.x > origin_a.x + size_a.width);
+
+        let local = normalize_window_cursor_for_unit(
+            GlobalUnit::AppKitPoints,
+            Point::new(200.0, 100.0),
+            ScaleFactor::new(2.0),
+        );
+        assert_eq!(local, Point::new(100.0, 50.0));
+    }
+
+    #[test]
+    fn non_macos_preserves_physical_coordinates_and_scale() {
+        let (origin, size, scale) = normalize_window_geometry_for_unit(
+            GlobalUnit::PhysicalPixels,
+            Point::new(1000.0, 200.0),
+            Size::new(800.0, 600.0),
+            ScaleFactor::new(2.0),
+        );
+        assert_eq!(origin, GlobalPoint::new(1000.0, 200.0));
+        assert_eq!(size, Size::new(800.0, 600.0));
+        assert_eq!(scale, ScaleFactor::new(2.0));
+        assert_eq!(
+            normalize_cursor_position_for_unit(
+                GlobalUnit::PhysicalPixels,
+                Point::new(1200.0, 300.0),
+                ScaleFactor::new(2.0),
+            ),
+            GlobalPoint::new(1200.0, 300.0)
+        );
+        assert_eq!(
+            normalize_window_cursor_for_unit(
+                GlobalUnit::PhysicalPixels,
+                Point::new(200.0, 100.0),
+                ScaleFactor::new(2.0),
+            ),
+            Point::new(200.0, 100.0)
+        );
+    }
 }

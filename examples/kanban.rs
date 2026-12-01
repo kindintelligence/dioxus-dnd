@@ -1,4 +1,4 @@
-//! Kanban board + file drop demo - now with keyboard access (Tab to a card,
+//! Kanban board + file drop demo - with keyboard access (Tab to a card,
 //! Space to pick up, arrows to choose a column, Enter to drop, Esc to
 //! cancel), touch support, auto-scrolling columns, and screen-reader
 //! announcements.
@@ -19,9 +19,9 @@ struct Card {
     title: String,
 }
 
-const TODO: ZoneId = ZoneId(1);
-const DOING: ZoneId = ZoneId(2);
-const DONE: ZoneId = ZoneId(3);
+const TODO: SortableGroupId = SortableGroupId::new(1);
+const DOING: SortableGroupId = SortableGroupId::new(2);
+const DONE: SortableGroupId = SortableGroupId::new(3);
 
 fn main() {
     dioxus::launch(App);
@@ -30,7 +30,7 @@ fn main() {
 #[component]
 fn App() -> Element {
     let mut board = use_signal(|| {
-        let mut m: HashMap<ContainerId, Vec<Card>> = HashMap::new();
+        let mut m: HashMap<SortableGroupId, Vec<Card>> = HashMap::new();
         m.insert(
             TODO,
             vec![
@@ -55,39 +55,38 @@ fn App() -> Element {
     let mut dropped_files = use_signal(Vec::<String>::new);
     let mut tiles = use_signal(|| (1..=8).collect::<Vec<u32>>());
 
-    let on_move = move |mv: MoveEvent<Card>| {
-        apply_move(&mut board.write(), mv);
+    let on_reorder = move |ev: ReorderEvent<u32>| {
+        apply_group_reorder_by(&mut board.write(), &ev, |c| c.id);
     };
 
     rsx! {
         style { {CSS} }
         h1 { "dioxus-dnd demo" }
 
-        DndProvider::<BoardPayload<Card>> {
+        SortableProvider::<u32> {
             // One announcer per provider: voices pick-up/over/drop/cancel
             // for screen readers.
-            LiveRegion::<BoardPayload<Card>> {}
+            LiveRegion::<SortablePayload<u32>> {}
             div { class: "board",
                 for (name, col) in [("Todo", TODO), ("Doing", DOING), ("Done", DONE)] {
-                    BoardColumn::<Card> {
-                        id: col,
-                        label: name,
-                        on_move,
-                        class: "column",
+                    div { key: "{col}", class: "column",
                         h2 { "{name}" }
                         AutoScroll {
                             class: "column-scroll",
-                            for (ix, card) in board.read().get(&col).cloned().unwrap_or_default().into_iter().enumerate() {
-                                BoardSlot::<Card> { column: col, index: ix, on_move, class: "slot" }
-                                // Draggable defaults to pointer events
-                                // for mouse, touch and pen. Keyboard works out
-                                // of the box (Tab + Space/arrows).
-                                Draggable::<BoardPayload<Card>> {
-                                    payload: BoardPayload { item: card.clone(), from: col, index: ix },
-                                    zone: col,
-                                    label: card.title.clone(),
-                                    class: "card",
-                                    "{card.title}"
+                            SortableGroup::<u32> {
+                                id: col,
+                                label: name,
+                                on_reorder,
+                                class: "column-items",
+                                for (ix, card) in board.read().get(&col).cloned().unwrap_or_default().into_iter().enumerate() {
+                                    SortableItem::<u32> {
+                                        key: "{card.id}",
+                                        id: card.id,
+                                        position: ix,
+                                        label: card.title.clone(),
+                                        class: "card-wrap",
+                                        div { class: "card", "{card.title}" }
+                                    }
                                 }
                             }
                         }
@@ -96,7 +95,7 @@ fn App() -> Element {
             }
         }
 
-        h2 { "Grid (swap mode - try Ctrl-drag for copy cursor)" }
+        h2 { "Grid (swap mode)" }
         SortableGrid {
             class: "grid",
             len: tiles.read().len(),
@@ -126,8 +125,8 @@ fn App() -> Element {
                 "Drop up to 5 files here"
             } else {
                 ul {
-                    for name in dropped_files.read().iter() {
-                        li { "{name}" }
+                    for (ix, name) in dropped_files.read().iter().enumerate() {
+                        li { key: "{ix}-{name}", "{name}" }
                     }
                 }
             }
@@ -140,11 +139,18 @@ body { font-family: sans-serif; margin: 2rem; }
 .board { display: flex; gap: 1rem; }
 .column { background: #f0f0f4; border-radius: 8px; padding: .75rem; width: 220px; }
 .column-scroll { max-height: 300px; overflow-y: auto; }
-.card { background: white; border-radius: 6px; padding: .6rem .8rem; margin: 2px 0;
+.column-items { min-height: 120px; display: flex; flex-direction: column; gap: 6px; }
+.card-wrap > [data-edge] { position: relative; }
+.card-wrap > [data-edge="top"]::before,
+.card-wrap > [data-edge="bottom"]::after {
+    content: ""; position: absolute; left: 2px; right: 2px; height: 2px;
+    background: #18181b; z-index: 10; pointer-events: none;
+}
+.card-wrap > [data-edge="top"]::before { top: -4px; }
+.card-wrap > [data-edge="bottom"]::after { bottom: -4px; }
+.card { background: white; border-radius: 6px; padding: .6rem .8rem;
         box-shadow: 0 1px 3px rgba(0,0,0,.15); cursor: grab; }
 .card:focus-within { outline: 2px solid #4a7dff; outline-offset: 2px; }
-.slot { height: 6px; border-radius: 3px; }
-.slot[data-active="true"] { height: 14px; background: #c7d7ff; }
 .filezone { border: 2px dashed #aaa; border-radius: 8px; padding: 2rem; margin-top: .5rem; }
 .grid { gap: 8px; max-width: 400px; }
 .tile { background: #dfe7ff; border-radius: 6px; padding: 1rem; text-align: center; cursor: grab; }

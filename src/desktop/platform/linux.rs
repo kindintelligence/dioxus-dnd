@@ -1,86 +1,49 @@
-//! Linux backend policy. Portable Tao cursor polling and window-event release
-//! handling remain in `fallback`; this module owns the genuinely Linux/X11
-//! pieces: selecting the live backend and querying X11's primary-button mask
-//! so a release over dead space cannot strand a drag. Tao's live event-loop
-//! target is authoritative: X11 exposes global window geometry and a global
-//! cursor, while Wayland deliberately exposes neither. WSLg follows whichever
-//! backend Tao actually selected and has no special runtime branch.
+//! Linux/X11 backend policy and root-pointer button observer.
 //!
-//! The pointer query rides a first-party x11rb connection rather than tao's
-//! re-exported xlib FFI: that re-export is not part of tao's semver contract,
-//! so a tao minor could strand this leg mid-2.x. A second client connection
-//! to the X server is ordinary (xdotool works this way) and observation-only;
-//! it never changes server state, so it cannot fight tao's own connection.
+//! Tao's live event-loop target decides X11 vs Wayland once (Wayland disables
+//! global legs). Uses a read-only `x11rb` connection rather than tao's
+//! non-semver xlib FFI re-export.
 
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError, TrySendError};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::OnceLock;
 
 use dioxus::prelude::*;
 use dioxus_desktop::tao::platform::unix::EventLoopWindowTargetExtUnix;
 use dioxus_desktop::use_wry_event_handler;
+use tokio::sync::oneshot;
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{ConnectionExt, KeyButMask, Window};
 use x11rb::rust_connection::RustConnection;
 
-use crate::core::{DndContext, JoinedWindow};
+use crate::core::{DndContext, GlobalPoint, JoinedWindow};
 
-use super::super::bridge::{subscribed_generation, BridgeGeneration};
-use super::{fallback, GlobalCapability};
+use super::fallback::{self, ForeignEnterPolicy, PointerSample, SampleOutcome};
+use super::GlobalCapability;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct X11PointerSample {
-    global: crate::core::Point,
-    primary_pressed: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum X11ReleaseAction {
-    Wait,
-    ObservePressed,
-    Release,
-}
-
-fn x11_release_action(
-    pressed_generation: Option<BridgeGeneration>,
-    current_generation: BridgeGeneration,
-    primary_pressed: bool,
-) -> X11ReleaseAction {
-    if primary_pressed {
-        X11ReleaseAction::ObservePressed
-    } else if pressed_generation == Some(current_generation) {
-        X11ReleaseAction::Release
-    } else {
-        X11ReleaseAction::Wait
-    }
-}
-
-/// The sampling connection plus the root window it queries. It lives only on
-/// the dedicated sampler thread, so an X server roundtrip never blocks the
-/// Dioxus UI executor.
+/// Lives on the dedicated sampler thread so X11 roundtrips never block the UI executor.
 struct X11Pointer {
     connection: RustConnection,
     root: Window,
 }
 
-fn query_x11_pointer(pointer: &X11Pointer) -> Option<X11PointerSample> {
-    // A failed request or reply is a transient sample miss, retried by the
-    // caller's loop - never a reason to reclassify the backend.
+fn query_x11_pointer(pointer: &X11Pointer) -> Option<PointerSample> {
+    // Transient miss; never reclassifies X11 as Wayland.
     let reply = pointer
         .connection
         .query_pointer(pointer.root)
         .ok()?
         .reply()
         .ok()?;
-    Some(X11PointerSample {
-        global: crate::core::Point::new(f64::from(reply.root_x), f64::from(reply.root_y)),
+    Some(PointerSample {
+        global: GlobalPoint::new(f64::from(reply.root_x), f64::from(reply.root_y)),
         primary_pressed: u16::from(reply.mask) & u16::from(KeyButMask::BUTTON1) != 0,
+        modifiers: None,
     })
 }
 
-type X11SampleReply = SyncSender<Option<X11PointerSample>>;
+type X11SampleReply = oneshot::Sender<Option<PointerSample>>;
 
-/// One process-wide, bounded X11 worker. At most one query is running and
-/// one is queued; extra windows retry on their next 30 ms sampling tick.
+/// Process-wide bounded X11 worker (depth 1); congested ticks drop and retry in 30 ms.
 struct X11PointerSampler {
     requests: SyncSender<X11SampleReply>,
 }
@@ -97,30 +60,37 @@ impl X11PointerSampler {
         Self { requests }
     }
 
-    async fn sample(&self) -> Option<X11PointerSample> {
-        let (reply, response) = sync_channel(1);
+    async fn sample(&self) -> SampleOutcome {
+        let (reply, response) = oneshot::channel();
         match self.requests.try_send(reply) {
             Ok(()) => {}
-            Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => return None,
+            Err(TrySendError::Full(_)) => return SampleOutcome::Busy,
+            Err(TrySendError::Disconnected(_)) => return SampleOutcome::Disconnected,
         }
-        loop {
-            match response.try_recv() {
-                Ok(sample) => return sample,
-                Err(TryRecvError::Disconnected) => return None,
-                Err(TryRecvError::Empty) => {
-                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-                }
-            }
+        match response.await {
+            Ok(Some(sample)) => SampleOutcome::Sample(sample),
+            Ok(None) => SampleOutcome::Busy,
+            Err(_) => SampleOutcome::Disconnected,
         }
     }
 }
 
 fn run_x11_sampler(receiver: Receiver<X11SampleReply>) {
-    let Some(pointer) = x11rb::connect(None).ok().and_then(|(connection, screen)| {
-        let root = connection.setup().roots.get(screen)?.root;
-        Some(X11Pointer { connection, root })
-    }) else {
-        return;
+    let pointer = match x11rb::connect(None) {
+        Ok((connection, screen)) => {
+            let Some(root) = connection.setup().roots.get(screen).map(|info| info.root) else {
+                tracing::warn!(
+                    screen,
+                    "X11 display reported no root window for default screen; disabling X11 pointer sampler"
+                );
+                return;
+            };
+            X11Pointer { connection, root }
+        }
+        Err(error) => {
+            tracing::warn!(%error, "failed to connect to X11 display for pointer sampler");
+            return;
+        }
     };
     while let Ok(reply) = receiver.recv() {
         let _ = reply.send(query_x11_pointer(&pointer));
@@ -132,6 +102,8 @@ fn x11_pointer() -> &'static X11PointerSampler {
     POINTER.get_or_init(X11PointerSampler::new)
 }
 
+static BACKEND_CAPABILITY: OnceLock<GlobalCapability> = OnceLock::new();
+
 fn global_capability_for_backend(is_wayland: bool) -> GlobalCapability {
     if is_wayland {
         GlobalCapability::Unavailable
@@ -141,115 +113,43 @@ fn global_capability_for_backend(is_wayland: bool) -> GlobalCapability {
 }
 
 pub(super) fn use_global_capability() -> Signal<GlobalCapability> {
-    let mut capability = use_signal(GlobalCapability::default);
+    let mut capability = use_signal(|| {
+        BACKEND_CAPABILITY
+            .get()
+            .copied()
+            .unwrap_or(GlobalCapability::Unknown)
+    });
     use_wry_event_handler(move |_, target| {
-        if *capability.peek() == GlobalCapability::Unknown {
-            // The first event-loop target owns the immutable backend decision;
-            // API failures later in the session cannot reclassify X11 as Wayland.
-            capability.set(global_capability_for_backend(target.is_wayland()));
+        if capability
+            .try_peek()
+            .is_ok_and(|value| *value == GlobalCapability::Unknown)
+        {
+            // Latched once from Tao's event-loop target; later API errors never reclassify.
+            let resolved = *BACKEND_CAPABILITY
+                .get_or_init(|| global_capability_for_backend(target.is_wayland()));
+            if let Ok(mut value) = capability.try_write() {
+                *value = resolved;
+            };
         }
     });
     capability
 }
 
-pub(super) fn use_portable_legs<T: Clone + PartialEq + 'static>(
+pub(super) fn use_pointer_legs<T: Clone + PartialEq + 'static>(
     joined: JoinedWindow<T>,
     ctx: DndContext<T>,
     capability: Signal<GlobalCapability>,
 ) {
-    fallback::use_cursor_poller_leg(joined, ctx, capability);
-    fallback::use_release_leg(joined, ctx, capability);
-    use_x11_dead_space_release(joined, ctx, capability);
-}
-
-fn use_x11_dead_space_release<T: Clone + PartialEq + 'static>(
-    joined: JoinedWindow<T>,
-    ctx: DndContext<T>,
-    capability: Signal<GlobalCapability>,
-) {
-    let mut x11_confirmed = use_signal(|| false);
-    let mut pressed_generation = use_signal(|| None::<BridgeGeneration>);
-    use_wry_event_handler(move |_, target| {
-        if !*x11_confirmed.peek() && !target.is_wayland() {
-            // Tao's live event-loop target owns the backend verdict; only a
-            // confirmed X11 session may ever open the sampling connection.
-            // Under XWayland an X connect would succeed anyway, so gating on
-            // the connect instead of on tao would misclassify Wayland.
-            x11_confirmed.set(true);
-        }
-    });
-
-    let _release_observer = use_resource(move || {
-        let sampler = x11_confirmed().then(x11_pointer);
-        let generation = subscribed_generation(joined);
-        let should_watch = generation.is_some_and(|generation| {
-            fallback::poller_owns_generation(joined, &ctx, capability, generation)
-        });
-        async move {
-            let Some((sampler, generation)) = sampler.zip(generation.filter(|_| should_watch))
-            else {
-                return;
-            };
-            let mut first_sample = true;
-            loop {
-                if !fallback::poller_owns_generation(joined, &ctx, capability, generation) {
-                    break;
-                }
-                if first_sample {
-                    first_sample = false;
-                } else {
-                    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
-                }
-                if !fallback::poller_owns_generation(joined, &ctx, capability, generation) {
-                    break;
-                }
-                let Some(sample) = sampler.sample().await else {
-                    continue;
-                };
-                let pressed_generation_now = *pressed_generation.peek();
-                match x11_release_action(pressed_generation_now, generation, sample.primary_pressed)
-                {
-                    X11ReleaseAction::Wait => {}
-                    X11ReleaseAction::ObservePressed => {
-                        if pressed_generation_now != Some(generation) {
-                            // Press evidence lives across task restarts but is
-                            // keyed to this composite generation. A modifier
-                            // update retains ownership; drag N+1 cannot use it.
-                            pressed_generation.set(Some(generation));
-                            // Leg diagnostics: after an upstream update, a bug
-                            // report's engaged-leg trace tells us which
-                            // platform assumption moved.
-                            tracing::debug!(
-                                leg = "x11-deadspace",
-                                event = "press-observed",
-                                ?generation,
-                                "bridge leg engaged"
-                            );
-                        }
-                    }
-                    X11ReleaseAction::Release => {
-                        tracing::debug!(
-                            leg = "x11-deadspace",
-                            event = "release",
-                            ?generation,
-                            "bridge leg engaged"
-                        );
-                        // Retire this run's proof before delivery invokes user
-                        // code. A synchronously started N+1 can then install
-                        // its own proof without this N callback erasing it.
-                        pressed_generation.set(None);
-                        // The same captured generation owns both the observed
-                        // press and this final mutation; completion or a new
-                        // begin invalidates it immediately before the call.
-                        if fallback::poller_owns_generation(joined, &ctx, capability, generation) {
-                            joined.world.drop_at_global(sample.global);
-                        }
-                        break;
-                    }
-                }
-            }
-        }
-    });
+    // Tracking and release share one off-thread x11rb query instead of a UI-thread GTK roundtrip.
+    fallback::use_release_leg(joined, ctx, capability, ForeignEnterPolicy::Deliver);
+    fallback::use_polled_pointer_leg(
+        joined,
+        ctx,
+        capability,
+        "x11-deadspace",
+        x11_pointer,
+        |sampler| sampler.sample(),
+    );
 }
 
 #[cfg(test)]
@@ -265,38 +165,6 @@ mod tests {
         assert_eq!(
             global_capability_for_backend(false),
             GlobalCapability::Available
-        );
-    }
-
-    #[test]
-    fn x11_release_requires_a_press_owned_by_the_same_run() {
-        let drag_n = BridgeGeneration {
-            world: 9,
-            session: None,
-        };
-        let drag_n_plus_one = BridgeGeneration {
-            world: 10,
-            session: None,
-        };
-        assert_eq!(
-            x11_release_action(None, drag_n, false),
-            X11ReleaseAction::Wait
-        );
-        assert_eq!(
-            x11_release_action(None, drag_n, true),
-            X11ReleaseAction::ObservePressed
-        );
-        assert_eq!(
-            x11_release_action(Some(drag_n), drag_n, true),
-            X11ReleaseAction::ObservePressed
-        );
-        assert_eq!(
-            x11_release_action(Some(drag_n), drag_n, false),
-            X11ReleaseAction::Release
-        );
-        assert_eq!(
-            x11_release_action(Some(drag_n), drag_n_plus_one, false),
-            X11ReleaseAction::Wait
         );
     }
 }

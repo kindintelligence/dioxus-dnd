@@ -3,25 +3,32 @@
 use std::any::{Any, TypeId};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use dioxus::prelude::*;
 
 use crate::core::components::{
-    deliver_drop, drop_query, resolve_drag_hover, resolve_drag_target, DropCompletion, SettleRoute,
+    deliver_drop, drop_query, resolve_drag_target, update_drag_hover, DropCompletion, SettleRoute,
 };
 use crate::core::hooks::SettleFlag;
 use crate::core::monitor::CancelReason;
-use crate::core::world::{JoinedWindow, WorldHit, WorldMembership};
+use crate::core::world::{JoinedWindow, WorldMembership};
 use crate::core::{
     use_dnd, use_zone_registry, DndContext, DragCompletion, DropEffect, Point, Rect, WindowKey,
     ZoneId, ZoneRegistry,
 };
 
+struct CapturedSim {
+    generation: u64,
+    sim: Box<dyn Any>,
+}
+
+static NEXT_SIM_GENERATION: AtomicU64 = AtomicU64::new(1);
+
 thread_local! {
-    /// Handles captured by [`DragSimProbe`], keyed by payload type. One
-    /// slot per type per thread: the most recently mounted probe wins,
-    /// which is exactly right for one `VirtualDom` per test.
-    static SIMS: RefCell<HashMap<TypeId, Box<dyn Any>>> = RefCell::new(HashMap::new());
+    /// Per-type captured [`DragSim`] handles; the most recently mounted probe wins.
+    static SIMS: RefCell<HashMap<TypeId, CapturedSim>> = RefCell::new(HashMap::new());
 }
 
 /// Captures a [`DragSim`] for the enclosing provider. Mount one inside the
@@ -34,10 +41,10 @@ pub fn DragSimProbe<T: Clone + PartialEq + 'static>(
     phantom: std::marker::PhantomData<T>,
 ) -> Element {
     let _ = phantom;
-    let completions = use_signal(Vec::<bool>::new);
-    let completion = use_callback(move |dropped| {
+    let completions = use_signal(Vec::<DragCompletion>::new);
+    let completion = use_callback(move |result: DragCompletion| {
         let mut completions = completions;
-        completions.write().push(dropped);
+        completions.write().push(result);
     });
     let sim = DragSim {
         dnd: use_dnd::<T>(),
@@ -47,9 +54,26 @@ pub fn DragSimProbe<T: Clone + PartialEq + 'static>(
         completion,
         completions,
     };
-    use_hook(move || {
+    let generation = use_hook(move || {
+        let generation = NEXT_SIM_GENERATION.fetch_add(1, Ordering::Relaxed);
         SIMS.with_borrow_mut(|m| {
-            m.insert(TypeId::of::<T>(), Box::new(sim));
+            m.insert(
+                TypeId::of::<T>(),
+                CapturedSim {
+                    generation,
+                    sim: Box::new(sim),
+                },
+            );
+        });
+        generation
+    });
+    use_drop(move || {
+        SIMS.with_borrow_mut(|m| {
+            if m.get(&TypeId::of::<T>())
+                .is_some_and(|entry| entry.generation == generation)
+            {
+                m.remove(&TypeId::of::<T>());
+            }
         });
     });
     rsx! {}
@@ -60,10 +84,11 @@ pub fn DragSimProbe<T: Clone + PartialEq + 'static>(
 /// # Panics
 /// Panics when no probe for `T` has mounted - add `DragSimProbe::<T> {}`
 /// inside the provider and `rebuild_in_place` first.
+#[must_use]
 pub fn drag_sim<T: Clone + PartialEq + 'static>() -> DragSim<T> {
     SIMS.with_borrow(|m| {
         m.get(&TypeId::of::<T>())
-            .and_then(|b| b.downcast_ref::<DragSim<T>>())
+            .and_then(|entry| entry.sim.downcast_ref::<DragSim<T>>())
             .copied()
     })
     .expect("no DragSim captured: mount DragSimProbe::<T> inside the provider and rebuild first")
@@ -76,17 +101,23 @@ pub struct DragSim<T: Clone + 'static> {
     dnd: DndContext<T>,
     registry: ZoneRegistry<T>,
     settle: Option<SettleFlag<T>>,
-    /// The provider's world membership, when it joined a `DndWorld` -
-    /// moves and releases then resolve across windows, like the gesture.
     membership: Option<JoinedWindow<T>>,
-    completion: Callback<bool>,
-    completions: Signal<Vec<bool>>,
+    completion: Callback<DragCompletion>,
+    completions: Signal<Vec<DragCompletion>>,
 }
 
 impl<T: Clone + 'static> Copy for DragSim<T> {}
 impl<T: Clone + 'static> Clone for DragSim<T> {
     fn clone(&self) -> Self {
         *self
+    }
+}
+impl<T: Clone + 'static> fmt::Debug for DragSim<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DragSim")
+            .field("has_settle", &self.settle.is_some())
+            .field("window_key", &self.membership.map(|j| j.key))
+            .finish()
     }
 }
 
@@ -108,6 +139,7 @@ impl<T: Clone + PartialEq + 'static> DragSim<T> {
     }
 
     /// The key this sim's provider joined its world under, when it did.
+    #[must_use]
     pub fn window_key(&self) -> Option<WindowKey> {
         self.membership.map(|j| j.key)
     }
@@ -126,12 +158,11 @@ impl<T: Clone + PartialEq + 'static> DragSim<T> {
         dom.in_runtime(|| {
             let rec = world
                 .record(window)
-                .unwrap_or_else(|| panic!("place_in: no window {} joined", window.0));
+                .unwrap_or_else(|| panic!("place_in: no window {window} joined"));
             assert!(
                 rec.registry.contains(zone),
-                "place_in: no zone {} in window {}",
+                "place_in: no zone {} in window {window}",
                 zone.0,
-                window.0
             );
             let mut registry = rec.registry;
             registry.set_rect(zone, rect);
@@ -157,7 +188,7 @@ impl<T: Clone + PartialEq + 'static> DragSim<T> {
                 DropEffect::Move,
                 self.completion,
             );
-            // Like the gesture: a world drag anchors to this window.
+            // Mirrors gesture: anchor world drags to this window.
             if dnd.is_session(session) {
                 if let Some(j) = membership {
                     j.world.begin_from(j.key);
@@ -179,36 +210,8 @@ impl<T: Clone + PartialEq + 'static> DragSim<T> {
             if session.is_some_and(|session| !dnd.is_session(session)) {
                 return;
             }
-            let query = dnd
-                .payload()
-                .map(|payload| drop_query(&dnd, payload, dnd.effect()));
-            // Same resolution order as the gesture: world hits (any
-            // window) are authoritative, unresolved points fall back to
-            // the local registry.
-            match membership {
-                Some(joined) => match query
-                    .as_ref()
-                    .map(|query| joined.zone_under_query(point, query))
-                    .unwrap_or(WorldHit::Unresolved)
-                {
-                    WorldHit::Zone(location) => joined.enter(location),
-                    WorldHit::Window => joined.clear_hover(),
-                    WorldHit::Unresolved => {
-                        match resolve_drag_hover(registry, &dnd, point, dnd.effect()) {
-                            Some(zone) => joined.enter(joined.location(zone)),
-                            None => joined.clear_hover(),
-                        }
-                    }
-                },
-                None => match resolve_drag_hover(registry, &dnd, point, dnd.effect()) {
-                    Some(zone) => dnd.enter(zone),
-                    None => {
-                        if let Some(over) = dnd.over() {
-                            dnd.leave(over);
-                        }
-                    }
-                },
-            }
+            let proposed = dnd.proposed_effect_peek();
+            update_drag_hover(registry, &mut dnd, membership, point, proposed);
         });
     }
 
@@ -230,14 +233,15 @@ impl<T: Clone + PartialEq + 'static> DragSim<T> {
         dom.in_runtime(|| {
             let point = dnd.pointer();
             let session = dnd.active_session();
-            // A release the world resolves into a foreign window delivers
-            // there, mirroring the gesture (the snap runs in the target
-            // window's own CSS px). Headless rects are placed, so the
-            // gesture's pre-snap re-measure is skipped as documented.
+            if dnd.dragging() {
+                dnd.set_proposed_effect(effect);
+            }
+            // Mirrors gesture foreign-window delivery in target CSS px;
+            // skips pre-snap re-measure since headless rects are placed directly.
             if let Some(j) = membership {
-                let _ = j.zone_under(point);
+                j.sync_global_pointer(point);
                 if let Some((rec, local)) = j.foreign_window_under(point) {
-                    let target = dnd.payload().and_then(|payload| {
+                    let target = dnd.payload_peek().and_then(|payload| {
                         let query = drop_query(&dnd, payload, effect);
                         rec.registry
                             .resolve(
@@ -253,10 +257,7 @@ impl<T: Clone + PartialEq + 'static> DragSim<T> {
                             deliver_drop(
                                 rec.registry,
                                 &mut dnd,
-                                SettleRoute {
-                                    flag: Some(rec.settle),
-                                    owner: Some((&j.world, rec.key)),
-                                },
+                                SettleRoute::world(Some(rec.settle), &j.world, rec.key),
                                 DropCompletion::World {
                                     world: &j.world,
                                     session,
@@ -265,20 +266,14 @@ impl<T: Clone + PartialEq + 'static> DragSim<T> {
                                 local,
                                 effect,
                             )
+                            .is_delivered()
                         })
                         .is_some();
                     if !delivered {
-                        match session {
-                            Some(session) => {
-                                j.world.finish_session(
-                                    session,
-                                    DragCompletion::Cancelled(CancelReason::NoTarget),
-                                );
-                            }
-                            None => j.world.finish_untracked(DragCompletion::Cancelled(
-                                CancelReason::NoTarget,
-                            )),
-                        }
+                        j.world.finish_active(
+                            session,
+                            DragCompletion::Cancelled(CancelReason::NoTarget),
+                        );
                         return None;
                     }
                     return target;
@@ -292,52 +287,41 @@ impl<T: Clone + PartialEq + 'static> DragSim<T> {
                 registry.release_policy().recovery_radius,
             );
             let delivered = target
-                .filter(|t| match membership {
-                    Some(j) => deliver_drop(
-                        registry,
-                        &mut dnd,
-                        SettleRoute {
-                            flag: settle,
-                            owner: Some((&j.world, j.key)),
-                        },
-                        DropCompletion::World {
-                            world: &j.world,
-                            session,
-                        },
-                        *t,
-                        point,
-                        effect,
-                    ),
-                    None => deliver_drop(
-                        registry,
-                        &mut dnd,
-                        SettleRoute {
-                            flag: settle,
-                            owner: None,
-                        },
-                        match session {
-                            Some(session) => DropCompletion::Local(session),
-                            None => DropCompletion::None,
-                        },
-                        *t,
-                        point,
-                        effect,
-                    ),
+                .filter(|t| {
+                    match membership {
+                        Some(j) => deliver_drop(
+                            registry,
+                            &mut dnd,
+                            SettleRoute::world(settle, &j.world, j.key),
+                            DropCompletion::World {
+                                world: &j.world,
+                                session,
+                            },
+                            *t,
+                            point,
+                            effect,
+                        ),
+                        None => deliver_drop(
+                            registry,
+                            &mut dnd,
+                            SettleRoute::local(settle),
+                            match session {
+                                Some(session) => DropCompletion::Local(session),
+                                None => DropCompletion::None,
+                            },
+                            *t,
+                            point,
+                            effect,
+                        ),
+                    }
+                    .is_delivered()
                 })
                 .is_some();
             if !delivered {
                 match membership {
-                    Some(j) => match session {
-                        Some(session) => {
-                            j.world.finish_session(
-                                session,
-                                DragCompletion::Cancelled(CancelReason::NoTarget),
-                            );
-                        }
-                        None => j
-                            .world
-                            .finish_untracked(DragCompletion::Cancelled(CancelReason::NoTarget)),
-                    },
+                    Some(j) => j
+                        .world
+                        .finish_active(session, DragCompletion::Cancelled(CancelReason::NoTarget)),
                     None => match session {
                         Some(session) => {
                             dnd.cancel_session(session, CancelReason::NoTarget);
@@ -358,16 +342,9 @@ impl<T: Clone + PartialEq + 'static> DragSim<T> {
         dom.in_runtime(|| {
             let session = dnd.active_session();
             match membership {
-                Some(j) => match session {
-                    Some(session) => {
-                        j.world
-                            .finish_session(session, DragCompletion::Cancelled(CancelReason::User));
-                    }
-                    None => {
-                        j.world
-                            .finish_untracked(DragCompletion::Cancelled(CancelReason::User));
-                    }
-                },
+                Some(j) => j
+                    .world
+                    .finish_active(session, DragCompletion::Cancelled(CancelReason::User)),
                 None => match session {
                     Some(session) => {
                         dnd.cancel_session(session, CancelReason::User);
@@ -378,28 +355,32 @@ impl<T: Clone + PartialEq + 'static> DragSim<T> {
         });
     }
 
-    /// Exactly-once source completion results observed by the simulated
-    /// source (`true` for delivered, `false` for cancelled).
-    pub fn completions(&self, dom: &VirtualDom) -> Vec<bool> {
+    /// Exactly-once source completion results observed by the simulated source.
+    #[must_use]
+    pub fn completions(&self, dom: &VirtualDom) -> Vec<DragCompletion> {
         dom.in_runtime(|| self.completions.read().clone())
     }
 
     /// The zone currently hovered.
+    #[must_use]
     pub fn over(&self, dom: &VirtualDom) -> Option<ZoneId> {
         dom.in_runtime(|| self.dnd.over())
     }
 
     /// Is a drag in flight?
+    #[must_use]
     pub fn dragging(&self, dom: &VirtualDom) -> bool {
         dom.in_runtime(|| self.dnd.dragging())
     }
 
     /// The in-flight payload, if any.
+    #[must_use]
     pub fn payload(&self, dom: &VirtualDom) -> Option<T> {
         dom.in_runtime(|| self.dnd.payload())
     }
 
     /// The latest screen-reader announcement.
+    #[must_use]
     pub fn announcement(&self, dom: &VirtualDom) -> String {
         dom.in_runtime(|| self.dnd.announcement())
     }
@@ -434,4 +415,132 @@ pub fn simulate_drag<T: Clone + PartialEq + 'static>(
     let delivered = sim.release(dom);
     rerender(dom);
     delivered
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use super::*;
+    use crate::core::{DndProvider, DropOutcome, DropQuery, DropZone};
+
+    #[derive(Clone, PartialEq)]
+    struct ProbePayload(u8);
+
+    #[test]
+    fn drag_sim_probe_cleans_up_sims_on_unmount_without_evicting_newer_probe() {
+        fn app() -> Element {
+            rsx! {
+                DndProvider::<ProbePayload> {
+                    DragSimProbe::<ProbePayload> {}
+                }
+            }
+        }
+
+        let mut dom1 = VirtualDom::new(app);
+        dom1.rebuild_in_place();
+        assert!(SIMS.with_borrow(|m| m.contains_key(&TypeId::of::<ProbePayload>())));
+
+        let mut dom2 = VirtualDom::new(app);
+        dom2.rebuild_in_place();
+        let gen2 = SIMS.with_borrow(|m| m[&TypeId::of::<ProbePayload>()].generation);
+
+        drop(dom1);
+        assert_eq!(
+            SIMS.with_borrow(|m| m.get(&TypeId::of::<ProbePayload>()).map(|e| e.generation)),
+            Some(gen2)
+        );
+
+        drop(dom2);
+        assert!(!SIMS.with_borrow(|m| m.contains_key(&TypeId::of::<ProbePayload>())));
+    }
+
+    #[derive(Clone, PartialEq)]
+    struct EffectPayload(u8);
+
+    #[test]
+    fn drag_sim_move_to_and_release_as_use_proposed_effect() {
+        #[derive(Clone, Props)]
+        struct Props {
+            seen_proposed_in_query: Rc<Cell<Option<DropEffect>>>,
+            delivered_effect: Rc<Cell<Option<DropEffect>>>,
+        }
+        impl PartialEq for Props {
+            fn eq(&self, other: &Self) -> bool {
+                Rc::ptr_eq(&self.seen_proposed_in_query, &other.seen_proposed_in_query)
+                    && Rc::ptr_eq(&self.delivered_effect, &other.delivered_effect)
+            }
+        }
+
+        fn app(props: Props) -> Element {
+            let seen_proposed_in_query = props.seen_proposed_in_query.clone();
+            let delivered_effect = props.delivered_effect.clone();
+            rsx! {
+                DndProvider::<EffectPayload> {
+                    EffectZone {
+                        seen_proposed_in_query,
+                        delivered_effect,
+                    }
+                    DragSimProbe::<EffectPayload> {}
+                }
+            }
+        }
+
+        #[component]
+        fn EffectZone(
+            seen_proposed_in_query: Rc<Cell<Option<DropEffect>>>,
+            delivered_effect: Rc<Cell<Option<DropEffect>>>,
+        ) -> Element {
+            let dnd = use_dnd::<EffectPayload>();
+            rsx! {
+                DropZone::<EffectPayload> {
+                    id: ZoneId(91),
+                    accepts_query: move |query: DropQuery<EffectPayload>| {
+                        seen_proposed_in_query.set(Some(dnd.proposed_effect()));
+                        query.proposed_effect == DropEffect::Copy
+                    },
+                    on_drop: move |outcome: DropOutcome<EffectPayload>| {
+                        delivered_effect.set(Some(outcome.effect));
+                    },
+                    "copy-only"
+                }
+            }
+        }
+
+        let seen_proposed_in_query = Rc::new(Cell::new(None));
+        let delivered_effect = Rc::new(Cell::new(None));
+        let mut dom = VirtualDom::new_with_props(
+            app,
+            Props {
+                seen_proposed_in_query: seen_proposed_in_query.clone(),
+                delivered_effect: delivered_effect.clone(),
+            },
+        );
+        dom.rebuild_in_place();
+
+        let mut sim = drag_sim::<EffectPayload>();
+        sim.place(&dom, ZoneId(91), Rect::new(0.0, 0.0, 100.0, 100.0));
+        sim.pick_up(&dom, EffectPayload(1));
+
+        sim.move_to(&dom, Point::new(50.0, 50.0));
+        assert_eq!(sim.over(&dom), None);
+
+        dom.in_runtime(|| {
+            let mut dnd = sim.dnd;
+            dnd.set_proposed_effect(DropEffect::Copy);
+        });
+        sim.move_to(&dom, Point::new(50.0, 50.0));
+        assert_eq!(sim.over(&dom), Some(ZoneId(91)));
+
+        dom.in_runtime(|| {
+            let mut dnd = sim.dnd;
+            dnd.set_proposed_effect(DropEffect::Move);
+        });
+        let landed = sim.release_as(&dom, DropEffect::Copy);
+        assert_eq!(landed, Some(ZoneId(91)));
+        assert_eq!(seen_proposed_in_query.get(), Some(DropEffect::Copy));
+        assert_eq!(delivered_effect.get(), Some(DropEffect::Copy));
+        assert_eq!(sim.completions(&dom), vec![DragCompletion::Dropped]);
+    }
 }

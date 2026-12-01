@@ -1,14 +1,17 @@
 #![doc = include_str!("../docs/api/file-drops.md")]
 
-use std::{cell::Cell, rc::Rc};
+use std::cell::Cell;
+use std::fmt;
+use std::rc::Rc;
 
 use dioxus::html::{FileData, HasFileData};
 use dioxus::prelude::*;
 
+use crate::a11y::is_activation_key;
 use crate::core::{client_point, element_point, Point};
+use crate::external::HoverDepth;
 
-// Allocate in the VDOM root so independent SSR/client renders start from
-// the same sequence. ScopeId is opaque in newer Dioxus revisions.
+// Root-scoped counter so SSR and client hydration produce matching IDs.
 #[derive(Clone, Default)]
 struct FileInputIds(Rc<Cell<usize>>);
 
@@ -16,29 +19,71 @@ fn next_file_input_id() -> String {
     let ids = try_consume_context::<FileInputIds>()
         .unwrap_or_else(|| dioxus::core::provide_root_context(FileInputIds::default()));
     let id = ids.0.get();
-    ids.0.set(id + 1);
+    ids.0.set(id.wrapping_add(1));
     format!("dioxus-dnd-file-input-{id}")
 }
 
-/// A batch of dropped or selected files plus its interaction coordinates.
+/// How a [`FileDrop`] was initiated.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum FileDropOrigin {
+    /// Files dropped onto the zone via pointer drag-and-drop.
+    Drop {
+        /// Pointer position in client (viewport) coordinates.
+        client: Point,
+        /// Pointer position relative to the drop zone element.
+        element: Point,
+    },
+    /// Files selected through the native file picker dialog.
+    Picker,
+}
+
+/// A batch of dropped or selected files plus how they were provided.
 #[derive(Clone, PartialEq)]
+#[non_exhaustive]
 pub struct FileDrop {
     pub files: Vec<FileData>,
-    /// Pointer position in client (viewport) coordinates.
-    ///
-    /// File-picker selections have no drop position, so this is `(0, 0)`.
-    pub client: Point,
-    /// Pointer position relative to the drop zone element.
-    ///
-    /// File-picker selections have no drop position, so this is `(0, 0)`.
-    pub element: Point,
+    pub origin: FileDropOrigin,
+}
+
+impl fmt::Debug for FileDrop {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let file_names: Vec<String> = self.files.iter().map(FileData::name).collect();
+        f.debug_struct("FileDrop")
+            .field("files", &file_names)
+            .field("origin", &self.origin)
+            .finish()
+    }
+}
+
+impl FileDrop {
+    /// Construct a [`FileDrop`] from a batch of files and its origin.
+    #[must_use]
+    pub const fn new(files: Vec<FileData>, origin: FileDropOrigin) -> Self {
+        Self { files, origin }
+    }
+
+    /// Pointer position in client coordinates when dropped, or `None` for picker selections.
+    #[must_use]
+    pub const fn client(&self) -> Option<Point> {
+        match self.origin {
+            FileDropOrigin::Drop { client, .. } => Some(client),
+            FileDropOrigin::Picker => None,
+        }
+    }
+
+    /// Pointer position relative to the drop zone when dropped, or `None` for picker selections.
+    #[must_use]
+    pub const fn element(&self) -> Option<Point> {
+        match self.origin {
+            FileDropOrigin::Drop { element, .. } => Some(element),
+            FileDropOrigin::Picker => None,
+        }
+    }
 }
 
 /// Why a file was rejected by a [`FileFilter`].
-///
-/// Non-exhaustive: new acceptance rules mean new rejection reasons, so
-/// keep a wildcard arm with a generic "not accepted" message.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum FileRejection {
     /// Extension not in the allow-list.
@@ -51,38 +96,152 @@ pub enum FileRejection {
     TooMany,
 }
 
+impl fmt::Display for FileRejection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Extension => f.write_str("file extension is not allowed"),
+            Self::ContentType => f.write_str("file content type is not allowed"),
+            Self::TooLarge => f.write_str("file exceeds maximum allowed size"),
+            Self::TooMany => f.write_str("too many files in batch"),
+        }
+    }
+}
+
+impl std::error::Error for FileRejection {}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MimePattern {
+    Any,
+    TypeWildcard(String),
+    AnySuffix(String),
+    TypeSuffix { ty: String, suffix: String },
+    Exact { ty: String, subtype: String },
+    Invalid,
+}
+
+impl MimePattern {
+    #[must_use]
+    fn parse(raw: &str) -> Self {
+        let normalized = normalize_content_type(raw);
+        let Some((ty, subtype)) = split_content_type(&normalized) else {
+            return Self::Invalid;
+        };
+        if ty == "*" && subtype == "*" {
+            return Self::Any;
+        }
+        if ty == "*" {
+            if let Some(suffix) = subtype.strip_prefix("*+") {
+                if !suffix.is_empty() && !suffix.contains('*') && !suffix.contains('+') {
+                    return Self::AnySuffix(suffix.to_string());
+                }
+            }
+            return Self::Invalid;
+        }
+        if ty.contains('*') {
+            return Self::Invalid;
+        }
+        if subtype == "*" {
+            return Self::TypeWildcard(ty.to_string());
+        }
+        if let Some(suffix) = subtype.strip_prefix("*+") {
+            if !suffix.is_empty() && !suffix.contains('*') && !suffix.contains('+') {
+                return Self::TypeSuffix {
+                    ty: ty.to_string(),
+                    suffix: suffix.to_string(),
+                };
+            }
+            return Self::Invalid;
+        }
+        if subtype.contains('*') {
+            return Self::Invalid;
+        }
+        Self::Exact {
+            ty: ty.to_string(),
+            subtype: subtype.to_string(),
+        }
+    }
+
+    #[must_use]
+    fn matches(&self, actual_type: &str, actual_subtype: &str) -> bool {
+        match self {
+            Self::Any => true,
+            Self::TypeWildcard(ty) => ty == actual_type,
+            Self::AnySuffix(suffix) => {
+                actual_subtype
+                    .rsplit_once('+')
+                    .is_some_and(|(prefix, actual_suffix)| {
+                        !prefix.is_empty() && actual_suffix == suffix
+                    })
+            }
+            Self::TypeSuffix { ty, suffix } => {
+                ty == actual_type
+                    && actual_subtype
+                        .rsplit_once('+')
+                        .is_some_and(|(prefix, actual_suffix)| {
+                            !prefix.is_empty() && actual_suffix == suffix
+                        })
+            }
+            Self::Exact { ty, subtype } => ty == actual_type && subtype == actual_subtype,
+            Self::Invalid => false,
+        }
+    }
+
+    #[must_use]
+    const fn is_unrepresentable_matching_wildcard(&self) -> bool {
+        matches!(
+            self,
+            Self::Any | Self::AnySuffix(_) | Self::TypeSuffix { .. }
+        )
+    }
+
+    #[must_use]
+    fn picker_token(&self) -> Option<String> {
+        match self {
+            Self::TypeWildcard(ty) => Some(format!("{ty}/*")),
+            Self::Exact { ty, subtype } => Some(format!("{ty}/{subtype}")),
+            Self::Any | Self::AnySuffix(_) | Self::TypeSuffix { .. } | Self::Invalid => None,
+        }
+    }
+}
+
 /// Declarative acceptance rules for dropped or picker-selected files.
 ///
-/// **Advisory, not a security boundary.** These rules match on the browser-
-/// and OS-reported name, content type and size, all of which are
-/// attacker-controllable: a `.exe` can be renamed `photo.png` and report
-/// `content_type: "image/png"`, and `size` is self-reported. Use the filter
-/// for UX (rejecting obviously wrong drops early), but validate the actual
-/// bytes server-side or via content sniffing before trusting a file.
-#[derive(Debug, Clone, PartialEq, Default)]
+/// **Advisory, not a security boundary:** browser-reported name, MIME type, and
+/// size are attacker-controllable. Validate actual file bytes server-side or via
+/// content sniffing before trusting uploaded files.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FileFilter {
-    extensions: Vec<String>,
-    content_types: Vec<String>,
+    extensions: Option<Vec<String>>,
+    content_types: Option<Vec<MimePattern>>,
     max_size: Option<u64>,
     max_files: Option<usize>,
 }
 
 impl FileFilter {
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
     /// Allow only these extensions (case-insensitive, leading dot optional).
+    ///
+    /// Supplying a non-empty list whose entries all normalize to blank (e.g.
+    /// `[""]` or `["..."]`) restricts the filter to match nothing rather than
+    /// silently failing open; pass an empty iterator to clear the rule.
+    #[must_use]
     pub fn extensions<I, S>(mut self, exts: I) -> Self
     where
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        self.extensions = exts
+        let mut had_input = false;
+        let parsed: Vec<String> = exts
             .into_iter()
+            .inspect(|_| had_input = true)
             .map(|s| normalize_extension(&s.into()))
             .filter(|s| !s.is_empty())
             .collect();
+        self.extensions = had_input.then_some(parsed);
         self
     }
 
@@ -94,56 +253,67 @@ impl FileFilter {
     /// - top-level wildcards: `"image/*"`
     /// - all typed files: `"*/*"`
     /// - structured suffix wildcards: `"application/*+json"` and `"*/*+json"`
+    ///
+    /// Supplying a non-empty list whose entries all normalize to blank (e.g.
+    /// `[""]`) restricts the filter to match nothing rather than silently
+    /// failing open; pass an empty iterator to clear the rule.
+    #[must_use]
     pub fn content_types<I, S>(mut self, types: I) -> Self
     where
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        self.content_types = types
+        let mut had_input = false;
+        let parsed: Vec<MimePattern> = types
             .into_iter()
-            .map(|s| normalize_content_type(&s.into()))
-            .filter(|s| !s.is_empty())
+            .inspect(|_| had_input = true)
+            .map(|s| MimePattern::parse(&s.into()))
+            .filter(|pattern| !matches!(pattern, MimePattern::Invalid))
             .collect();
+        self.content_types = had_input.then_some(parsed);
         self
     }
 
     /// Reject files larger than this many bytes.
-    pub fn max_size(mut self, bytes: u64) -> Self {
+    #[must_use]
+    pub const fn max_size(mut self, bytes: u64) -> Self {
         self.max_size = Some(bytes);
         self
     }
 
     /// Accept at most this many files per incoming batch.
-    pub fn max_files(mut self, n: usize) -> Self {
+    #[must_use]
+    pub const fn max_files(mut self, n: usize) -> Self {
         self.max_files = Some(n);
         self
     }
 
     /// Check a single file against the rules (ignores `max_files`).
     pub fn check(&self, file: &FileData) -> Result<(), FileRejection> {
-        if !self.extensions.is_empty() {
-            // ASCII-lowercase to match `normalize_extension`; a full Unicode
-            // `to_lowercase()` here could case-fold a non-ASCII filename
-            // differently from the (ASCII-lowered) extension and spuriously
-            // mismatch. File extensions are ASCII in practice.
+        if let Some(extensions) = &self.extensions {
+            // ASCII-lowercase to match normalize_extension; `len > ext.len() + 1`
+            // rejects bare dotfiles like `.png` with no stem.
             let name = file.name().to_ascii_lowercase();
-            let ok = self
-                .extensions
-                .iter()
-                .any(|ext| name.ends_with(&format!(".{ext}")));
+            let ok = extensions.iter().any(|ext| {
+                name.len() > ext.len() + 1
+                    && name
+                        .strip_suffix(ext.as_str())
+                        .is_some_and(|stem| stem.ends_with('.'))
+            });
             if !ok {
                 return Err(FileRejection::Extension);
             }
         }
-        if !self.content_types.is_empty() {
-            let ct = file
+        if let Some(content_types) = &self.content_types {
+            let normalized = file
                 .content_type()
                 .map(|s| normalize_content_type(&s))
                 .unwrap_or_default();
-            let ok = self
-                .content_types
-                .iter()
-                .any(|allowed| content_type_matches(allowed, &ct));
+            let ok = split_content_type(&normalized).is_some_and(|(ty, subtype)| {
+                content_types
+                    .iter()
+                    .any(|pattern| pattern.matches(ty, subtype))
+            });
             if !ok {
                 return Err(FileRejection::ContentType);
             }
@@ -157,6 +327,7 @@ impl FileFilter {
     }
 
     /// Split a batch into `(accepted, rejected)` applying every rule.
+    #[must_use]
     pub fn partition(
         &self,
         files: Vec<FileData>,
@@ -178,31 +349,38 @@ impl FileFilter {
         (ok, bad)
     }
 
-    /// Build the advisory `accept` value for the native file picker.
-    ///
-    /// The picker grammar cannot express every rule supported by
-    /// `FileFilter` (sizes, counts, or structured-suffix wildcards), so the
-    /// selected files still pass through `partition` before callbacks fire.
+    /// Advisory HTML `accept` attribute for the native picker (still filtered by `partition`).
+    /// Emits only extensions when set because HTML `accept` ORs tokens while `check` ANDs them;
+    /// returns `None` if an unrepresentable wildcard (`*/*`, `*+suffix`) would hide valid files
+    /// or if an extension restriction normalized to empty.
+    #[must_use]
     fn picker_accept(&self) -> Option<String> {
-        let mut hints = self
-            .extensions
-            .iter()
-            .map(|extension| format!(".{extension}"))
-            .collect::<Vec<_>>();
+        if let Some(extensions) = &self.extensions {
+            if extensions.is_empty() {
+                return None;
+            }
+            let hints = extensions
+                .iter()
+                .map(|extension| format!(".{extension}"))
+                .collect::<Vec<_>>();
+            return Some(hints.join(","));
+        }
 
-        for content_type in &self.content_types {
-            let Some((ty, subtype)) = split_content_type(content_type) else {
+        let content_types = self.content_types.as_ref()?;
+        if content_types
+            .iter()
+            .any(MimePattern::is_unrepresentable_matching_wildcard)
+        {
+            return None;
+        }
+
+        let mut hints = Vec::new();
+        for pattern in content_types {
+            let Some(token) = pattern.picker_token() else {
                 continue;
             };
-            // HTML file inputs understand exact MIME types and top-level
-            // wildcards. Broader and structured-suffix wildcards remain
-            // enforced after selection without accidentally hiding valid
-            // files in the dialog.
-            if ty == "*" || ty.contains('*') || (subtype != "*" && subtype.contains('*')) {
-                continue;
-            }
-            if !hints.contains(content_type) {
-                hints.push(content_type.clone());
+            if !hints.contains(&token) {
+                hints.push(token);
             }
         }
 
@@ -210,10 +388,12 @@ impl FileFilter {
     }
 }
 
+#[must_use]
 fn normalize_extension(ext: &str) -> String {
     ext.trim().trim_start_matches('.').to_ascii_lowercase()
 }
 
+#[must_use]
 fn normalize_content_type(content_type: &str) -> String {
     content_type
         .split_once(';')
@@ -223,6 +403,7 @@ fn normalize_content_type(content_type: &str) -> String {
         .to_ascii_lowercase()
 }
 
+#[must_use]
 fn split_content_type(content_type: &str) -> Option<(&str, &str)> {
     let (ty, subtype) = content_type.split_once('/')?;
     if ty.is_empty() || subtype.is_empty() || subtype.contains('/') {
@@ -231,43 +412,12 @@ fn split_content_type(content_type: &str) -> Option<(&str, &str)> {
     Some((ty, subtype))
 }
 
-fn content_type_matches(pattern: &str, content_type: &str) -> bool {
-    let Some((pattern_type, pattern_subtype)) = split_content_type(pattern) else {
-        return false;
-    };
-    let Some((actual_type, actual_subtype)) = split_content_type(content_type) else {
-        return false;
-    };
-
-    if pattern_type == "*" && pattern_subtype == "*" {
-        return true;
-    }
-    if pattern_type == "*" && !pattern_subtype.starts_with("*+") {
-        return false;
-    }
-    if pattern_type != "*" && pattern_type != actual_type {
-        return false;
-    }
-    if pattern_subtype == "*" {
-        return true;
-    }
-    if let Some(suffix) = pattern_subtype.strip_prefix("*+") {
-        return actual_subtype
-            .rsplit_once('+')
-            .map(|(_, actual_suffix)| actual_suffix == suffix)
-            .unwrap_or(false);
-    }
-
-    pattern_subtype == actual_subtype
-}
-
 fn deliver_files(
     files: Vec<FileData>,
     filter: Option<&FileFilter>,
     on_files: &EventHandler<FileDrop>,
     on_rejected: Option<&EventHandler<Vec<(FileData, FileRejection)>>>,
-    client: Point,
-    element: Point,
+    origin: FileDropOrigin,
 ) {
     if files.is_empty() {
         return;
@@ -282,24 +432,31 @@ fn deliver_files(
         }
     }
     if !accepted.is_empty() {
-        on_files.call(FileDrop {
-            files: accepted,
-            client,
-            element,
-        });
+        on_files.call(FileDrop::new(accepted, origin));
     }
 }
 
-/// A zone that accepts files dragged in from the operating system or chosen
-/// from the native file picker opened by clicking the zone.
+pub(crate) fn update_hover_depth(
+    mut depth: Signal<HoverDepth>,
+    on_hover: Option<&EventHandler<bool>>,
+    transition: impl FnOnce(&mut HoverDepth) -> Option<bool>,
+) {
+    let mut next = *depth.peek();
+    let hover = transition(&mut next);
+    if *depth.peek() != next {
+        depth.set(next);
+    }
+    if let Some(hover) = hover {
+        if let Some(handler) = on_hover {
+            handler.call(hover);
+        }
+    }
+}
+
+/// Drop zone and click-to-open native file picker for OS files (no `DndProvider` required).
 ///
-/// Independent of `DndContext` - native files don't come from inside your
-/// app, so no provider is required.
-///
-/// While a drag hovers the zone the div carries `data-over="true"` (absent
-/// otherwise), so the classic "highlight the dropzone" style needs no
-/// `on_hover` wiring: Tailwind `data-over:border-blue-500`, CSS
-/// `[data-over]`.
+/// Sets `data-over="true"` while hovered and `data-disabled="true"` when disabled
+/// (both absent otherwise).
 #[component]
 pub fn FileDropZone(
     /// Acceptance rules; everything is accepted when omitted.
@@ -325,7 +482,13 @@ pub fn FileDropZone(
     #[props(extends = div, extends = GlobalAttributes)] attributes: Vec<Attribute>,
     children: Element,
 ) -> Element {
-    let mut depth = use_signal(|| 0u32);
+    let depth = use_signal(HoverDepth::default);
+    let latest_on_hover = use_hook(|| Rc::new(Cell::new(on_hover)));
+    latest_on_hover.set(on_hover);
+    use_effect(use_reactive!(|disabled| {
+        let handler = latest_on_hover.get();
+        update_hover_depth(depth, handler.as_ref(), |d| d.disable(disabled));
+    }));
     let input_id = use_hook(next_file_input_id);
     let picker_input_id = input_id.clone();
     let picker_accept = filter.as_ref().and_then(FileFilter::picker_accept);
@@ -336,8 +499,7 @@ pub fn FileDropZone(
         if disabled {
             return;
         }
-        // Clear the value before opening so choosing the same file twice
-        // still produces a change event.
+        // Clear input value so re-selecting the same file still fires onchange.
         let script = format!(
             "const input = document.getElementById({picker_input_id:?}); \
              if (input) {{ input.value = ''; input.click(); }}"
@@ -365,7 +527,7 @@ pub fn FileDropZone(
 
     rsx! {
         div {
-            "data-over": if !disabled && depth() > 0 { "true" },
+            "data-over": if !disabled && depth().is_over() { "true" },
             "data-disabled": if disabled { "true" },
             role: "button",
             tabindex: if disabled { -1_i64 } else { 0 },
@@ -376,65 +538,30 @@ pub fn FileDropZone(
                 if disabled {
                     return;
                 }
-                let key = event.key();
-                if matches!(key, Key::Enter)
-                    || matches!(&key, Key::Character(value) if value == " ")
-                {
+                if is_activation_key(&event.key()) {
                     event.prevent_default();
-                    open_picker.call(());
+                    if !event.is_auto_repeating() {
+                        open_picker.call(());
+                    }
                 }
             },
             ondragover: move |evt: DragEvent| {
-                // Required: without preventDefault the browser never delivers
-                // the drop (it would open the file instead).
+                // Without preventDefault, the browser opens the dropped file instead of firing ondrop.
                 evt.prevent_default();
+                if disabled {
+                    evt.data_transfer().set_drop_effect("none");
+                }
             },
             ondragenter: move |evt: DragEvent| {
                 evt.prevent_default();
-                if disabled {
-                    return;
-                }
-                let d = depth() + 1;
-                depth.set(d);
-                if d == 1 {
-                    if let Some(h) = &on_hover {
-                        h.call(true);
-                    }
-                }
+                update_hover_depth(depth, on_hover.as_ref(), |d| d.enter(disabled));
             },
             ondragleave: move |_| {
-                if disabled {
-                    // A zone disabled mid-hover still owes the `false` for
-                    // the `true` it reported while enabled; a zone that was
-                    // disabled throughout never reported and owes nothing.
-                    let was_hovering = depth() > 0;
-                    depth.set(0);
-                    if was_hovering {
-                        if let Some(h) = &on_hover {
-                            h.call(false);
-                        }
-                    }
-                    return;
-                }
-                let d = depth().saturating_sub(1);
-                depth.set(d);
-                if d == 0 {
-                    if let Some(h) = &on_hover {
-                        h.call(false);
-                    }
-                }
+                update_hover_depth(depth, on_hover.as_ref(), |d| d.leave(disabled));
             },
             ondrop: move |evt: DragEvent| {
                 evt.prevent_default();
-                // Enabled zones always close the hover on drop. A disabled
-                // zone closes it only if it opened while still enabled.
-                let owes_leave = !disabled || depth() > 0;
-                depth.set(0);
-                if owes_leave {
-                    if let Some(h) = &on_hover {
-                        h.call(false);
-                    }
-                }
+                update_hover_depth(depth, on_hover.as_ref(), HoverDepth::drop_reset);
                 if disabled {
                     return;
                 }
@@ -443,8 +570,10 @@ pub fn FileDropZone(
                     filter.as_ref(),
                     &on_files,
                     on_rejected.as_ref(),
-                    client_point(&evt),
-                    element_point(&evt),
+                    FileDropOrigin::Drop {
+                        client: client_point(&evt),
+                        element: element_point(&evt),
+                    },
                 );
             },
             ..attributes,
@@ -456,8 +585,7 @@ pub fn FileDropZone(
                 multiple,
                 disabled,
                 hidden: true,
-                // The programmatic input click bubbles. Stop it here so it
-                // cannot reopen the picker through the zone's click handler.
+                // Stop programmatic input.click() from bubbling back into the zone's onclick.
                 onclick: move |evt: MouseEvent| evt.stop_propagation(),
                 onchange: move |evt: FormEvent| {
                     if disabled {
@@ -468,8 +596,7 @@ pub fn FileDropZone(
                         picker_filter.as_ref(),
                         &picker_on_files,
                         picker_on_rejected.as_ref(),
-                        Point::default(),
-                        Point::default(),
+                        FileDropOrigin::Picker,
                     );
                 },
             }
@@ -484,7 +611,6 @@ mod tests {
     use std::path::PathBuf;
     use std::pin::Pin;
 
-    /// Minimal test double for the platform file object.
     struct MockFile {
         name: &'static str,
         size: u64,
@@ -553,7 +679,6 @@ mod tests {
             f.check(&file("notes.txt", 10, None)),
             Err(FileRejection::Extension)
         );
-        // extension must match at the end, not merely appear
         assert_eq!(
             f.check(&file("png.txt", 10, None)),
             Err(FileRejection::Extension)
@@ -569,7 +694,6 @@ mod tests {
             f.check(&file("c", 1, Some("text/plain"))),
             Err(FileRejection::ContentType)
         );
-        // missing content type fails a type-restricted filter
         assert_eq!(
             f.check(&file("d", 1, None)),
             Err(FileRejection::ContentType)
@@ -684,9 +808,9 @@ mod tests {
         let f = FileFilter::new().extensions(["png"]).max_files(2);
         let batch = vec![
             file("a.png", 1, None),
-            file("b.txt", 1, None), // rejected on extension, doesn't consume a slot
+            file("b.txt", 1, None),
             file("c.png", 1, None),
-            file("d.png", 1, None), // over the count
+            file("d.png", 1, None),
         ];
         let (ok, bad) = f.partition(batch);
         assert_eq!(
@@ -703,15 +827,114 @@ mod tests {
         let filter = FileFilter::new()
             .extensions(["png", ".JPG"])
             .content_types(["image/*", "application/pdf", "application/*+json", "*/*"]);
+        assert_eq!(filter.picker_accept().as_deref(), Some(".png,.jpg"));
 
         assert_eq!(
-            filter.picker_accept().as_deref(),
-            Some(".png,.jpg,image/*,application/pdf")
+            FileFilter::new()
+                .content_types(["application/pdf", "application/*+json"])
+                .picker_accept(),
+            None
+        );
+        assert_eq!(
+            FileFilter::new()
+                .content_types(["image/*", "*/*"])
+                .picker_accept(),
+            None
+        );
+
+        assert_eq!(
+            FileFilter::new()
+                .extensions(["png"])
+                .content_types(["image/*"])
+                .picker_accept()
+                .as_deref(),
+            Some(".png")
+        );
+        assert_eq!(
+            FileFilter::new()
+                .content_types(["image/*", "application/pdf"])
+                .picker_accept()
+                .as_deref(),
+            Some("image/*,application/pdf")
         );
         assert_eq!(
             FileFilter::new().max_size(10).picker_accept(),
             None,
             "non-picker rules must not create an empty accept restriction"
         );
+        assert_eq!(
+            FileFilter::new()
+                .extensions([""])
+                .content_types(["image/*"])
+                .picker_accept(),
+            None,
+            "blank-only extension rule must not fall back to content_types"
+        );
+    }
+
+    #[test]
+    fn extension_filter_rejects_bare_dotfiles() {
+        let f = FileFilter::new().extensions(["png"]);
+        assert_eq!(
+            f.check(&file(".png", 10, None)),
+            Err(FileRejection::Extension),
+            "bare dotfile .png has no stem and must not pass extension filter"
+        );
+        assert_eq!(
+            f.check(&file(".PNG", 10, None)),
+            Err(FileRejection::Extension)
+        );
+        assert!(f.check(&file("a.png", 10, None)).is_ok());
+    }
+
+    #[test]
+    fn structured_suffix_rejects_malformed_empty_prefix_or_suffix() {
+        let app_json = FileFilter::new().content_types(["application/*+json"]);
+        assert_eq!(
+            app_json.check(&file("bad", 1, Some("application/+json"))),
+            Err(FileRejection::ContentType)
+        );
+
+        let trailing_plus = FileFilter::new().content_types(["application/*+"]);
+        assert_eq!(
+            trailing_plus.check(&file("bad", 1, Some("application/foo+"))),
+            Err(FileRejection::ContentType)
+        );
+    }
+
+    #[test]
+    fn blank_only_filter_rules_fail_closed_instead_of_opening() {
+        let blank_ext = FileFilter::new().extensions(["", "...", "  "]);
+        assert_eq!(
+            blank_ext.check(&file("photo.png", 10, Some("image/png"))),
+            Err(FileRejection::Extension)
+        );
+        assert_eq!(blank_ext.picker_accept(), None);
+
+        let blank_ct = FileFilter::new().content_types(["", "  ", "; charset=utf-8"]);
+        assert_eq!(
+            blank_ct.check(&file("photo.png", 10, Some("image/png"))),
+            Err(FileRejection::ContentType)
+        );
+        assert_eq!(blank_ct.picker_accept(), None);
+
+        let cleared = FileFilter::new().extensions(std::iter::empty::<&str>());
+        assert!(cleared.check(&file("anything", 10, None)).is_ok());
+    }
+
+    #[test]
+    fn hover_depth_never_emits_unbalanced_false_and_closes_on_disable() {
+        let mut depth = HoverDepth::default();
+        assert_eq!(depth.leave(false), None);
+        assert_eq!(depth.drop_reset(), None);
+        assert_eq!(depth.disable(true), None);
+
+        assert_eq!(depth.enter(false), Some(true));
+        assert_eq!(depth.enter(false), None);
+        assert_eq!(depth.leave(false), None);
+        assert_eq!(depth.disable(true), Some(false));
+        assert!(!depth.is_over());
+        assert_eq!(depth.leave(true), None);
+        assert_eq!(depth.drop_reset(), None);
     }
 }

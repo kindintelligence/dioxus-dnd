@@ -839,11 +839,12 @@ dependencies = [
 
 [[package]]
 name = "dioxus-dnd"
-version = "4.0.0-alpha.1"
+version = "4.0.0-alpha.2"
 dependencies = [
  "dioxus",
  "dioxus-desktop",
  "futures-util",
+ "objc2-app-kit",
  "tokio",
  "tracing",
  "x11rb 0.14.0",

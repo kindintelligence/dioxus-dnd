@@ -1,6 +1,6 @@
 # Platform verification log
 
-The README's [Platform notes](README.md#platform-notes) carry the one-line
+The README's [Platform support](README.md#platform-support) carries the one-line
 per-platform verdicts; this file carries the evidence behind them - what was
 exercised, on what rig, at what commit, and how each platform's bridge
 mechanics actually work. It exists so a future regression report can be
@@ -86,7 +86,17 @@ drop-target windows visible.
 
 ## macOS (WKWebView)
 
-Expected to work on the same reasoning (AppKit routes the whole drag
-sequence to the mousedown view; `cursor_position` supported); not yet
-hand-verified (call for testers:
-[#20](https://github.com/kindintelligence/dioxus-dnd/issues/20)).
+Verified end to end on macOS (AppKit/WKWebView): cross-window hovers, ghost
+handoff, drops, dead-space release, live modifier updates, and window
+close-order churn.
+
+### How the bridge works there
+
+Window placement (`use_window_geometry_feed`) and global cursor queries both
+normalize into AppKit's unified logical-point coordinate space so mixed-DPI
+displays share one coordinate frame. Cross-window tracking, live modifiers,
+and foreign-window / dead-space releases are driven by safe `objc2-app-kit`
+class queries (`NSEvent::pressedMouseButtons` and
+`NSEvent::modifierFlags_class`) with zero `unsafe`, while disabling foreign
+`CursorEntered` as a drop trigger so Tao's tracking rects cannot drop
+prematurely at window borders.

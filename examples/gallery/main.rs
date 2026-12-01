@@ -1,11 +1,8 @@
-//! The gallery as a small multi-page site: every dioxus-dnd pattern gets its
-//! own page with a live demo, how the pattern works, a usage snippet and API
-//! notes. A detached sidebar (off-canvas drawer on mobile, opened with the
-//! double chevrons) navigates between them via dioxus-router.
+//! Interactive component library showcase for dioxus-dnd.
 //!
 //! Run:
 //! ```sh
-//! dx serve --example gallery --platform web --features web
+//! dx serve --example gallery --platform web --features web,serde
 //! ```
 
 mod pages;
@@ -28,14 +25,22 @@ enum Route {
         Home {},
         #[route("/reading-list")]
         ReadingListPage {},
-        #[route("/newsletter-builder")]
-        NewsletterBuilderPage {},
+        #[route("/floating-handle")]
+        FloatingHandlePage {},
+        #[route("/music-folders")]
+        MusicLibraryPage {},
         #[route("/mailbox")]
         MailboxPage {},
+        #[route("/standup")]
+        StandupPage {},
+        #[route("/itinerary")]
+        ItineraryPage {},
+        #[route("/modifiers")]
+        ModifiersPage {},
         #[route("/playlist")]
         PlaylistPage {},
-        #[route("/weekly-focus")]
-        WeeklyFocusPage {},
+        #[route("/browser-tabs")]
+        BrowserTabsPage {},
         #[route("/photo-album")]
         PhotoAlbumPage {},
         #[route("/podcast-queue")]
@@ -44,173 +49,181 @@ enum Route {
         SprintBoardPage {},
         #[route("/project-files")]
         ProjectFilesPage {},
-        #[route("/moodboard")]
-        MoodboardPage {},
-        #[route("/standup")]
-        StandupPage {},
-        #[route("/itinerary")]
-        ItineraryPage {},
-        #[route("/shuffle")]
-        ShufflePage {},
-        #[route("/menu")]
-        MenuPage {},
-        #[route("/packing-list")]
-        PackingListPage {},
+        #[route("/workflow")]
+        WorkflowBuilderPage {},
         #[route("/archive")]
         ArchivePage {},
+        #[route("/menu")]
+        MenuPage {},
         #[route("/upload")]
         UploadPage {},
         #[route("/share")]
         SharePage {},
+        #[route("/inspector")]
+        InspectorPage {},
 }
 
-/// One entry in the sidebar and on the home grid.
+#[derive(Clone)]
 struct NavItem {
     title: &'static str,
+    primitive: &'static str,
     blurb: &'static str,
     route: Route,
 }
 
-/// The site map: (group kicker, group tagline, pages). The sidebar and the
-/// home page grid both render from this, so adding a page is one line here
-/// plus its route above.
-fn nav() -> Vec<(&'static str, &'static str, Vec<NavItem>)> {
+fn nav() -> Vec<(&'static str, Vec<NavItem>)> {
     vec![
         (
-            "Organize",
-            "Move things where they belong.",
+            "Core",
             vec![
                 NavItem {
                     title: "Reading list",
-                    blurb: "Move items between two zones with a custom drag ghost.",
+                    primitive: "Draggable",
+                    blurb: "Typed drag sources, drop zones, settle overlay, and localized live announcements.",
                     route: Route::ReadingListPage {},
                 },
                 NavItem {
-                    title: "Newsletter builder",
-                    blurb: "Copy or move between palettes with the platform modifier keys.",
-                    route: Route::NewsletterBuilderPage {},
+                    title: "Floating handle",
+                    primitive: "DragHandle",
+                    blurb: "Handle-only floating drags with no reflow side effects.",
+                    route: Route::FloatingHandlePage {},
+                },
+                NavItem {
+                    title: "Music folders",
+                    primitive: "DropEffect::Copy",
+                    blurb: "Clone or move whole playlist folders and single tracks across drop zones.",
+                    route: Route::MusicLibraryPage {},
                 },
                 NavItem {
                     title: "Mailbox",
-                    blurb: "Drag a multi-select stack and branch on copy versus move.",
+                    primitive: "SelectableDraggable",
+                    blurb: "Multi-select stacks with copy/move triage.",
                     route: Route::MailboxPage {},
+                },
+                NavItem {
+                    title: "Standup",
+                    primitive: "BridgeDropZone",
+                    blurb: "One drop target bridged across two payload types.",
+                    route: Route::StandupPage {},
+                },
+                NavItem {
+                    title: "Itinerary",
+                    primitive: "EdgeSet",
+                    blurb: "Closest-edge insertion indicators on drop zones.",
+                    route: Route::ItineraryPage {},
+                },
+                NavItem {
+                    title: "Modifiers",
+                    primitive: "DragModifier",
+                    blurb: "Axis lock, snap steps, and bounds clamping.",
+                    route: Route::ModifiersPage {},
                 },
             ],
         ),
         (
-            "Reorder",
-            "Put things in the right order.",
+            "Sortable",
             vec![
                 NavItem {
                     title: "Playlist",
-                    blurb: "Reorder a list with a live preview of the final order.",
+                    primitive: "SortableList",
+                    blurb: "Single-axis list reordering with live slot preview and accessible up/down buttons.",
                     route: Route::PlaylistPage {},
                 },
                 NavItem {
-                    title: "Weekly focus",
-                    blurb: "One reorder model serving drags and plain button presses.",
-                    route: Route::WeeklyFocusPage {},
+                    title: "Browser tabs",
+                    primitive: "Axis::Horizontal",
+                    blurb: "Horizontal tab strip reordering inside a single rail.",
+                    route: Route::BrowserTabsPage {},
                 },
                 NavItem {
                     title: "Photo album",
-                    blurb: "Reorder tiles in two dimensions with insert-and-reflow.",
+                    primitive: "SortableGrid",
+                    blurb: "Two-dimensional grid reordering and live reflow.",
                     route: Route::PhotoAlbumPage {},
                 },
                 NavItem {
                     title: "Podcast queue",
-                    blurb: "Auto-scroll at the edges, with rows that still finger-scroll.",
+                    primitive: "AutoScroll",
+                    blurb: "Edge auto-scrolling paired with touch drag handles.",
                     route: Route::PodcastQueuePage {},
                 },
             ],
         ),
         (
-            "Structure",
-            "Give it shape.",
+            "Containers",
             vec![
                 NavItem {
                     title: "Sprint board",
-                    blurb: "Kanban columns, precise insertion slots, and a WIP limit that refuses.",
+                    primitive: "SortableGroup",
+                    blurb: "Multi-column kanban with WIP limits and gap insertion lines.",
                     route: Route::SprintBoardPage {},
                 },
                 NavItem {
                     title: "Project files",
-                    blurb: "A reparenting tree with before, into and after intents.",
+                    primitive: "TreeNodeTarget",
+                    blurb: "Before/into/after tree reparenting with cycle guard.",
                     route: Route::ProjectFilesPage {},
                 },
                 NavItem {
-                    title: "Moodboard",
-                    blurb: "Free positioning on a canvas, with optional snap and bounds.",
-                    route: Route::MoodboardPage {},
+                    title: "Workflow",
+                    primitive: "CanvasDropZone",
+                    blurb: "Node-graph workflow canvas with zoom viewport, live wires, and palette drops.",
+                    route: Route::WorkflowBuilderPage {},
                 },
                 NavItem {
-                    title: "Standup",
-                    blurb: "Two payload worlds bridged by one shared drop zone.",
-                    route: Route::StandupPage {},
-                },
-                NavItem {
-                    title: "Itinerary",
-                    blurb: "Closest-edge insertion: drop above or below any row.",
-                    route: Route::ItineraryPage {},
+                    title: "Archive",
+                    primitive: "Virtualized",
+                    blurb: "Drop targets inside a 10,000-row virtual list.",
+                    route: Route::ArchivePage {},
                 },
             ],
         ),
         (
             "Motion",
-            "Animate the change.",
-            vec![
-                NavItem {
-                    title: "Shuffle",
-                    blurb: "FLIP transitions: tiles glide from old slot to new.",
-                    route: Route::ShufflePage {},
-                },
-                NavItem {
-                    title: "Menu",
-                    blurb: "The same FLIP glide, driven by a filter instead of a drag.",
-                    route: Route::MenuPage {},
-                },
-            ],
-        ),
-        (
-            "Voice",
-            "Speak every user's language.",
             vec![NavItem {
-                title: "Packing list",
-                blurb: "Announcements and labels localized live with dioxus-i18n.",
-                route: Route::PackingListPage {},
+                title: "Menu",
+                primitive: "FlipItem",
+                blurb: "FLIP layout transitions driven by filtering and shuffling.",
+                route: Route::MenuPage {},
             }],
         ),
         (
-            "Scale",
-            "Ten thousand rows, one scrollbar.",
-            vec![NavItem {
-                title: "Archive",
-                blurb: "Drag-and-drop inside a 10,000-row virtualized list.",
-                route: Route::ArchivePage {},
-            }],
-        ),
-        (
-            "Beyond the window",
-            "Cross the app boundary.",
+            "System",
             vec![
                 NavItem {
                     title: "Upload",
-                    blurb: "Click-to-choose and OS file drops with declarative acceptance and honest rejections.",
+                    primitive: "FileDropZone",
+                    blurb: "OS file drops and picker with declarative filters.",
                     route: Route::UploadPage {},
                 },
                 NavItem {
                     title: "Share",
-                    blurb: "Drag content out to other apps, and accept text or links back in.",
+                    primitive: "ExternalDropZone",
+                    blurb: "Native drag-out, typed serde payloads, and external drops.",
                     route: Route::SharePage {},
+                },
+                NavItem {
+                    title: "Inspector",
+                    primitive: "DndDebugOverlay",
+                    blurb: "Collision strategies, hover retention, debug overlay, and monitor.",
+                    route: Route::InspectorPage {},
                 },
             ],
         ),
     ]
 }
 
+fn flat_nav() -> Vec<NavItem> {
+    nav().into_iter().flat_map(|(_, items)| items).collect()
+}
+
+const TAILWIND_CSS: &str = include_str!("tailwind.css");
+
 #[component]
 fn App() -> Element {
     rsx! {
-        document::Script { src: "https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4" }
+        style { {TAILWIND_CSS} }
+        style { {BASE_CSS} }
         document::Link { rel: "preconnect", href: "https://fonts.googleapis.com" }
         document::Link {
             rel: "preconnect",
@@ -219,154 +232,289 @@ fn App() -> Element {
         }
         document::Link {
             rel: "stylesheet",
-            href: "https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&display=swap",
+            href: "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap",
         }
         document::Link {
             rel: "stylesheet",
             href: "https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500;600&display=swap",
         }
-        style { {BASE_CSS} }
         Router::<Route> {}
     }
 }
 
-/// The frame around every page. The landing page stands alone, full-bleed;
-/// the sidebar (a drawer on mobile, with the double-chevron toggle) appears
-/// once you step into a pattern page.
 #[component]
 fn Shell() -> Element {
     let mut nav_open = use_signal(|| false);
-    let on_home = use_route::<Route>() == (Route::Home {});
-    rsx! {
-        div { class: if on_home { "min-h-screen bg-[#FBFAF6] text-[#1A1815] antialiased selection:bg-[#1C4A38] selection:text-white" } else { "min-h-screen bg-[#FBFAF6] text-[#1A1815] antialiased selection:bg-[#1C4A38] selection:text-white lg:pl-72" },
-            if !on_home {
-                Sidebar { open: nav_open }
-                button {
-                    class: "fixed left-4 top-4 z-50 grid h-10 w-10 place-items-center rounded-xl bg-[#F6F3EC]/90 text-[#12362A] shadow-[inset_0_1px_0_rgba(255,255,255,0.4),0_8px_20px_-6px_rgba(26,24,21,0.14)] ring-1 ring-[#D7D4C9] backdrop-blur transition active:scale-95 lg:hidden",
-                    aria_label: if nav_open() { "Close navigation" } else { "Open navigation" },
-                    onclick: move |_| {
-                        let v = nav_open();
-                        nav_open.set(!v);
-                    },
-                    DoubleChevron { open: nav_open() }
-                }
-            }
-            div { class: "mx-auto max-w-3xl px-5 py-14 sm:px-6 sm:py-16",
-                Outlet::<Route> {}
-                footer { class: "mt-14 border-t border-[#E8E5D9] pt-7 text-[12px] text-[#9B988D]",
-                    "Built with "
-                    span { class: "font-medium text-[#45423B]", "dioxus-dnd" }
-                    ". Every page is a screenful of code, styled by you."
-                }
-            }
-        }
-    }
-}
+    let mut theme = use_signal(|| ThemeMode::System);
+    let mut initialized = use_signal(|| false);
 
-/// Site navigation: a detached floating card pinned on the left from lg up,
-/// an off-canvas drawer below that. A brand lockup with a drag-handle mark,
-/// hairline-ruled group labels, entries numbered in the mono gutter with a
-/// forest indicator on the active page, and a version footer. Links close
-/// the drawer.
-#[component]
-fn Sidebar(open: Signal<bool>) -> Element {
-    let mut open = open;
-    let current = use_route::<Route>();
-    // Number the patterns 01..15 across all groups for the mono gutter.
-    let mut n = 0usize;
-    let groups: Vec<(&'static str, Vec<(usize, NavItem)>)> = nav()
-        .into_iter()
-        .map(|(group, _tagline, items)| {
-            (
-                group,
-                items
-                    .into_iter()
-                    .map(|item| {
-                        n += 1;
-                        (n, item)
-                    })
-                    .collect(),
-            )
-        })
-        .collect();
-    let shell = if open() {
-        "translate-x-0"
-    } else {
-        "-translate-x-[120%] lg:translate-x-0"
-    };
-    rsx! {
-        if open() {
-            div {
-                class: "fixed inset-0 z-30 bg-black/30 backdrop-blur-[2px] lg:hidden",
-                onclick: move |_| open.set(false),
+    // Apply saved/system class before first paint so dark mode never flashes white on cold load.
+    use_hook(|| {
+        let _ = document::eval(
+            r#"(function() {
+                var mode = 'system';
+                try { mode = localStorage.getItem('dnd-theme') || 'system'; } catch (_) {}
+                var root = document.documentElement;
+                var isDark = mode === 'dark' || (mode === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+                root.classList.add('dnd-no-theme-transition');
+                root.classList.toggle('dark', isDark);
+                root.classList.toggle('light', !isDark);
+                void root.offsetHeight;
+                requestAnimationFrame(function() {
+                    requestAnimationFrame(function() {
+                        root.classList.remove('dnd-no-theme-transition');
+                    });
+                });
+            })();"#,
+        );
+    });
+
+    use_effect(move || {
+        spawn(async move {
+            let mut eval = document::eval(
+                "try { dioxus.send(localStorage.getItem('dnd-theme') || 'system'); } catch (_) { dioxus.send('system'); }",
+            );
+            if let Ok(val) = eval.recv::<String>().await {
+                let parsed = match val.as_str() {
+                    "light" => ThemeMode::Light,
+                    "dark" => ThemeMode::Dark,
+                    _ => ThemeMode::System,
+                };
+                theme.set(parsed);
             }
+            initialized.set(true);
+        });
+    });
+
+    use_effect(move || {
+        if !initialized() {
+            return;
         }
-        aside { class: "fixed bottom-4 left-4 top-16 z-40 flex w-64 flex-col overflow-y-auto rounded-2xl bg-[#F6F3EC]/95 p-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.4),0_2px_0_rgba(26,24,21,0.03),0_24px_60px_-24px_rgba(26,24,21,0.16)] ring-1 ring-[#E8E5D9] backdrop-blur transition-transform duration-300 lg:bottom-5 lg:left-5 lg:top-5 lg:w-60 {shell}",
-            Link {
-                to: Route::Home {},
-                onclick: move |_| open.set(false),
-                class: "flex items-center gap-2.5 rounded-lg px-2 py-1.5 transition-colors duration-200 hover:bg-[#EEEADF]/70",
-                span { class: "grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-[#1C4A38] text-[13px] leading-none text-[#F0F2E3] shadow-[inset_0_1px_0_rgba(255,255,255,0.15)]",
-                    "⠿"
+        apply_theme_now(theme());
+    });
+
+    let current = use_route::<Route>();
+    let is_home = current == Route::Home {};
+    let all = flat_nav();
+    let idx = all.iter().position(|item| item.route == current);
+    let prev = idx.and_then(|i| i.checked_sub(1)).map(|i| all[i].clone());
+    let next = idx.and_then(|i| all.get(i + 1).cloned());
+
+    rsx! {
+        div { class: "min-h-screen bg-white text-zinc-950 antialiased selection:bg-zinc-900 selection:text-white dark:bg-[#09090B] dark:text-zinc-50 dark:selection:bg-zinc-100 dark:selection:text-zinc-950",
+            header { class: "sticky top-0 z-40 flex h-14 items-center justify-between border-b border-zinc-200/55 bg-white/90 px-4 backdrop-blur lg:px-5 dark:border-zinc-800/45 dark:bg-[#09090B]/90",
+                div { class: "flex items-center gap-3",
+                    if !is_home {
+                        button {
+                            r#type: "button",
+                            class: "grid h-8 w-8 place-items-center rounded-md border border-zinc-200 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950 lg:hidden dark:border-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-900 dark:hover:text-zinc-50",
+                            aria_label: if nav_open() { "Close navigation" } else { "Open navigation" },
+                            onclick: move |_| nav_open.toggle(),
+                            MenuIcon { open: nav_open() }
+                        }
+                    }
+                    Link {
+                        to: Route::Home {},
+                        onclick: move |_| nav_open.set(false),
+                        class: "group flex items-center gap-2.5",
+                        DndLogo {}
+                        span { class: "text-[14.5px] font-semibold tracking-tight text-zinc-950 dark:text-zinc-50",
+                            "dioxus"
+                            span { class: "font-mono font-medium text-blue-600 dark:text-blue-400",
+                                "-dnd"
+                            }
+                        }
+                    }
+                    code { class: "hidden rounded border border-zinc-200 bg-zinc-50 px-1.5 py-0.5 text-[10.5px] text-zinc-500 sm:inline-block dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400",
+                        {concat!("v", env!("CARGO_PKG_VERSION"))}
+                    }
                 }
-                div { class: "min-w-0",
-                    p { class: "text-[13.5px] font-semibold leading-tight tracking-tight text-[#1A1815]",
-                        "dioxus-dnd"
+                div { class: "flex items-center gap-3.5 text-[13px]",
+                    Link {
+                        to: Route::Home {},
+                        class: if is_home {
+                            "hidden font-medium text-zinc-950 sm:inline-block dark:text-zinc-50"
+                        } else {
+                            "hidden text-zinc-500 transition hover:text-zinc-950 sm:inline-block dark:text-zinc-400 dark:hover:text-zinc-50"
+                        },
+                        "Overview"
                     }
-                    p { class: "text-[9.5px] font-medium uppercase tracking-[0.1em] text-[#9B988D]",
-                        "Drag & drop for Dioxus"
+                    Link {
+                        to: Route::ReadingListPage {},
+                        class: if !is_home {
+                            "hidden font-medium text-zinc-950 sm:inline-block dark:text-zinc-50"
+                        } else {
+                            "hidden text-zinc-500 transition hover:text-zinc-950 sm:inline-block dark:text-zinc-400 dark:hover:text-zinc-50"
+                        },
+                        "Components"
                     }
+                    a {
+                        href: "https://github.com/kindintelligence/dioxus-dnd",
+                        target: "_blank",
+                        rel: "noopener noreferrer",
+                        class: "hidden text-zinc-500 transition hover:text-zinc-950 sm:inline-block dark:text-zinc-400 dark:hover:text-zinc-50",
+                        "GitHub ↗"
+                    }
+                    a {
+                        href: "https://crates.io/crates/dioxus-dnd",
+                        target: "_blank",
+                        rel: "noopener noreferrer",
+                        class: "hidden text-zinc-500 transition hover:text-zinc-950 md:inline-block dark:text-zinc-400 dark:hover:text-zinc-50",
+                        "crates.io ↗"
+                    }
+                    ThemeToggle { mode: theme }
                 }
             }
-            div { class: "mx-2 mb-1 mt-2.5 h-px bg-[#E8E5D9]" }
-            nav { aria_label: "Patterns", class: "flex-1",
-                for (group, items) in groups {
-                    div { class: "flex items-center gap-2.5 px-2.5 pb-1.5 pt-5",
-                        p { class: "text-[10px] font-medium uppercase tracking-[0.14em] text-[#9B988D]",
-                            "{group}"
-                        }
-                        span { class: "h-px flex-1 bg-[#E8E5D9]" }
-                    }
-                    for (n, item) in items {
-                        {
-                            let active = current == item.route;
-                            rsx! {
-                                Link {
-                                    to: item.route.clone(),
-                                    onclick: move |_| open.set(false),
-                                    class: if active { "relative flex items-center gap-2.5 rounded-md bg-[#E4ECDD] px-2.5 py-1.5 text-[13px] font-medium text-[#12362A]" } else { "relative flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] font-medium text-[#5E5B52] transition-colors duration-200 hover:bg-[#EEEADF]/70 hover:text-[#1A1815]" },
-                                    if active {
-                                        span { class: "absolute left-0 top-1/2 h-4 w-[3px] -translate-y-1/2 rounded-full bg-[#1C4A38]" }
+
+            div { class: "flex min-h-[calc(100vh-3.5rem)]",
+                if !is_home {
+                    Sidebar { open: nav_open }
+                }
+                main {
+                    class: if is_home {
+                        "min-w-0 flex-1 px-4 sm:px-8 lg:px-12"
+                    } else {
+                        "min-w-0 flex-1 px-4 py-8 sm:px-8 lg:px-12"
+                    },
+                    div {
+                        class: if is_home {
+                            "mx-auto max-w-5xl"
+                        } else {
+                            "mx-auto max-w-4xl"
+                        },
+                        Outlet::<Route> {}
+                        if prev.is_some() || next.is_some() {
+                            nav {
+                                aria_label: "Pagination",
+                                class: "mt-12 flex items-center justify-between gap-4 border-t border-zinc-200/50 pt-5 dark:border-zinc-800/40",
+                                if let Some(p) = prev {
+                                    Link {
+                                        to: p.route,
+                                        class: "group inline-flex items-center gap-1.5 text-[13px] font-medium text-zinc-500 transition hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100",
+                                        svg {
+                                            class: "h-3.5 w-3.5 text-zinc-400 transition-transform group-hover:-translate-x-0.5 group-hover:text-zinc-700 dark:text-zinc-500 dark:group-hover:text-zinc-200",
+                                            "viewBox": "0 0 16 16",
+                                            fill: "none",
+                                            stroke: "currentColor",
+                                            "stroke-width": "1.6",
+                                            "stroke-linecap": "round",
+                                            "stroke-linejoin": "round",
+                                            "aria-hidden": "true",
+                                            path { d: "M10 3.5 5.5 8 10 12.5" }
+                                        }
+                                        span { "{p.title}" }
                                     }
-                                    code { class: if active { "text-[10px] tabular-nums text-[#3E7558]" } else { "text-[10px] tabular-nums text-[#BBB8AE]" },
-                                        {format!("{n:02}")}
+                                } else {
+                                    div {}
+                                }
+                                if let Some(n) = next {
+                                    Link {
+                                        to: n.route,
+                                        class: "group inline-flex items-center gap-1.5 text-[13px] font-medium text-zinc-500 transition hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100",
+                                        span { "{n.title}" }
+                                        svg {
+                                            class: "h-3.5 w-3.5 text-zinc-400 transition-transform group-hover:translate-x-0.5 group-hover:text-zinc-700 dark:text-zinc-500 dark:group-hover:text-zinc-200",
+                                            "viewBox": "0 0 16 16",
+                                            fill: "none",
+                                            stroke: "currentColor",
+                                            "stroke-width": "1.6",
+                                            "stroke-linecap": "round",
+                                            "stroke-linejoin": "round",
+                                            "aria-hidden": "true",
+                                            path { d: "M6 3.5 10.5 8 6 12.5" }
+                                        }
                                     }
-                                    span { class: "truncate", "{item.title}" }
                                 }
                             }
                         }
                     }
                 }
             }
-            div { class: "mt-3 border-t border-[#E8E5D9] px-2 pb-1 pt-3",
-                p { class: "text-[11px] leading-relaxed text-[#BBB8AE]",
-                    "Every pattern, one library."
+        }
+    }
+}
+
+#[component]
+fn Sidebar(mut open: Signal<bool>) -> Element {
+    let mut query = use_signal(String::new);
+    let current = use_route::<Route>();
+    let q = query.read().trim().to_lowercase();
+
+    let groups: Vec<(&'static str, Vec<NavItem>)> = nav()
+        .into_iter()
+        .filter_map(|(group, items)| {
+            let filtered: Vec<NavItem> = items
+                .into_iter()
+                .filter(|item| {
+                    q.is_empty()
+                        || item.title.to_lowercase().contains(&q)
+                        || item.primitive.to_lowercase().contains(&q)
+                        || group.to_lowercase().contains(&q)
+                })
+                .collect();
+            (!filtered.is_empty()).then_some((group, filtered))
+        })
+        .collect();
+
+    let drawer = if open() {
+        "translate-x-0"
+    } else {
+        "-translate-x-full lg:translate-x-0"
+    };
+
+    rsx! {
+        if open() {
+            div {
+                class: "fixed inset-0 top-14 z-30 bg-zinc-950/30 backdrop-blur-[1px] lg:hidden dark:bg-black/60",
+                onclick: move |_| open.set(false),
+            }
+        }
+        aside { class: "fixed bottom-0 left-0 top-14 z-30 flex w-60 shrink-0 flex-col border-r border-zinc-200/55 bg-zinc-50/90 backdrop-blur transition-transform duration-200 lg:sticky lg:h-[calc(100vh-3.5rem)] lg:bg-zinc-50/40 dark:border-zinc-800/45 dark:bg-zinc-950/95 dark:lg:bg-zinc-950/50 {drawer}",
+            div { class: "border-b border-zinc-200/50 p-3 dark:border-zinc-800/45",
+                input {
+                    r#type: "search",
+                    aria_label: "Filter components",
+                    value: "{query}",
+                    placeholder: "Filter components…",
+                    oninput: move |evt| query.set(evt.value()),
+                    class: "w-full rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 text-[12.5px] text-zinc-900 placeholder:text-zinc-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/15 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-blue-500",
                 }
-                div { class: "mt-2 flex items-center gap-2.5",
-                    code { class: "rounded bg-[#EEEADF] px-1.5 py-0.5 text-[10px] text-[#7A776C]",
-                        {concat!("v", env!("CARGO_PKG_VERSION"))}
+            }
+            nav { aria_label: "Components", class: "flex-1 overflow-y-auto pl-2.5 pr-1 py-3 space-y-5",
+                if groups.is_empty() {
+                    p { class: "px-2 py-4 text-center text-[12px] text-zinc-400 dark:text-zinc-500",
+                        "No matches"
                     }
-                    a {
-                        href: "https://github.com/kindintelligence/dioxus-dnd",
-                        target: "_blank",
-                        class: "text-[11px] font-medium text-[#1C4A38] transition-colors duration-200 hover:text-[#12362A]",
-                        "GitHub ↗"
-                    }
-                    a {
-                        href: "https://crates.io/crates/dioxus-dnd",
-                        target: "_blank",
-                        class: "text-[11px] font-medium text-[#1C4A38] transition-colors duration-200 hover:text-[#12362A]",
-                        "crates.io ↗"
+                }
+                for (group, items) in groups {
+                    div {
+                        key: "{group}",
+                        p { class: "mb-1 px-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500",
+                            "{group}"
+                        }
+                        div { class: "space-y-0.5",
+                            for item in items {
+                                {
+                                    let active = current == item.route;
+                                    rsx! {
+                                        Link {
+                                            key: "{item.title}",
+                                            to: item.route.clone(),
+                                            onclick: move |_| open.set(false),
+                                            class: if active {
+                                                "flex items-center justify-between gap-2 rounded-md bg-zinc-100 px-2 py-1.5 text-[13px] font-medium text-zinc-950 dark:bg-zinc-800/80 dark:text-zinc-50"
+                                            } else {
+                                                "flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-[13px] text-zinc-600 transition hover:bg-zinc-950/[0.05] hover:text-zinc-950 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-100"
+                                            },
+                                            span { class: "truncate", "{item.title}" }
+                                            code { class: if active { "shrink-0 text-[10px] text-zinc-600 dark:text-zinc-300" } else { "shrink-0 text-[10px] text-zinc-400 dark:text-zinc-500" },
+                                                "{item.primitive}"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -374,260 +522,336 @@ fn Sidebar(open: Signal<bool>) -> Element {
     }
 }
 
-/// One paper scrap on the hero board: a label pinned at a jaunty angle,
-/// draggable for real.
+// --- home / component directory ----------------------------------------------
+
 #[derive(Clone, PartialEq)]
-struct Scrap {
+struct Chip {
     id: u32,
     label: &'static str,
     x: f64,
     y: f64,
-    rot: &'static str,
-    tone: &'static str,
+    dot: &'static str,
 }
 
 const HERO_BOARD: ZoneId = ZoneId(4200);
 const HERO_BOUNDS: Bounds = Bounds {
-    width: 640.0,
-    height: 150.0,
+    width: 348.0,
+    height: 296.0,
 };
 
-/// The hero's proof-of-work: a dot-grid board where every scrap is a real
-/// `Draggable` on a real `CanvasDropZone`. The landing page runs on the
-/// library it advertises.
+fn initial_hero_chips() -> Vec<Chip> {
+    vec![
+        Chip {
+            id: 1,
+            label: "Draggable",
+            x: 48.0,
+            y: 44.0,
+            dot: "bg-blue-500",
+        },
+        Chip {
+            id: 2,
+            label: "SortableList",
+            x: 72.0,
+            y: 148.0,
+            dot: "bg-emerald-500",
+        },
+        Chip {
+            id: 3,
+            label: "SortableGroup",
+            x: 272.0,
+            y: 38.0,
+            dot: "bg-violet-500",
+        },
+        Chip {
+            id: 4,
+            label: "TreeNodeTarget",
+            x: 268.0,
+            y: 250.0,
+            dot: "bg-amber-500",
+        },
+        Chip {
+            id: 5,
+            label: "FlipItem",
+            x: 304.0,
+            y: 146.0,
+            dot: "bg-rose-500",
+        },
+        Chip {
+            id: 6,
+            label: "FileDropZone",
+            x: 48.0,
+            y: 252.0,
+            dot: "bg-sky-500",
+        },
+    ]
+}
+
 #[component]
-fn HeroBoard() -> Element {
-    let mut scraps = use_signal(|| {
-        vec![
-            Scrap {
-                id: 1,
-                label: "sortable",
-                x: 26.0,
-                y: 22.0,
-                rot: "-rotate-2",
-                tone: "bg-[#E4ECDD] text-[#1C4A38]",
-            },
-            Scrap {
-                id: 2,
-                label: "kanban",
-                x: 132.0,
-                y: 96.0,
-                rot: "rotate-1",
-                tone: "bg-[#E8D4BE] text-[#7A3E25]",
-            },
-            Scrap {
-                id: 3,
-                label: "tree",
-                x: 240.0,
-                y: 34.0,
-                rot: "rotate-2",
-                tone: "bg-[#E9DDB8] text-[#8A6A1F]",
-            },
-            Scrap {
-                id: 4,
-                label: "canvas",
-                x: 318.0,
-                y: 108.0,
-                rot: "-rotate-1",
-                tone: "bg-[#D9E4EC] text-[#2D4F6B]",
-            },
-            Scrap {
-                id: 5,
-                label: "multi-select",
-                x: 420.0,
-                y: 44.0,
-                rot: "rotate-3",
-                tone: "bg-[#F0F2E3] text-[#2A5E48]",
-            },
-            Scrap {
-                id: 6,
-                label: "files",
-                x: 60.0,
-                y: 132.0,
-                rot: "rotate-1",
-                tone: "bg-[#F1D9D1] text-[#8B3A2E]",
-            },
-        ]
-    });
+fn HeroPlayground() -> Element {
+    let mut chips = use_signal(initial_hero_chips);
+    let mut moved = use_signal(|| false);
+
     rsx! {
-        DndProvider::<Scrap> {
-            LiveRegion::<Scrap> {}
-            CanvasDropZone::<Scrap> {
-                id: HERO_BOARD,
-                bounds: HERO_BOUNDS,
-                label: "Hero board",
-                on_drop: move |d: CanvasDrop<Scrap>| {
-                    let mut s = scraps.write();
-                    if let Some(scrap) = s.iter_mut().find(|s| s.id == d.payload.id) {
-                        scrap.x = d.position.x;
-                        scrap.y = d.position.y;
+        div { class: "w-full overflow-hidden rounded-xl border border-zinc-200/90 bg-white text-left shadow-[0_6px_24px_-8px_rgba(9,9,11,0.08)] dark:border-zinc-800/90 dark:bg-[#0D0D10] dark:shadow-[0_24px_56px_-22px_rgba(0,0,0,0.85)]",
+            div { class: "flex h-10 items-center justify-between border-b border-zinc-200/55 bg-zinc-50/70 px-3.5 dark:border-zinc-800/45 dark:bg-[#111114]",
+                div { class: "flex items-center gap-2",
+                    svg {
+                        class: "h-3.5 w-3.5 text-zinc-400 dark:text-zinc-500",
+                        "viewBox": "0 0 16 16",
+                        fill: "none",
+                        stroke: "currentColor",
+                        "stroke-width": "1.4",
+                        "aria-hidden": "true",
+                        rect { x: "2.5", y: "2.5", width: "4", height: "4", rx: "0.75" }
+                        rect { x: "9.5", y: "2.5", width: "4", height: "4", rx: "0.75" }
+                        rect { x: "2.5", y: "9.5", width: "4", height: "4", rx: "0.75" }
+                        rect { x: "9.5", y: "9.5", width: "4", height: "4", rx: "0.75" }
                     }
-                },
-                class: "relative h-52 overflow-hidden rounded-2xl bg-[#F6F3EC] bg-[radial-gradient(#E1DDCE_1px,transparent_1px)] [background-size:18px_18px] ring-1 ring-[#E8E5D9] shadow-[inset_0_1px_0_rgba(255,255,255,0.4),0_1px_2px_rgba(26,24,21,0.04)] transition data-active:ring-[#A6C1B0]",
-                HeroScraps { scraps }
+                    span { class: "font-mono text-[11.5px] font-medium text-zinc-600 dark:text-zinc-300",
+                        "CanvasDropZone"
+                    }
+                }
+                div { class: "flex items-center gap-2.5",
+                    if moved() {
+                        button {
+                            r#type: "button",
+                            onclick: move |_| {
+                                chips.set(initial_hero_chips());
+                                moved.set(false);
+                            },
+                            class: "rounded px-1.5 py-0.5 text-[11px] font-medium text-zinc-500 transition hover:bg-zinc-950/[0.05] hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-100",
+                            "Reset"
+                        }
+                    } else {
+                        span { class: "text-[11.5px] text-zinc-400 dark:text-zinc-500",
+                            "Drag any primitive"
+                        }
+                    }
+                }
             }
-            p { class: "mt-3 text-[12.5px] leading-relaxed text-[#7A776C]",
-                "Every scrap up there is a "
-                span { class: "font-mono text-[11.5px] text-[#1C4A38]", "Draggable" }
-                " on a "
-                span { class: "font-mono text-[11.5px] text-[#1C4A38]", "CanvasDropZone" }
-                ". Go on, rearrange them."
+            DndProvider::<Chip> {
+                LiveRegion::<Chip> {}
+                CanvasDropZone::<Chip> {
+                    id: HERO_BOARD,
+                    bounds: HERO_BOUNDS,
+                    label: "Hero playground",
+                    on_drop: move |d: CanvasDrop<Chip>| {
+                        let mut list = chips.write();
+                        if let Some(ix) = list.iter().position(|c| c.id == d.payload.id) {
+                            let mut c = list.remove(ix);
+                            c.x = d.position.x;
+                            c.y = d.position.y;
+                            list.push(c);
+                            moved.set(true);
+                        }
+                    },
+                    class: "dnd-workflow-grid relative h-[340px] overflow-hidden transition data-over:bg-zinc-100/40 dark:data-over:bg-zinc-900/30",
+                    HeroChips { chips }
+                }
             }
         }
     }
 }
 
-/// A nav group prepared for the home grid: group number, kicker, tagline,
-/// and its pages numbered continuously across all groups.
-type NumberedGroup = (usize, &'static str, &'static str, Vec<(usize, NavItem)>);
+#[component]
+fn HeroChips(chips: Signal<Vec<Chip>>) -> Element {
+    let dnd = use_dnd::<Chip>();
+    let registry = use_zone_registry::<Chip>();
+    let active_drag: Option<(u32, Point)> = if dnd.dragging() && dnd.mode().is_pointer() {
+        dnd.payload().and_then(|p| {
+            registry.cached_rect(HERO_BOARD).map(|rect| {
+                let pointer = client_to_canvas(dnd.pointer(), rect);
+                let pos = canvas_position(pointer, dnd.grab(), None, Some(HERO_BOUNDS));
+                (p.id, pos)
+            })
+        })
+    } else {
+        None
+    };
+    let activation = ActivationPolicy::surface(ActivationConstraint::Distance(2.0));
 
-/// The landing page: a two-tone display headline, the live hero board, a
-/// mono stat strip, numbered group sections matching the sidebar, and a
-/// closing statement band.
+    rsx! {
+        for chip in chips.read().clone() {
+            {
+                let dragging_this = active_drag.is_some_and(|(id, _)| id == chip.id);
+                let p = active_drag
+                    .and_then(|(id, pos)| (id == chip.id).then_some(pos))
+                    .unwrap_or_else(|| Point::new(chip.x, chip.y));
+                let will_change = if dragging_this { " will-change: transform;" } else { "" };
+                rsx! {
+                    Draggable::<Chip> {
+                        key: "{chip.id}",
+                        payload: chip.clone(),
+                        activation: activation.clone(),
+                        touch: TouchSense::Immediate,
+                        label: chip.label,
+                        style: format!(
+                            "position: absolute; left: 0; top: 0; transform: translate3d({:.1}px, {:.1}px, 0);{will_change}",
+                            p.x, p.y
+                        ),
+                        class: "group inline-flex cursor-grab select-none items-center gap-2 rounded-lg border border-zinc-200/90 bg-white px-3 py-1.5 font-mono text-[12px] font-medium text-zinc-800 shadow-[0_1px_2px_rgba(9,9,11,0.06)] transition-shadow hover:border-zinc-300 hover:shadow-[0_6px_16px_-4px_rgba(9,9,11,0.1)] active:cursor-grabbing data-dragging:z-10 data-dragging:border-zinc-400 data-dragging:shadow-[0_14px_28px_-8px_rgba(9,9,11,0.2)] dark:border-zinc-800 dark:bg-[#141418] dark:text-zinc-100 dark:shadow-[0_1px_2px_rgba(0,0,0,0.5)] dark:hover:border-zinc-700 dark:data-dragging:border-zinc-500 dark:data-dragging:shadow-[0_16px_32px_-8px_rgba(0,0,0,0.85)]",
+                        GripIcon {}
+                        span { class: "h-2 w-2 rounded-[2px] {chip.dot}" }
+                        span { "{chip.label}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[component]
 fn Home() -> Element {
-    // Continue the sidebar's 01..15 numbering onto the cards.
-    let mut n = 0usize;
-    let groups: Vec<NumberedGroup> = nav()
-        .into_iter()
-        .enumerate()
-        .map(|(gi, (group, tagline, items))| {
-            (
-                gi + 1,
-                group,
-                tagline,
-                items
-                    .into_iter()
-                    .map(|item| {
-                        n += 1;
-                        (n, item)
-                    })
-                    .collect(),
-            )
-        })
-        .collect();
-    rsx! {
-        header { class: "mb-8",
-            p { class: "text-[11px] font-medium uppercase tracking-[0.12em] text-[#1C4A38]",
-                "Dioxus · Drag & Drop"
-            }
-            h1 { class: "mt-3 text-4xl font-semibold leading-[1.05] tracking-[-0.03em] sm:text-5xl",
-                span { class: "block text-[#1A1815]", "Pick it up." }
-                span { class: "block text-[#BBB8AE]", "Put it anywhere." }
-            }
-            p { class: "mt-5 max-w-xl text-[15px] leading-relaxed text-[#45423B]",
-                "Fifteen drag and drop patterns for Dioxus, each on its own page: a live interface you can grab, how it works underneath, and the API that drives it."
-            }
-            div { class: "mt-6 flex flex-wrap items-center gap-3",
-                Link {
-                    to: Route::ReadingListPage {},
-                    class: "rounded-lg bg-[#1C4A38] px-4 py-2 text-[13px] font-medium text-[#F0F2E3] shadow-[0_1px_0_rgba(26,24,21,0.04),0_2px_6px_rgba(26,24,21,0.10)] transition-colors duration-200 hover:bg-[#12362A]",
-                    "Start with the basics"
-                }
-                a {
-                    href: "https://github.com/kindintelligence/dioxus-dnd",
-                    target: "_blank",
-                    class: "rounded-lg px-4 py-2 text-[13px] font-medium text-[#45423B] ring-1 ring-[#D7D4C9] transition-colors duration-200 hover:bg-[#EEEADF]/70 hover:text-[#1A1815]",
-                    "GitHub ↗"
-                }
-                a {
-                    href: "https://crates.io/crates/dioxus-dnd",
-                    target: "_blank",
-                    class: "rounded-lg px-4 py-2 text-[13px] font-medium text-[#45423B] ring-1 ring-[#D7D4C9] transition-colors duration-200 hover:bg-[#EEEADF]/70 hover:text-[#1A1815]",
-                    "crates.io ↗"
-                }
-            }
-        }
-        HeroBoard {}
-        div { class: "mt-8 grid grid-cols-2 gap-px overflow-hidden rounded-xl bg-[#E8E5D9] ring-1 ring-[#E8E5D9] shadow-[0_1px_0_rgba(26,24,21,0.04),0_1px_2px_rgba(26,24,21,0.04)] sm:grid-cols-4",
-            for (value, label) in [
-                ("15", "patterns, each its own page"),
-                ("3", "inputs: mouse, touch, keyboard"),
-                ("0", "JavaScript in the library itself"),
-                ("MIT", "licensed, on crates.io"),
-            ] {
-                div { class: "bg-[#FBFAF6] px-4 py-3",
-                    p { class: "text-[16px] font-semibold tracking-tight text-[#1A1815]",
-                        "{value}"
-                    }
-                    p { class: "mt-0.5 text-[11px] leading-snug text-[#7A776C]", "{label}" }
-                }
-            }
-        }
-        for (gi, group, tagline, items) in groups {
-            div { class: "mb-4 mt-12 flex items-baseline justify-between gap-4 border-b border-[#E8E5D9] pb-2.5",
-                div { class: "flex items-baseline gap-3",
-                    code { class: "text-[13px] text-[#BBB8AE]", {format!("{gi:02}")} }
-                    h2 { class: "text-[16px] font-semibold tracking-tight text-[#1A1815]",
-                        "{group}"
-                    }
-                }
-                p { class: "hidden text-[12px] text-[#9B988D] sm:block", "{tagline}" }
-            }
-            div { class: "grid grid-cols-1 gap-3 sm:grid-cols-2",
-                for (num, item) in items {
-                    Link {
-                        to: item.route.clone(),
-                        class: "group rounded-xl bg-[#F6F3EC] p-4 ring-1 ring-[#E8E5D9] shadow-[0_1px_0_rgba(26,24,21,0.04),0_1px_2px_rgba(26,24,21,0.04)] transition duration-200 hover:-translate-y-0.5 hover:shadow-[0_2px_0_rgba(26,24,21,0.03),0_8px_20px_rgba(26,24,21,0.08)]",
-                        div { class: "flex items-center justify-between",
-                            code { class: "text-[10px] tabular-nums text-[#BBB8AE] transition-colors duration-200 group-hover:text-[#3E7558]",
-                                {format!("{num:02}")}
-                            }
-                            span { class: "text-[#BBB8AE] transition duration-200 group-hover:translate-x-0.5 group-hover:text-[#1C4A38]",
-                                "→"
-                            }
-                        }
-                        p { class: "mt-2 text-[14px] font-semibold tracking-tight text-[#1A1815]",
-                            "{item.title}"
-                        }
-                        p { class: "mt-1 text-[12.5px] leading-relaxed text-[#7A776C]",
-                            "{item.blurb}"
-                        }
-                    }
-                }
-            }
-        }
-        div { class: "mt-16 border-y border-[#E8E5D9] py-9 text-center",
-            p { class: "mx-auto max-w-md text-[17px] font-light leading-relaxed text-[#45423B]",
-                "The library moves the payload. "
-                span { class: "font-medium text-[#1C4A38]", "What it means is yours." }
-            }
-        }
-    }
-}
+    let groups = nav();
+    let total: usize = groups.iter().map(|(_, items)| items.len()).sum();
+    let mut copied = use_signal(|| false);
 
-/// The scraps themselves. The one in flight rides the pointer through the
-/// exact corrected placement its drop will use - the element travels across
-/// the board and stops where you let go. Nothing fades, nothing is left
-/// behind, no overlay.
-#[component]
-fn HeroScraps(scraps: Signal<Vec<Scrap>>) -> Element {
-    let dnd = use_dnd::<Scrap>();
-    let registry = use_zone_registry::<Scrap>();
-    let live_pos = move |scrap: &Scrap| -> Point {
-        let in_flight = dnd.dragging()
-            && dnd.mode() == DragMode::Pointer
-            && dnd.payload().map(|p| p.id) == Some(scrap.id);
-        if in_flight {
-            if let Some(rect) = registry.cached_rect(HERO_BOARD) {
-                let pointer = client_to_canvas(dnd.pointer(), rect);
-                return canvas_position(pointer, dnd.grab(), None, Some(HERO_BOUNDS));
+    rsx! {
+        section { class: "flex min-h-[calc(100vh-3.5rem)] items-center py-12 sm:py-16",
+            div { class: "grid w-full grid-cols-1 items-center gap-10 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.08fr)] lg:gap-12",
+                div { class: "text-left",
+                    div { class: "inline-flex items-center gap-2 rounded-md border border-zinc-200/90 bg-zinc-50/90 px-2.5 py-1 font-mono text-[11px] font-medium text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900/90 dark:text-zinc-400",
+                        span { "{total} primitives" }
+                        span { class: "text-zinc-300 dark:text-zinc-700", "·" }
+                        span { "Accessible" }
+                        span { class: "text-zinc-300 dark:text-zinc-700", "·" }
+                        span { "Zero JS" }
+                    }
+
+                    h1 { class: "mt-6 text-4xl font-semibold leading-[1.06] tracking-[-0.04em] text-zinc-950 sm:text-[52px] dark:text-zinc-50",
+                        span { class: "block", "Pick it up." }
+                        span { class: "block text-zinc-400 dark:text-zinc-500", "Put it anywhere." }
+                    }
+                    p { class: "mt-5 max-w-md text-[15px] leading-relaxed text-zinc-500 sm:text-[15.5px] dark:text-zinc-400",
+                        "Accessible, headless drag-and-drop primitives for Dioxus. Typed Rust components for lists, boards, trees, canvases, and native file drops."
+                    }
+
+                    div { class: "mt-7 flex flex-wrap items-center gap-2.5",
+                        Link {
+                            to: Route::ReadingListPage {},
+                            class: "inline-flex h-10 items-center gap-1.5 rounded-lg bg-zinc-950 px-4 text-[13px] font-medium text-white shadow-xs transition hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200",
+                            "Explore components"
+                            span { "→" }
+                        }
+                        button {
+                            r#type: "button",
+                            title: "Copy install command",
+                            onclick: move |_| {
+                                let _ = document::eval(
+                                    "navigator.clipboard && navigator.clipboard.writeText('cargo add dioxus-dnd@4.0.0-alpha.2 --features web')",
+                                );
+                                copied.set(true);
+                                spawn(async move {
+                                    let _ = document::eval(
+                                        "await new Promise(r => setTimeout(r, 1600));",
+                                    )
+                                    .await;
+                                    copied.set(false);
+                                });
+                            },
+                            class: "group inline-flex h-10 items-center gap-2 rounded-lg border border-zinc-200/90 bg-zinc-50/80 px-3 font-mono text-[11.5px] text-zinc-700 transition hover:border-transparent hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900/80 dark:text-zinc-300 dark:hover:border-transparent dark:hover:bg-zinc-800/85",
+                            span { "cargo add dioxus-dnd@4.0.0-alpha.2 --features web" }
+                            if copied() {
+                                svg {
+                                    class: "h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400",
+                                    "viewBox": "0 0 16 16",
+                                    fill: "none",
+                                    stroke: "currentColor",
+                                    "stroke-width": "1.8",
+                                    "stroke-linecap": "round",
+                                    "stroke-linejoin": "round",
+                                    "aria-hidden": "true",
+                                    path { d: "M3.5 8.5 6.5 11.5 12.5 4.5" }
+                                }
+                            } else {
+                                svg {
+                                    class: "h-3.5 w-3.5 shrink-0 text-zinc-400 transition group-hover:text-zinc-700 dark:text-zinc-500 dark:group-hover:text-zinc-200",
+                                    "viewBox": "0 0 16 16",
+                                    fill: "none",
+                                    stroke: "currentColor",
+                                    "stroke-width": "1.5",
+                                    "stroke-linecap": "round",
+                                    "stroke-linejoin": "round",
+                                    "aria-hidden": "true",
+                                    rect { x: "5.5", y: "5.5", width: "8", height: "8", rx: "1.5" }
+                                    path { d: "M10.5 5.5V4A1.5 1.5 0 0 0 9 2.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5" }
+                                }
+                            }
+                        }
+                    }
+
+                    div { class: "mt-8 flex flex-wrap items-center gap-x-3.5 gap-y-1.5 border-t border-zinc-200/45 pt-5 text-[11.5px] text-zinc-400 dark:border-zinc-800/40 dark:text-zinc-500",
+                        for feature in [
+                            "Pointer",
+                            "Touch",
+                            "Keyboard",
+                            "WCAG 2.2",
+                            "ARIA live",
+                            "RTL",
+                            "i18n",
+                            "Multi-window",
+                        ] {
+                            span { key: "{feature}", "{feature}" }
+                        }
+                    }
+                }
+
+                div { class: "w-full",
+                    HeroPlayground {}
+                }
             }
         }
-        Point::new(scrap.x, scrap.y)
-    };
-    rsx! {
-        for scrap in scraps.read().clone() {
-            Draggable::<Scrap> {
-                key: "{scrap.id}",
-                payload: scrap.clone(),
-                label: scrap.label,
-                style: {
-                    let p = live_pos(&scrap);
-                    format!("position: absolute; left: {}px; top: {}px;", p.x, p.y)
-                },
-                class: "cursor-grab select-none rounded-md px-2.5 py-1.5 font-mono text-[11.5px] font-medium ring-1 ring-[#1A1815]/10 shadow-[0_1px_2px_rgba(26,24,21,0.08),0_6px_14px_-6px_rgba(26,24,21,0.16)] hover:-translate-y-px active:cursor-grabbing data-dragging:z-10 {scrap.rot} {scrap.tone}",
-                "{scrap.label}"
+
+        section { class: "border-t border-zinc-200/45 py-14 dark:border-zinc-800/40",
+            div { class: "mb-8 flex items-baseline justify-between gap-4",
+                div {
+                    h2 { class: "text-xl font-semibold tracking-tight text-zinc-950 dark:text-zinc-50",
+                        "Components"
+                    }
+                    p { class: "mt-1 text-[13.5px] text-zinc-500 dark:text-zinc-400",
+                        "Click any primitive to open its interactive playground and API reference."
+                    }
+                }
+                span { class: "font-mono text-[12px] text-zinc-400 dark:text-zinc-500",
+                    "{total} demos"
+                }
+            }
+
+            div { class: "space-y-9",
+                for (group, items) in groups {
+                    div { key: "{group}",
+                        div { class: "mb-3 flex items-center justify-between border-b border-zinc-200/45 pb-2 dark:border-zinc-800/40",
+                            h3 { class: "text-[13px] font-semibold text-zinc-900 dark:text-zinc-100",
+                                "{group}"
+                            }
+                            span { class: "font-mono text-[11px] text-zinc-400 dark:text-zinc-500",
+                                "{items.len()}"
+                            }
+                        }
+                        div { class: "grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3",
+                            for item in items {
+                                Link {
+                                    key: "{item.title}",
+                                    to: item.route.clone(),
+                                    class: "group flex flex-col justify-between rounded-lg border border-zinc-200/80 bg-white p-3.5 transition hover:border-transparent hover:bg-zinc-100/85 dark:border-zinc-800/80 dark:bg-zinc-900/50 dark:hover:border-transparent dark:hover:bg-zinc-800/75",
+                                    div {
+                                        div { class: "flex items-center justify-between gap-2",
+                                            span { class: "text-[13.5px] font-medium text-zinc-950 transition-colors group-hover:text-blue-600 dark:text-zinc-100 dark:group-hover:text-blue-400",
+                                                "{item.title}"
+                                            }
+                                            code { class: "rounded bg-zinc-100 px-1.5 py-0.5 text-[10.5px] text-zinc-600 transition-colors group-hover:bg-white/80 dark:bg-zinc-800 dark:text-zinc-300 dark:group-hover:bg-zinc-700/70",
+                                                "{item.primitive}"
+                                            }
+                                        }
+                                        p { class: "mt-1.5 text-[12.5px] leading-snug text-zinc-500 dark:text-zinc-400",
+                                            "{item.blurb}"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

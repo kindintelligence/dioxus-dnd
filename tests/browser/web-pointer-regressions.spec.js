@@ -899,11 +899,12 @@ test("sortable reorders against rows that auto-scrolled into place", async ({ pa
   await page.waitForTimeout(250);
   const scrolled = await scroll.evaluate((node) => node.scrollTop);
 
-  // Choose the slot whose 70% depth sits nearest the container middle and
-  // drop exactly there: past the midpoint, so the crossing rule adopts it.
+  // Choose the slot whose upper quarter (25% depth) sits nearest the container
+  // middle and drop there: approaching upward from the bottom edge, 25% is
+  // cleanly past the midpoint so the crossing rule adopts slot t.
   const midY = box.y + box.height / 2;
-  const t = Math.max(1, Math.round((midY - (r0.y - scrolled)) / pitch - 0.7));
-  const dropY = r0.y - scrolled + (t + 0.7) * pitch;
+  const t = Math.max(1, Math.round((midY - (r0.y - scrolled)) / pitch - 0.25));
+  const dropY = r0.y - scrolled + (t + 0.25) * pitch;
   await page.mouse.move(edgeX, dropY, { steps: 6 });
   await page.mouse.up();
 

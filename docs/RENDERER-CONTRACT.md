@@ -159,10 +159,10 @@ semantics are mapped is unverified).
 ## 9. `data-*` attributes as the styling contract
 
 All visual state is presence-based data attributes, styled by the consumer:
-`data-over`/`data-active` (`src/core/components/drop_zone.rs:136-137`,
-`src/board.rs:264-265`, `src/canvas.rs:241`), `data-dragging`/`data-disabled`
-(`src/core/components/draggable.rs:386-387`), `data-reorder`
-(`src/a11y.rs:101,114`), `data-dnd-motion` (`src/animate.rs:150`).
+`data-over`/`data-active` (`src/core/components/drop_zone.rs`,
+`src/sortable_kernel.rs`, `src/canvas.rs`), `data-dragging`/`data-disabled`
+(`src/core/components/draggable.rs`), `data-reorder`
+(`src/a11y.rs`), `data-dnd-motion` (`src/animate.rs`).
 
 Without attribute-selector styling: functional behavior is intact but every
 state is invisible. Setting the attribute itself is plain VDOM; the risk
@@ -174,10 +174,10 @@ selectors are core Stylo. Left unverified per the honesty rule.
 ## 10. `onvisible` / IntersectionObserver (virtualized lists)
 
 Core has no dependency; the *documented recipe* for virtualized lists
-(README "Virtualized lists", `README.md:914`; gallery Archive page,
-`examples/gallery/pages/archive.rs:98,211`) drives windowing from
-`onvisible` because dioxus-web 0.7 delivers no element-level scroll events
-(`src/autoscroll.rs:10-17` module docs). Auto-scroll itself observes
+(`docs/concepts/virtualized-lists.md`; gallery Archive page,
+`examples/gallery/pages/archive.rs`) drives windowing from
+`onvisible` because dioxus-web delivers no element-level scroll events
+(`docs/api/autoscroll.md`). Auto-scroll itself observes
 scrolling through the events that cause it, not through `scroll` events.
 
 Without it: the virtualization recipe is dead; plain long lists and

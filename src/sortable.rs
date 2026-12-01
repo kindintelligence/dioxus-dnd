@@ -3,28 +3,30 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
+use std::time::Duration;
 
 use dioxus::html::MountedData;
 use dioxus::prelude::*;
 
 use crate::a11y::use_reduced_motion_css;
-use crate::core::components::{overlay_style, touch_style, HoldTimer};
+use crate::core::activation::DEFAULT_DRAG_THRESHOLD_PX;
+pub(crate) use crate::core::components::RELEASE_RECOVERY_MOVES;
+use crate::core::components::{
+    overlay_style, pointer_client, primary_press, touch_style, HoldTimer, CAPTURE_SHIELD_Z_INDEX,
+};
 use crate::core::hooks::use_rect_refresh_thunk;
 use crate::core::{
-    platform, transition_with, GestureEffect, GestureEvent, GesturePhase, Point, Promotion, Rect,
-    TouchSense,
+    platform, transition_with, GestureEffect, GestureEvent, GesturePhase, Point, PointerId,
+    PointerKind, Promotion, Rect, TouchSense,
 };
 
+pub use crate::core::Axis;
 pub use crate::sortable_kernel::{
-    apply_reorder, project_layout, DropPlacement, ItemTransform, Placement, ReorderEvent,
-    SortStrategy, SortableCollection, SortableGroup, SortableGroupId, SortableHandle, SortableItem,
+    apply_group_reorder, apply_group_reorder_by, apply_reorder, apply_reorder_by, project_layout,
+    DropPlacement, ItemTransform, Placement, ReorderEvent, ReorderOutcome, SortStrategy,
+    SortableCollection, SortableGroup, SortableGroupId, SortableHandle, SortableItem,
     SortablePayload, SortableProvider,
 };
-
-fn pointer_client(evt: &PointerEvent) -> Point {
-    let c = evt.client_coordinates();
-    Point::new(c.x, c.y)
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct RenderKey(String);
@@ -52,7 +54,7 @@ pub(crate) fn build_render_keys(
         let mut unique = HashSet::with_capacity(keys.len());
         for key in &keys {
             assert!(
-                unique.insert(key.clone()),
+                unique.insert(key.0.as_str()),
                 "SortableList/Grid item_key returned the duplicate key `{key}`"
             );
         }
@@ -60,6 +62,76 @@ pub(crate) fn build_render_keys(
     keys
 }
 
+pub(crate) fn retain_sortable_keys(
+    render_keys: Vec<RenderKey>,
+    mut index_keys: Signal<Vec<RenderKey>>,
+    mut rects: Signal<HashMap<RenderKey, Rect>>,
+    mut mounteds: Signal<HashMap<RenderKey, Rc<MountedData>>>,
+    mut generations: Signal<HashMap<RenderKey, u64>>,
+) {
+    {
+        let active: HashSet<&RenderKey> = render_keys.iter().collect();
+        rects.write().retain(|key, _| active.contains(key));
+        mounteds.write().retain(|key, _| active.contains(key));
+        generations.write().retain(|key, _| active.contains(key));
+    }
+    index_keys.set(render_keys);
+}
+
+/// Capture substitute (mirrors Draggable): keeps pointermove bubbling without native capture.
+#[component]
+pub(crate) fn CaptureShield() -> Element {
+    rsx! {
+        div {
+            style: format!(
+                "position: fixed; inset: 0; z-index: {CAPTURE_SHIELD_Z_INDEX}; touch-action: none;"
+            ),
+            aria_hidden: true,
+        }
+    }
+}
+
+pub(crate) fn release_mounted_pointer(
+    from: Option<usize>,
+    pid: PointerId,
+    index_keys: Signal<Vec<RenderKey>>,
+    mounteds: Signal<HashMap<RenderKey, Rc<MountedData>>>,
+) {
+    if let Some(from) = from {
+        if let Some(n) = mounted_at(from, index_keys, mounteds) {
+            platform::release_pointer(&n, pid);
+        }
+    }
+}
+
+/// Debounced capture-free release recovery against transient empty button masks.
+/// Returns `true` when recovery fired and the caller should finish the drag.
+pub(crate) fn check_release_recovery(
+    evt: &PointerEvent,
+    drag_from: Option<usize>,
+    pid: PointerId,
+    mut empty_held_moves: Signal<u8>,
+    index_keys: Signal<Vec<RenderKey>>,
+    mounteds: Signal<HashMap<RenderKey, Rc<MountedData>>>,
+) -> bool {
+    if drag_from.is_some() {
+        if evt.held_buttons().is_empty() {
+            let streak = empty_held_moves.peek().saturating_add(1);
+            empty_held_moves.set(streak);
+            if streak >= RELEASE_RECOVERY_MOVES {
+                release_mounted_pointer(drag_from, pid, index_keys, mounteds);
+                return true;
+            }
+        } else if *empty_held_moves.peek() != 0 {
+            empty_held_moves.set(0);
+        }
+    } else if *empty_held_moves.peek() != 0 {
+        empty_held_moves.set(0);
+    }
+    false
+}
+
+#[cfg(test)]
 pub(crate) fn project_rects(
     keys: &[RenderKey],
     rects: &HashMap<RenderKey, Rect>,
@@ -70,11 +142,55 @@ pub(crate) fn project_rects(
         .collect()
 }
 
-pub(crate) fn current_rects(
+pub(crate) fn find_containing_rect(
     keys: Signal<Vec<RenderKey>>,
     rects: Signal<HashMap<RenderKey, Rect>>,
-) -> HashMap<usize, Rect> {
-    project_rects(&keys.peek(), &rects.peek())
+    at: Point,
+) -> Option<(usize, Rect)> {
+    let keys = keys.peek();
+    let rects = rects.peek();
+    keys.iter().enumerate().find_map(|(ix, key)| {
+        let rect = *rects.get(key)?;
+        rect.contains(at).then_some((ix, rect))
+    })
+}
+
+pub(crate) fn rect_at(
+    index: usize,
+    keys: Signal<Vec<RenderKey>>,
+    rects: Signal<HashMap<RenderKey, Rect>>,
+) -> Option<Rect> {
+    let keys = keys.peek();
+    let key = keys.get(index)?;
+    rects.peek().get(key).copied()
+}
+
+pub(crate) fn has_any_rect(
+    keys: Signal<Vec<RenderKey>>,
+    rects: Signal<HashMap<RenderKey, Rect>>,
+) -> bool {
+    let keys = keys.peek();
+    let rects = rects.peek();
+    keys.iter().any(|key| rects.contains_key(key))
+}
+
+pub(crate) fn list_bounds_from_signals(
+    keys: Signal<Vec<RenderKey>>,
+    rects: Signal<HashMap<RenderKey, Rect>>,
+) -> Option<Rect> {
+    let keys = keys.peek();
+    let rects = rects.peek();
+    let mut it = keys.iter().filter_map(|key| rects.get(key));
+    let first = it.next()?;
+    let (mut min_x, mut min_y) = (first.x, first.y);
+    let (mut max_x, mut max_y) = (first.x + first.width, first.y + first.height);
+    for r in it {
+        min_x = min_x.min(r.x);
+        min_y = min_y.min(r.y);
+        max_x = max_x.max(r.x + r.width);
+        max_y = max_y.max(r.y + r.height);
+    }
+    Some(Rect::new(min_x, min_y, max_x - min_x, max_y - min_y))
 }
 
 pub(crate) fn mounted_at(
@@ -86,11 +202,8 @@ pub(crate) fn mounted_at(
     mounteds.peek().get(&key).cloned()
 }
 
-/// "Move the item at `from` so it ends up at index `to`."
-///
-/// Non-exhaustive so reorder context can be added without a major release;
-/// synthesize your own (reorder buttons, tests) via [`SortEvent::new`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Move the item at `from` to index `to`. Construct via [`SortEvent::new`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct SortEvent {
     pub from: usize,
@@ -99,19 +212,78 @@ pub struct SortEvent {
 
 impl SortEvent {
     /// "Move the item at `from` so it ends up at index `to`."
-    pub fn new(from: usize, to: usize) -> Self {
+    #[must_use]
+    pub const fn new(from: usize, to: usize) -> Self {
         Self { from, to }
     }
 }
 
 /// What a completed reorder gesture means.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ReorderMode {
     /// Remove the item and insert it at the target index (list reorder).
     #[default]
     Insert,
     /// Exchange the two items' positions (grid/tile swap).
     Swap,
+}
+
+impl ReorderMode {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Insert => "insert",
+            Self::Swap => "swap",
+        }
+    }
+}
+
+impl AsRef<str> for ReorderMode {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl fmt::Display for ReorderMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// How [`SortableList`] rows initiate pointer drags.
+#[derive(Clone, PartialEq)]
+#[non_exhaustive]
+pub enum DragHandleMode {
+    /// The entire row is draggable under the given [`TouchSense`] policy.
+    WholeRow(TouchSense),
+    /// Only a dedicated `[data-sort-handle]` grip (`touch-action: none`)
+    /// initiates drags, leaving the rest of the row free to scroll.
+    Grip(Option<Callback<usize, Element>>),
+}
+
+impl Default for DragHandleMode {
+    fn default() -> Self {
+        Self::WholeRow(TouchSense::default())
+    }
+}
+
+impl DragHandleMode {
+    /// Grip-only mode with the default braille-dots glyph.
+    #[must_use]
+    pub const fn grip() -> Self {
+        Self::Grip(None)
+    }
+
+    /// Grip-only mode with custom grip content keyed by row index.
+    #[must_use]
+    pub const fn grip_with(handle: Callback<usize, Element>) -> Self {
+        Self::Grip(Some(handle))
+    }
+
+    #[must_use]
+    pub const fn is_grip(&self) -> bool {
+        matches!(self, Self::Grip(_))
+    }
 }
 
 /// Apply a [`SortEvent`] as a swap: the two items exchange positions.
@@ -121,16 +293,12 @@ pub fn apply_swap<T>(list: &mut [T], ev: SortEvent) {
     }
 }
 
-/// The live-preview offset (CSS px along the list axis) for the row at `ix`
-/// while row `from` is dragged over row `over` - the mid-drag preview
-/// dnd-kit and react-beautiful-dnd made the baseline expectation.
+/// Live-preview offset (CSS px along the list axis) for row `ix` while row
+/// `from` is dragged over `over`.
 ///
-/// Two moves happen at once: rows between the two indices shift by `step`
-/// (the dragged row's size) to close the source slot, and the **source row
-/// itself translates to the target slot** - without that second part the
-/// shifted neighbors would overlap the source, which still occupies its
-/// slot during a drag. Assumes uniform row sizes for the source's
-/// travel distance. Pure, for testability.
+/// Shifts intermediate rows by `step` and translates the source row to the
+/// target slot so they do not overlap. Assumes uniform row pitch `step`.
+#[must_use]
 pub fn displacement(ix: usize, from: usize, over: usize, step: f64) -> f64 {
     if ix == from {
         (over as f64 - from as f64) * step
@@ -144,30 +312,114 @@ pub fn displacement(ix: usize, from: usize, over: usize, step: f64) -> f64 {
 }
 
 /// Distance between consecutive row origins, including CSS margin/gap.
-fn slot_pitch(rects: &HashMap<usize, Rect>, ix: usize, axis: Axis) -> Option<f64> {
+#[must_use]
+fn slot_pitch_with(get: impl Fn(usize) -> Option<Rect>, ix: usize, axis: Axis) -> Option<f64> {
     let pos = |r: &Rect| match axis {
         Axis::Vertical => r.y,
         Axis::Horizontal => r.x,
     };
-    let cur = rects.get(&ix)?;
-    if let Some(next) = rects.get(&(ix + 1)) {
-        return Some(pos(next) - pos(cur));
+    let size = |r: &Rect| match axis {
+        Axis::Vertical => r.height,
+        Axis::Horizontal => r.width,
+    };
+    let cur = get(ix)?;
+    if let Some(next) = get(ix + 1) {
+        return Some(pos(&next) - pos(&cur));
     }
-    if let Some(prev) = ix.checked_sub(1).and_then(|p| rects.get(&p)) {
-        return Some(pos(cur) - pos(prev));
+    if let Some(prev) = ix.checked_sub(1).and_then(&get) {
+        let gap = (pos(&cur) - (pos(&prev) + size(&prev))).max(0.0);
+        return Some(size(&cur) + gap);
     }
-    Some(match axis {
-        Axis::Vertical => cur.height,
-        Axis::Horizontal => cur.width,
-    })
+    Some(size(&cur))
+}
+
+#[cfg(test)]
+#[must_use]
+fn slot_pitch(rects: &HashMap<usize, Rect>, ix: usize, axis: Axis) -> Option<f64> {
+    slot_pitch_with(|i| rects.get(&i).copied(), ix, axis)
+}
+
+/// Raw axis translation for an in-rail dragged item, clamped so the item stays
+/// inside the measured list bounds.
+#[must_use]
+fn rail_drag_delta_with(
+    bounds: Option<Rect>,
+    from_rect: Option<Rect>,
+    press_at: Point,
+    pointer_at: Point,
+    axis: Axis,
+) -> f64 {
+    let raw = match axis {
+        Axis::Vertical => pointer_at.y - press_at.y,
+        Axis::Horizontal => pointer_at.x - press_at.x,
+    };
+    if !raw.is_finite() {
+        return 0.0;
+    }
+    let (Some(bounds), Some(from_rect)) = (bounds, from_rect) else {
+        return raw;
+    };
+    let (min, max) = match axis {
+        Axis::Vertical => (
+            bounds.y - from_rect.y,
+            (bounds.y + bounds.height) - (from_rect.y + from_rect.height),
+        ),
+        Axis::Horizontal => (
+            bounds.x - from_rect.x,
+            (bounds.x + bounds.width) - (from_rect.x + from_rect.width),
+        ),
+    };
+    if !min.is_finite() || !max.is_finite() {
+        return raw;
+    }
+    raw.clamp(min.min(max), min.max(max))
+}
+
+#[cfg(test)]
+#[must_use]
+fn rail_drag_delta(
+    rects: &HashMap<usize, Rect>,
+    from: usize,
+    press_at: Point,
+    pointer_at: Point,
+    axis: Axis,
+) -> f64 {
+    rail_drag_delta_with(
+        list_bounds(rects),
+        rects.get(&from).copied(),
+        press_at,
+        pointer_at,
+        axis,
+    )
 }
 
 pub(crate) fn refresh_rects(
     mounteds: Signal<HashMap<RenderKey, Rc<MountedData>>>,
-    rects: Signal<HashMap<RenderKey, Rect>>,
-    generations: Signal<HashMap<RenderKey, u64>>,
+    mut rects: Signal<HashMap<RenderKey, Rect>>,
+    mut generations: Signal<HashMap<RenderKey, u64>>,
 ) {
-    for (key, mounted) in mounteds.peek().clone() {
+    let mut sync_updates = Vec::new();
+    let mut async_fallbacks = Vec::new();
+    {
+        let current = mounteds.peek();
+        for (key, mounted) in current.iter() {
+            if let Some(rect) = platform::client_rect(mounted) {
+                sync_updates.push((key.clone(), rect));
+            } else {
+                async_fallbacks.push((key.clone(), mounted.clone()));
+            }
+        }
+    }
+    if !sync_updates.is_empty() {
+        let mut current_gens = generations.write();
+        let mut current_rects = rects.write();
+        for (key, rect) in sync_updates {
+            let next = current_gens.get(&key).copied().unwrap_or(0).wrapping_add(1);
+            current_gens.insert(key.clone(), next);
+            current_rects.insert(key, rect);
+        }
+    }
+    for (key, mounted) in async_fallbacks {
         measure_rect(key, mounted, mounteds, rects, generations);
     }
 }
@@ -185,6 +437,10 @@ pub(crate) fn measure_rect(
         current.insert(key.clone(), next);
         next
     };
+    if let Some(rect) = platform::client_rect(&mounted) {
+        rects.write().insert(key, rect);
+        return;
+    }
     spawn(async move {
         let Ok(measured) = mounted.get_client_rect().await else {
             return;
@@ -210,6 +466,7 @@ pub(crate) fn measure_rect(
     });
 }
 
+#[must_use]
 fn measurement_is_current<K: Eq + std::hash::Hash, T>(
     mounteds: &HashMap<K, Rc<T>>,
     generations: &HashMap<K, u64>,
@@ -223,7 +480,6 @@ fn measurement_is_current<K: Eq + std::hash::Hash, T>(
         && generations.get(key) == Some(&generation)
 }
 
-/// Shift every cached rect by `(dx, dy)`. Pure, for testability.
 fn shift_rects<K>(rects: &mut HashMap<K, Rect>, dx: f64, dy: f64) {
     for rect in rects.values_mut() {
         rect.x += dx;
@@ -231,83 +487,348 @@ fn shift_rects<K>(rects: &mut HashMap<K, Rect>, dx: f64, dy: f64) {
     }
 }
 
-/// Track scrolling mid-drag by re-anchoring, not re-measuring. Rows carry
-/// live-preview transforms (often mid-transition), so `get_client_rect` on
-/// a row reads a displaced, interpolated box that no subtraction can
-/// reliably invert. The list *wrapper* never transforms, and rows never
-/// move within it during a drag - so one measurement of the wrapper gives
-/// the exact distance everything shifted, and the cached base slots move
-/// with it. A ping from an unrelated scroll surface measures zero movement
-/// and is a no-op.
-///
-/// `busy`/`pending` coalesce overlapping pings: two concurrent shifts
-/// racing the same anchor would double-count, and simply dropping a ping
-/// could leave the *final* scroll position unapplied.
-fn reanchor_rects(
-    container: Signal<Option<Rc<MountedData>>>,
-    anchor: Signal<Option<Point>>,
-    rects: Signal<HashMap<RenderKey, Rect>>,
-    busy: Signal<bool>,
-    pending: Signal<bool>,
-) {
-    let Some(m) = container.peek().clone() else {
-        return;
-    };
-    if *busy.peek() {
-        let mut pending = pending;
-        pending.set(true);
-        return;
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+enum ListDragState {
+    #[default]
+    Idle,
+    Pressed {
+        from: usize,
+        press_at: Point,
+    },
+    Dragging {
+        from: usize,
+        over: Option<usize>,
+        press_at: Point,
+        grab_offset: Option<Point>,
+        pointer_at: Point,
+    },
+}
+
+impl ListDragState {
+    #[must_use]
+    const fn drag_from(self) -> Option<usize> {
+        match self {
+            Self::Dragging { from, .. } => Some(from),
+            Self::Idle | Self::Pressed { .. } => None,
+        }
     }
-    let mut busy = busy;
-    busy.set(true);
-    spawn(async move {
-        let mut anchor = anchor;
-        let mut rects = rects;
-        let mut pending = pending;
-        loop {
-            if let Ok(r) = m.get_client_rect().await {
-                let new = Point::new(r.origin.x, r.origin.y);
-                // Read the anchor *after* the await: another task may have
-                // applied a shift while we were measuring.
-                if let Some(old) = *anchor.peek() {
+
+    #[must_use]
+    const fn pressed_or_dragging_from(self) -> Option<usize> {
+        match self {
+            Self::Pressed { from, .. } | Self::Dragging { from, .. } => Some(from),
+            Self::Idle => None,
+        }
+    }
+
+    #[must_use]
+    const fn over(self) -> Option<usize> {
+        match self {
+            Self::Dragging { over, .. } => over,
+            Self::Idle | Self::Pressed { .. } => None,
+        }
+    }
+
+    #[must_use]
+    const fn is_dragging(self) -> bool {
+        matches!(self, Self::Dragging { .. })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AnchorAction {
+    /// Record the container origin as the fresh baseline without shifting rects.
+    Capture,
+    /// Measure container movement since the last anchor and shift cached rects.
+    Reanchor,
+}
+
+#[must_use]
+fn coalesce_anchor_action(
+    existing: Option<AnchorAction>,
+    incoming: AnchorAction,
+) -> Option<AnchorAction> {
+    match (existing, incoming) {
+        (Some(AnchorAction::Capture), _) | (_, AnchorAction::Capture) => {
+            Some(AnchorAction::Capture)
+        }
+        _ => Some(AnchorAction::Reanchor),
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct AnchorContext {
+    pub(crate) container: Signal<Option<Rc<MountedData>>>,
+    pub(crate) anchor: Signal<Option<Point>>,
+    pub(crate) rects: Signal<HashMap<RenderKey, Rect>>,
+    pub(crate) busy: Signal<bool>,
+    pub(crate) pending: Signal<Option<AnchorAction>>,
+    pub(crate) is_dragging: Callback<(), bool>,
+    pub(crate) on_shift: Callback<(f64, f64)>,
+}
+
+fn apply_anchor_origin(action: AnchorAction, new: Point, ctx: &mut AnchorContext) {
+    match action {
+        AnchorAction::Capture => {
+            if let Ok(mut anchor) = ctx.anchor.try_write() {
+                *anchor = Some(new);
+            }
+        }
+        AnchorAction::Reanchor => {
+            let capture_pending = ctx
+                .pending
+                .try_peek()
+                .map(|p| *p == Some(AnchorAction::Capture))
+                .unwrap_or(false);
+            if ctx.is_dragging.call(()) && !capture_pending {
+                if let Some(old) = ctx.anchor.try_peek().ok().and_then(|a| *a) {
                     let (dx, dy) = (new.x - old.x, new.y - old.y);
                     if dx != 0.0 || dy != 0.0 {
-                        shift_rects(&mut rects.write(), dx, dy);
+                        if let Ok(mut rects) = ctx.rects.try_write() {
+                            shift_rects(&mut rects, dx, dy);
+                        }
+                        ctx.on_shift.call((dx, dy));
                     }
                 }
-                anchor.set(Some(new));
             }
-            if *pending.peek() {
-                pending.set(false);
+            if let Ok(mut anchor) = ctx.anchor.try_write() {
+                *anchor = Some(new);
+            }
+        }
+    }
+}
+
+/// Serialize anchor captures and scroll re-anchors so captures never race scroll shifts.
+/// Mid-drag rows carry animated transforms and cannot be reliably re-measured, so
+/// cached slot rects are shifted by the untransformed container wrapper's delta instead.
+fn run_anchor_action(action: AnchorAction, mut ctx: AnchorContext) {
+    let Some(mounted) = ctx.container.try_peek().ok().and_then(|c| c.clone()) else {
+        return;
+    };
+    if ctx.busy.try_peek().map(|b| *b).unwrap_or(false) {
+        if let Ok(mut pending) = ctx.pending.try_write() {
+            *pending = coalesce_anchor_action(*pending, action);
+        }
+        return;
+    }
+    if let Some(r) = platform::client_rect(&mounted) {
+        apply_anchor_origin(action, r.origin(), &mut ctx);
+        return;
+    }
+    if let Ok(mut busy) = ctx.busy.try_write() {
+        *busy = true;
+    }
+    spawn(async move {
+        let mut current = action;
+        loop {
+            let Some(m) = ctx.container.try_peek().ok().and_then(|c| c.clone()) else {
+                break;
+            };
+            let origin = if let Some(r) = platform::client_rect(&m) {
+                Some(r.origin())
+            } else {
+                m.get_client_rect()
+                    .await
+                    .ok()
+                    .map(|r| Point::new(r.origin.x, r.origin.y))
+            };
+            if let Some(new) = origin {
+                apply_anchor_origin(current, new, &mut ctx);
+            }
+            if let Some(next) = ctx.pending.try_write().ok().and_then(|mut p| p.take()) {
+                current = next;
             } else {
                 break;
             }
         }
-        busy.set(false);
-    });
-}
-
-/// Capture the wrapper's current origin as the shift baseline. Runs
-/// alongside every full row measurement (drag start), so subsequent
-/// [`reanchor_rects`] pings shift from a matching snapshot.
-fn capture_anchor(container: Signal<Option<Rc<MountedData>>>, anchor: Signal<Option<Point>>) {
-    let Some(m) = container.peek().clone() else {
-        return;
-    };
-    let mut anchor = anchor;
-    spawn(async move {
-        if let Ok(r) = m.get_client_rect().await {
-            anchor.set(Some(Point::new(r.origin.x, r.origin.y)));
+        if let Ok(mut busy) = ctx.busy.try_write() {
+            *busy = false;
         }
     });
 }
 
-/// Which row should be the drop target while a pointer drag from row `from`
-/// hovers at `at`, given per-row rects measured at drag start (so the test
-/// runs against the stable, pre-displacement layout). A row is adopted only once the pointer
-/// crosses its center in the travel direction, and while the pointer is
-/// over the source row or outside every rect, the previous target is kept.
-/// Pure, for testability.
+pub(crate) fn reanchor_rects(ctx: AnchorContext) {
+    run_anchor_action(AnchorAction::Reanchor, ctx);
+}
+
+pub(crate) fn capture_anchor(ctx: AnchorContext) {
+    run_anchor_action(AnchorAction::Capture, ctx);
+}
+
+/// Active post-drop settle glide for the floating overlay (hides the landing row until finished).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct SortSettle {
+    index: usize,
+    from: Point,
+    delta: Point,
+    rect: Rect,
+    playing: bool,
+    generation: u64,
+}
+
+/// Landing origin after reorder; forward moves (`from < to`) align to the
+/// trailing edge of slot `to` so variable-size rows settle flush.
+#[must_use]
+fn settle_destination(from_rect: Rect, to_rect: Rect, from: usize, to: usize, axis: Axis) -> Point {
+    if from < to {
+        match axis {
+            Axis::Vertical => Point::new(to_rect.x, to_rect.y + to_rect.height - from_rect.height),
+            Axis::Horizontal => Point::new(to_rect.x + to_rect.width - from_rect.width, to_rect.y),
+        }
+    } else {
+        to_rect.origin()
+    }
+}
+
+/// Floating overlay wrapper style; resets box properties so container child
+/// selectors (e.g. `[&>*]:px-3`) do not shrink or double-pad the overlay.
+#[must_use]
+fn sort_overlay_style(pos: Point, rect: Rect) -> String {
+    format!(
+        "{} width: {}px; height: {}px; padding: 0; margin: 0; border: 0; background: transparent; box-shadow: none; display: block; box-sizing: border-box;",
+        overlay_style(pos),
+        rect.width,
+        rect.height
+    )
+}
+
+#[must_use]
+fn sort_settle_overlay_style(settle: SortSettle, transition: Duration) -> String {
+    let transform = if settle.playing {
+        format!("translate({}px, {}px)", settle.delta.x, settle.delta.y)
+    } else {
+        "translate(0px, 0px)".to_string()
+    };
+    let duration_ms = transition.as_secs_f64() * 1000.0;
+    format!(
+        "{} transform: {transform}; transition: transform {duration_ms}ms cubic-bezier(0.22, 1, 0.36, 1);",
+        sort_overlay_style(settle.from, settle.rect),
+    )
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RowStyleCtx {
+    live_preview: bool,
+    drag_from: Option<usize>,
+    over: Option<usize>,
+    ix: usize,
+    step: f64,
+    axis: Axis,
+    transition: Duration,
+    has_overlay: bool,
+    is_ghost: bool,
+    drag_delta: Option<f64>,
+    /// `None` in grip mode; `Some(touch)` in whole-row mode.
+    whole_row_touch: Option<TouchSense>,
+}
+
+#[must_use]
+fn row_wrapper_style(ctx: RowStyleCtx) -> String {
+    // With overlay, write explicit `opacity: 1;` at rest because Dioxus applies
+    // inline styles incrementally and omitting it would leave `opacity: 0;` stuck.
+    // Without overlay, omit inline opacity so caller `[data-dragging]` styles apply.
+    let opacity = if ctx.has_overlay {
+        if ctx.is_ghost {
+            " opacity: 0;"
+        } else {
+            " opacity: 1;"
+        }
+    } else {
+        ""
+    };
+    let duration_ms = ctx.transition.as_secs_f64() * 1000.0;
+    let base = match (ctx.live_preview, ctx.drag_from) {
+        (true, Some(from)) => match (ctx.ix == from && !ctx.has_overlay, ctx.drag_delta) {
+            (true, Some(delta)) => {
+                let (x, y) = match ctx.axis {
+                    Axis::Vertical => (0.0, delta),
+                    Axis::Horizontal => (delta, 0.0),
+                };
+                format!(
+                    "position: relative; z-index: 10; transform: translate({x}px, {y}px); transition: none;{opacity}"
+                )
+            }
+            _ => {
+                let o = ctx.over.unwrap_or(from);
+                let d = displacement(ctx.ix, from, o, ctx.step);
+                let (x, y) = match ctx.axis {
+                    Axis::Vertical => (0.0, d),
+                    Axis::Horizontal => (d, 0.0),
+                };
+                let z = if ctx.ix == from && !ctx.has_overlay {
+                    "position: relative; z-index: 10; "
+                } else {
+                    ""
+                };
+                format!(
+                    "{z}transform: translate({x}px, {y}px); transition: transform {duration_ms}ms cubic-bezier(0.2, 0, 0, 1);{opacity}"
+                )
+            }
+        },
+        _ => format!("transform: translate(0px, 0px); transition: none;{opacity}"),
+    };
+    match ctx.whole_row_touch {
+        None => match ctx.axis {
+            Axis::Vertical => format!("display: flex; align-items: stretch; width: 100%; {base}"),
+            Axis::Horizontal => format!("display: flex; align-items: stretch; {base}"),
+        },
+        Some(touch) => format!("{} {base}", touch_style(touch)),
+    }
+}
+
+#[must_use]
+pub(crate) fn checked_sort_event(
+    from: Option<usize>,
+    to: Option<usize>,
+    len: usize,
+) -> Option<SortEvent> {
+    let (Some(from), Some(to)) = (from, to) else {
+        return None;
+    };
+    (from != to && from < len && to < len).then_some(SortEvent::new(from, to))
+}
+
+#[must_use]
+fn resolve_pointer_target_hit(
+    ix: usize,
+    rect: Rect,
+    from: usize,
+    current: Option<usize>,
+    at: Point,
+    axis: Axis,
+) -> Option<usize> {
+    if ix == from {
+        return None;
+    }
+    if Some(ix) == current {
+        return current;
+    }
+    let (pos, size) = match axis {
+        Axis::Vertical => (at.y - rect.y, rect.height),
+        Axis::Horizontal => (at.x - rect.x, rect.width),
+    };
+    let origin = current.unwrap_or(from);
+    if origin < ix {
+        if pos > size * 0.5 {
+            Some(ix)
+        } else if ix - 1 == from {
+            None
+        } else {
+            Some(ix - 1)
+        }
+    } else if pos < size * 0.5 {
+        Some(ix)
+    } else if ix + 1 == from {
+        None
+    } else {
+        Some(ix + 1)
+    }
+}
+
+/// Resolve the drop target row for a pointer at `at` against pre-displacement
+/// `rects`. Adopts a row once `at` crosses its midpoint in the travel direction,
+/// clears on the source row `from`, and keeps `current` outside all rects.
+#[must_use]
 pub fn pointer_target(
     rects: &HashMap<usize, Rect>,
     from: usize,
@@ -315,31 +836,34 @@ pub fn pointer_target(
     at: Point,
     axis: Axis,
 ) -> Option<usize> {
-    let Some((&ix, rect)) = rects.iter().find(|(_, r)| r.contains(at)) else {
+    let Some((&ix, &rect)) = rects
+        .iter()
+        .filter(|(_, r)| r.contains(at))
+        .min_by_key(|(&ix, _)| ix)
+    else {
         return current;
     };
-    if ix == from || Some(ix) == current {
-        return current;
-    }
-    let (pos, size) = match axis {
-        Axis::Vertical => (at.y - rect.y, rect.height),
-        Axis::Horizontal => (at.x - rect.x, rect.width),
-    };
-    let crossed = if from < ix {
-        pos > size * 0.5
-    } else {
-        pos < size * 0.5
-    };
-    if crossed {
-        Some(ix)
-    } else {
-        current
-    }
+    resolve_pointer_target_hit(ix, rect, from, current, at, axis)
 }
 
-/// The bounding box of all measured rows - the list's occupied area. Used to
-/// decide whether a pointer release landed on the list at all: a drop outside
-/// this box commits no reorder. `None` when no rows are measured yet.
+#[must_use]
+fn pointer_target_from_signals(
+    keys: Signal<Vec<RenderKey>>,
+    rects: Signal<HashMap<RenderKey, Rect>>,
+    from: usize,
+    current: Option<usize>,
+    at: Point,
+    axis: Axis,
+) -> Option<usize> {
+    let Some((ix, rect)) = find_containing_rect(keys, rects, at) else {
+        return current;
+    };
+    resolve_pointer_target_hit(ix, rect, from, current, at, axis)
+}
+
+/// Union bounding box of all measured rows, or `None` if empty.
+#[cfg(test)]
+#[must_use]
 pub(crate) fn list_bounds(rects: &HashMap<usize, Rect>) -> Option<Rect> {
     let mut it = rects.values();
     let first = it.next()?;
@@ -354,36 +878,23 @@ pub(crate) fn list_bounds(rects: &HashMap<usize, Rect>) -> Option<Rect> {
     Some(Rect::new(min_x, min_y, max_x - min_x, max_y - min_y))
 }
 
-/// Layout direction of the list - decides whether the midpoint test uses
-/// the Y axis (vertical lists) or the X axis (horizontal ones).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Axis {
-    #[default]
-    Vertical,
-    Horizontal,
-}
-
-/// Apply a [`SortEvent`] to a `Vec` in place.
-pub fn apply_sort<T>(list: &mut Vec<T>, ev: SortEvent) {
+/// Apply a [`SortEvent`] to a slice in place.
+pub fn apply_sort<T>(list: &mut [T], ev: SortEvent) {
     if ev.from == ev.to || ev.from >= list.len() || ev.to >= list.len() {
         return;
     }
-    let item = list.remove(ev.from);
-    list.insert(ev.to, item);
+    if ev.from < ev.to {
+        list[ev.from..=ev.to].rotate_left(1);
+    } else {
+        list[ev.to..=ev.from].rotate_right(1);
+    }
 }
 
-/// A list whose items can be dragged to reorder.
+/// Headless drag-to-reorder list keyed by index, emitting [`SortEvent`] on drop.
 ///
-/// Data-agnostic: give it a `len` and a `render` callback keyed by index. It
-/// renders one wrapper per item and emits a [`SortEvent`] on drop. The hovered
-/// drop target gets `data-drop-target` on its wrapper and the dragged item gets
-/// `data-dragging`; both are absent while inactive.
-///
-/// Headless by default - the component ships behavior, you compose the looks.
-/// With `overlay` set, the picked-up row is hidden in place and *your* overlay
-/// element floats at the pointer (the dnd-kit feel); keep it lightweight, it is
-/// your content, not a clone of the row. Without it, the row stays visible and
-/// slides.
+/// Sets `data-dragging="true"` on the active row and `data-drop-target="true"`
+/// on the hovered target (both absent while idle). With `overlay` set, the
+/// source row is hidden in place while `overlay(index)` floats at the pointer.
 #[component]
 pub fn SortableList(
     /// Number of items.
@@ -399,242 +910,351 @@ pub fn SortableList(
     /// in between. Set `false` for the plain highlight-only behavior.
     #[props(default = true)]
     live_preview: bool,
-    /// Duration (ms) of the row-slide transition during live preview.
-    #[props(default = 160)]
-    transition_ms: u32,
-    /// Opt-in floating ghost: renders `overlay(index)` pinned to the pointer
-    /// while dragging, and hides the picked-up row in place so its slot reads
-    /// as the drop gap. Absent → the row itself slides. Keep the ghost
-    /// lightweight; it is your content, not a clone of the row.
+    /// Duration of the row-slide and settle transitions (defaults to `200ms`).
+    #[props(default = Duration::from_millis(200))]
+    transition: Duration,
+    /// Floating ghost rendered at the pointer while dragging, hiding the source
+    /// row in place. When omitted, the row itself slides.
     #[props(default)]
     overlay: Option<Callback<usize, Element>>,
-    /// Confine touch/pen drags to a leading grip element instead of the
-    /// whole row. The grip carries `touch-action: none` so the rest of the
-    /// row keeps scrolling by finger - use this inside scrollable lists.
-    /// Style it via `[data-sort-handle]`.
-    #[props(default = false)]
-    touch_handle: bool,
-    /// How a finger shares whole rows with native scrolling (ignored under
-    /// `touch_handle`, where the grip owns every touch).
-    /// [`TouchSense::Auto`] (default) keeps vertical swipes scrolling and
-    /// picks a row up on a short hold or a sideways pull;
-    /// [`TouchSense::Immediate`] makes any 8px travel drag.
+    /// How rows initiate drags: whole row with a [`TouchSense`] policy
+    /// (default), or a dedicated `[data-sort-handle]` grip.
     #[props(default)]
-    touch: TouchSense,
-    /// Content for the `touch_handle` grip, keyed by index. Defaults to a
-    /// braille-dots glyph when unset.
-    #[props(default)]
-    handle: Option<Callback<usize, Element>>,
+    handle: DragHandleMode,
     /// Stable render identity for each item. Supply this whenever rows own
     /// hook state or focus and the backing collection can reorder.
     #[props(default)]
     item_key: Option<Callback<usize, String>>,
     #[props(extends = div, extends = GlobalAttributes)] attributes: Vec<Attribute>,
 ) -> Element {
+    let whole_row_touch = match handle {
+        DragHandleMode::WholeRow(touch) => Some(touch),
+        DragHandleMode::Grip(_) => None,
+    };
+    let grip_content = match handle {
+        DragHandleMode::Grip(cb) => cb,
+        DragHandleMode::WholeRow(_) => None,
+    };
+    let is_grip = handle.is_grip();
+
     let render_keys = build_render_keys(len, item_key);
-    let initial_render_keys = render_keys.clone();
-    let mut index_keys = use_signal(move || initial_render_keys);
-    let mut drag_from = use_signal(|| None::<usize>);
-    let mut over = use_signal(|| None::<usize>);
-    let mut press_from = use_signal(|| None::<usize>);
-    let mut press_at = use_signal(|| None::<Point>);
-    let mut pointer_at = use_signal(|| None::<Point>);
-    // Per-row client rects (measured on mount, re-measured at pointer-drag
-    // start) drive both the displacement step and hit-testing.
+    let index_keys = use_signal(|| render_keys.clone());
+    let mut drag_state = use_signal(ListDragState::default);
+    let mut settling = use_signal(|| None::<SortSettle>);
+    let mut settle_gen = use_signal(|| 0u64);
     let rects = use_signal(HashMap::<RenderKey, Rect>::new);
     let mounteds = use_signal(HashMap::<RenderKey, Rc<MountedData>>::new);
     let generations = use_signal(HashMap::<RenderKey, u64>::new);
-    let mut rects_for_keys = rects;
-    let mut mounteds_for_keys = mounteds;
-    let mut generations_for_keys = generations;
     use_effect(use_reactive!(|(render_keys)| {
-        let active: HashSet<_> = render_keys.iter().cloned().collect();
-        index_keys.set(render_keys);
-        rects_for_keys.write().retain(|key, _| active.contains(key));
-        mounteds_for_keys
-            .write()
-            .retain(|key, _| active.contains(key));
-        generations_for_keys
-            .write()
-            .retain(|key, _| active.contains(key));
+        let key_len = render_keys.len();
+        retain_sortable_keys(render_keys, index_keys, rects, mounteds, generations);
+        if settling.peek().is_some_and(|s| s.index >= key_len) {
+            settling.set(None);
+        }
+        if !drag_state.peek().is_dragging() {
+            refresh_rects(mounteds, rects, generations);
+        }
     }));
-    let size_of = move |ix: usize| {
-        current_rects(index_keys, rects)
-            .get(&ix)
-            .map(|r| match axis {
-                Axis::Vertical => r.height,
-                Axis::Horizontal => r.width,
-            })
-            .unwrap_or(40.0)
-    };
 
-    // Mid-drag scrolls (an AutoScroll above, or anything pinging the tree's
-    // rect-refresh channel) move the rows under the pointer. Re-anchor the
-    // cached slots against the wrapper's movement - see `reanchor_rects`
-    // for why this beats re-measuring the (transformed) rows.
     let container = use_signal(|| None::<Rc<MountedData>>);
     let anchor = use_signal(|| None::<Point>);
     let reanchor_busy = use_signal(|| false);
-    let reanchor_pending = use_signal(|| false);
+    let reanchor_pending = use_signal(|| None::<AnchorAction>);
+    let mut axis_value = use_hook(|| CopyValue::new(axis));
+    axis_value.set(axis);
+    let mut last_pointer = use_hook(|| CopyValue::new(Point::default()));
+    let is_dragging_cb = use_callback(move |()| drag_state.peek().is_dragging());
+    let on_shift_cb = use_callback(move |(dx, dy): (f64, f64)| {
+        let current = *drag_state.peek();
+        if let ListDragState::Dragging {
+            from,
+            over,
+            press_at,
+            grab_offset,
+            ..
+        } = current
+        {
+            let pointer_at = *last_pointer.read();
+            // Keep press_at aligned with shifted slot rects so in-rail drag delta stays 1:1.
+            let next_press_at = Point::new(press_at.x + dx, press_at.y + dy);
+            // Recompute target so live preview updates as AutoScroll moves rows under a still pointer.
+            let next = pointer_target_from_signals(
+                index_keys,
+                rects,
+                from,
+                over,
+                pointer_at,
+                *axis_value.read(),
+            );
+            drag_state.set(ListDragState::Dragging {
+                from,
+                over: next,
+                press_at: next_press_at,
+                grab_offset,
+                pointer_at,
+            });
+        }
+    });
+    let anchor_ctx = AnchorContext {
+        container,
+        anchor,
+        rects,
+        busy: reanchor_busy,
+        pending: reanchor_pending,
+        is_dragging: is_dragging_cb,
+        on_shift: on_shift_cb,
+    };
     use_rect_refresh_thunk(move |_| {
-        if drag_from.peek().is_some() {
-            reanchor_rects(container, anchor, rects, reanchor_busy, reanchor_pending);
+        if drag_state.peek().is_dragging() {
+            reanchor_rects(anchor_ctx);
         }
     });
 
-    // Drags run the same formal gesture machine as `Draggable`. `over` (the
-    // drop target) is resolved synchronously on every tracked move - no
-    // derived effect - so the gap never lags the pointer.
+    // Resolve `over` synchronously in `feed` (not an effect) so the preview gap never lags.
     let mut gesture = use_signal(|| GesturePhase::Idle);
-    // Some(pid) while a whole-row touch press under `Auto` waits on its hold
-    // timer; doubles as the timer element's render condition.
-    let mut hold_pid = use_signal(|| None::<i32>);
-    // Did native pointer capture engage for the current press? Decides
-    // whether the capture-substitute layer renders (see `Draggable`).
+    // Active pointer_id while whole-row TouchSense::Auto awaits its hold timer.
+    let mut hold_pid = use_signal(|| None::<PointerId>);
+    // Whether native pointer capture engaged; gates the capture-substitute overlay.
     let mut captured = use_signal(|| false);
+    // Consecutive empty-held moves seen mid-drag (lost-release debounce).
+    let mut empty_held_moves = use_signal(|| 0u8);
     let mut step = move |event: GestureEvent| -> GestureEffect {
         let promotion = if hold_pid.peek().is_some() {
             Promotion::HoldOrSideways
         } else {
             Promotion::Distance
         };
-        let (next, fx) = transition_with(*gesture.peek(), event, 8.0, promotion);
+        let (next, fx) =
+            transition_with(*gesture.peek(), event, DEFAULT_DRAG_THRESHOLD_PX, promotion);
         gesture.set(next);
-        // Any exit from Pressed retires the pending hold - the drag began,
-        // the press tapped out, or a vertical pull yielded to the scroll.
         if hold_pid.peek().is_some() && !matches!(next, GesturePhase::Pressed { .. }) {
             hold_pid.set(None);
         }
-        // Every return to Idle - drop, abort, tap, or a cancel while merely
-        // pressed - retires the press's capture flag with it.
         if matches!(next, GesturePhase::Idle) && *captured.peek() {
             captured.set(false);
         }
         fx
     };
-    // Feed one pointer event and act on the machine's effect. The source row is
-    // latched on pointerdown because mouse move/up events bubble through the
-    // list container rather than staying on the pressed row.
-    let mut feed = move |event: GestureEvent| {
-        match step(event) {
-            GestureEffect::Begin { at, .. } => {
-                let Some(ix) = *press_from.peek() else {
-                    return;
-                };
-                drag_from.set(Some(ix));
-                pointer_at.set(Some(at));
-                over.set(pointer_target(
-                    &current_rects(index_keys, rects),
-                    ix,
-                    None,
-                    at,
-                    axis,
-                ));
-                // Client rects go stale when the list scrolls or layout shifts;
-                // re-measure every row at drag start so hit-testing runs against
-                // the current (pre-displacement) slots, and re-baseline the
-                // wrapper anchor the scroll-tracking shifts run from.
+    let mut feed = move |event: GestureEvent| match step(event) {
+        GestureEffect::Begin { at, .. } => {
+            let ListDragState::Pressed { from: ix, press_at } = *drag_state.peek() else {
+                return;
+            };
+            last_pointer.set(at);
+            // Snapshot grab offset before AutoScroll shifts rects so the floating ghost stays locked to the pointer.
+            let grab_offset = rect_at(ix, index_keys, rects).map(|r| press_at - r.origin());
+            let over = pointer_target_from_signals(index_keys, rects, ix, None, at, axis);
+            drag_state.set(ListDragState::Dragging {
+                from: ix,
+                over,
+                press_at,
+                grab_offset,
+                pointer_at: at,
+            });
+            // Only measure if missing; pointerdown already captured the untransformed baseline.
+            if !has_any_rect(index_keys, rects) {
                 refresh_rects(mounteds, rects, generations);
-                capture_anchor(container, anchor);
             }
-            GestureEffect::Track { at } => {
-                let Some(from) = *drag_from.peek() else {
-                    return;
-                };
-                pointer_at.set(Some(at));
-                let next = pointer_target(
-                    &current_rects(index_keys, rects),
-                    from,
-                    *over.peek(),
-                    at,
-                    axis,
-                );
-                if next != *over.peek() {
-                    over.set(next);
-                }
+            if anchor.peek().is_none() {
+                capture_anchor(anchor_ctx);
             }
-            GestureEffect::Drop { at } => {
-                let from_opt = *drag_from.peek();
-                // A release outside the list's bounds cancels rather than
-                // committing a reorder - dropping a row "nowhere" shouldn't
-                // move it. Inside the bounds, snap to the hovered target.
-                let to = {
-                    let rects_ref = current_rects(index_keys, rects);
-                    if list_bounds(&rects_ref)
-                        .map(|b| b.contains(at))
-                        .unwrap_or(false)
-                    {
-                        from_opt.and_then(|from| {
-                            pointer_target(&rects_ref, from, *over.peek(), at, axis)
-                        })
-                    } else {
-                        None
-                    }
-                };
-                // Clear ALL drag state BEFORE notifying: `on_sort` mutates the
-                // caller's list, which re-renders this component; observing a
-                // still-active drag would re-apply the preview to the already-
-                // reordered rows.
-                press_from.set(None);
-                press_at.set(None);
-                drag_from.set(None);
-                over.set(None);
-                pointer_at.set(None);
-                if let (Some(from), Some(to)) = (from_opt, to) {
-                    if from != to {
-                        on_sort.call(SortEvent { from, to });
-                    }
-                }
-            }
-            GestureEffect::Abort => {
-                press_from.set(None);
-                press_at.set(None);
-                drag_from.set(None);
-                over.set(None);
-                pointer_at.set(None);
-            }
-            GestureEffect::Tap => {
-                press_from.set(None);
-                press_at.set(None);
-                pointer_at.set(None);
-            }
-            GestureEffect::None => {}
         }
+        GestureEffect::Track { at } => {
+            let ListDragState::Dragging {
+                from,
+                over,
+                press_at,
+                grab_offset,
+                ..
+            } = *drag_state.peek()
+            else {
+                return;
+            };
+            last_pointer.set(at);
+            let next = pointer_target_from_signals(index_keys, rects, from, over, at, axis);
+            if !live_preview && overlay.is_none() && next == over {
+                return;
+            }
+            drag_state.set(ListDragState::Dragging {
+                from,
+                over: next,
+                press_at,
+                grab_offset,
+                pointer_at: at,
+            });
+        }
+        GestureEffect::Drop { at } => {
+            let state = *drag_state.peek();
+            let (from_opt, prev_over, prev_press_at, prev_grab) = match state {
+                ListDragState::Dragging {
+                    from,
+                    over,
+                    press_at,
+                    grab_offset,
+                    ..
+                } => (Some(from), over, Some(press_at), grab_offset),
+                ListDragState::Idle | ListDragState::Pressed { .. } => (None, None, None, None),
+            };
+            let to = if list_bounds_from_signals(index_keys, rects)
+                .map(|b| b.contains(at))
+                .unwrap_or(false)
+            {
+                from_opt.and_then(|from| {
+                    pointer_target_from_signals(index_keys, rects, from, prev_over, at, axis)
+                })
+            } else {
+                None
+            };
+            let event = checked_sort_event(from_opt, to, len);
+            let next_settle = if overlay.is_some() && !transition.is_zero() {
+                from_opt.and_then(|from| {
+                    let from_rect = rect_at(from, index_keys, rects)?;
+                    let grab =
+                        prev_grab.or_else(|| prev_press_at.map(|p0| p0 - from_rect.origin()))?;
+                    let release_pos = at - grab;
+                    let (dest_index, dest) = match event {
+                        Some(ev) => {
+                            let to_rect = rect_at(ev.to, index_keys, rects)?;
+                            (
+                                ev.to,
+                                settle_destination(from_rect, to_rect, ev.from, ev.to, axis),
+                            )
+                        }
+                        None => (from, from_rect.origin()),
+                    };
+                    let delta = dest - release_pos;
+                    if !delta.x.is_finite()
+                        || !delta.y.is_finite()
+                        || (delta.x.abs() < 1.0 && delta.y.abs() < 1.0)
+                    {
+                        return None;
+                    }
+                    let gen = settle_gen.peek().wrapping_add(1);
+                    settle_gen.set(gen);
+                    Some(SortSettle {
+                        index: dest_index,
+                        from: release_pos,
+                        delta,
+                        rect: from_rect,
+                        playing: false,
+                        generation: gen,
+                    })
+                })
+            } else {
+                None
+            };
+            // Clear drag state before on_sort so the re-render does not preview already-reordered rows.
+            drag_state.set(ListDragState::Idle);
+            empty_held_moves.set(0);
+            settling.set(next_settle);
+            if let Some(event) = event {
+                on_sort.call(event);
+            }
+        }
+        GestureEffect::Abort => {
+            drag_state.set(ListDragState::Idle);
+            empty_held_moves.set(0);
+            settling.set(None);
+        }
+        GestureEffect::Tap => {
+            drag_state.set(ListDragState::Idle);
+            empty_held_moves.set(0);
+        }
+        GestureEffect::None => {}
     };
 
-    // Rows glide via inline transitions; honor prefers-reduced-motion.
     let reduced_motion_css = use_reduced_motion_css();
 
-    let primary_pointer = move |evt: &PointerEvent| crate::core::components::primary_press(evt);
-    // Consecutive empty-held moves seen mid-drag (lost-release debounce).
-    let mut empty_held_moves = use_signal(|| 0u8);
     let mut cancel_drag = move || {
+        // Leave `settling` intact here (only GestureEffect::Abort clears it) so
+        // post-drop `onlostpointercapture` does not cut the settle glide short.
         feed(GestureEvent::Cancel);
-        press_from.set(None);
-        press_at.set(None);
-        drag_from.set(None);
-        over.set(None);
-        pointer_at.set(None);
+        drag_state.set(ListDragState::Idle);
+        empty_held_moves.set(0);
     };
 
-    // Opt-in floating ghost (caller-composed). Only computed when we have a
-    // measured source rect and both pointer positions, so the in-flow original
-    // is hidden *only* when a replacement is guaranteed to render - no rect, no
-    // ghost, no disappearing row (it just slides). Carries the callback so the
-    // render below needs nothing else.
+    let current_drag = drag_state();
+    let active_from = current_drag.drag_from();
+    let from_rect = active_from.and_then(|from| rect_at(from, index_keys, rects));
+    let row_step = match active_from {
+        Some(from) => {
+            slot_pitch_with(|i| rect_at(i, index_keys, rects), from, axis).unwrap_or(40.0)
+        }
+        None => 0.0,
+    };
+    let drag_delta = match (live_preview, overlay.is_none(), current_drag) {
+        (
+            true,
+            true,
+            ListDragState::Dragging {
+                press_at,
+                pointer_at,
+                ..
+            },
+        ) => Some(rail_drag_delta_with(
+            list_bounds_from_signals(index_keys, rects),
+            from_rect,
+            press_at,
+            pointer_at,
+            axis,
+        )),
+        _ => None,
+    };
+    // Require measured rect and pointer before creating ghost so the source row never hides without a replacement.
     let overlay_ghost: Option<(Callback<usize, Element>, usize, Point, Rect)> =
-        overlay.zip(drag_from()).and_then(|(cb, from)| {
-            let r = current_rects(index_keys, rects).get(&from).copied()?;
-            let p0 = press_at()?;
-            let p1 = pointer_at()?;
-            Some((
-                cb,
+        overlay.and_then(|cb| {
+            let ListDragState::Dragging {
                 from,
-                Point::new(r.x + (p1.x - p0.x), r.y + (p1.y - p0.y)),
-                r,
-            ))
+                press_at,
+                grab_offset,
+                pointer_at,
+                ..
+            } = current_drag
+            else {
+                return None;
+            };
+            let r = from_rect?;
+            let grab = grab_offset.unwrap_or_else(|| press_at - r.origin());
+            Some((cb, from, pointer_at - grab, r))
         });
-    let ghost_from = overlay_ghost.map(|(_, f, _, _)| f);
+    let active_settle = overlay.zip(settling()).filter(|(_, s)| s.index < len);
+    let ghost_index = overlay_ghost
+        .map(|(_, f, _, _)| f)
+        .or_else(|| active_settle.map(|(_, s)| s.index));
+    let mut start_press = move |ix: usize, evt: PointerEvent, touch: Option<TouchSense>| {
+        if !primary_press(&evt) {
+            return;
+        }
+        evt.prevent_default();
+        evt.stop_propagation();
+        if settling.peek().is_some() {
+            settling.set(None);
+        }
+        empty_held_moves.set(0);
+        refresh_rects(mounteds, rects, generations);
+        capture_anchor(anchor_ctx);
+        let at = pointer_client(&evt);
+        let pid = PointerId::new(evt.pointer_id());
+        drag_state.set(ListDragState::Pressed {
+            from: ix,
+            press_at: at,
+        });
+        // Capture on the row wrapper rather than the grip so capture survives re-renders.
+        captured.set(match mounted_at(ix, index_keys, mounteds) {
+            Some(n) => platform::capture_pointer(&n, pid),
+            None => false,
+        });
+        feed(GestureEvent::Down {
+            at,
+            pointer_id: pid,
+        });
+        if touch == Some(TouchSense::Auto)
+            && PointerKind::from_pointer_type(&evt.pointer_type()) != PointerKind::Mouse
+            && matches!(*gesture.peek(), GesturePhase::Pressed { pointer_id, .. } if pointer_id == pid)
+        {
+            hold_pid.set(Some(pid));
+        }
+    };
     let mut attributes = attributes;
     crate::core::components::protect_attributes(
         &mut attributes,
@@ -650,6 +1270,8 @@ pub fn SortableList(
     );
 
     rsx! {
+        // Placed outside the list container so <style> does not shift :first-child/:nth-child indices.
+        {reduced_motion_css}
         div {
             onmounted: move |evt: Event<MountedData>| {
                 let mut container = container;
@@ -657,85 +1279,62 @@ pub fn SortableList(
             },
             onpointermove: move |evt: PointerEvent| {
                 let at = pointer_client(&evt);
-                // Recovery for a mouse released while the cursor sat outside the
-                // list. With the `web` feature, `platform::capture_pointer`
-                // routes the release back here; without it (feature off, or a
-                // non-web renderer) no `pointerup` arrives, so when the pointer
-                // returns over the list with no button held we finish the drop
-                // rather than track a phantom drag. Touch/pen hold a button
-                // throughout contact, so this only trips for a released mouse.
-                // Debounced: move events carry the display server's state
-                // mask, which some pipelines corrupt for isolated events
-                // (see core::components::RELEASE_RECOVERY_MOVES).
-                if drag_from.peek().is_some() && evt.held_buttons().is_empty() {
-                    let streak = empty_held_moves.peek().saturating_add(1);
-                    empty_held_moves.set(streak);
-                    if streak >= crate::core::components::RELEASE_RECOVERY_MOVES {
-                        if let Some(from) = *drag_from.peek() {
-                            if let Some(n) = mounted_at(from, index_keys, mounteds) {
-                                platform::release_pointer(&n, evt.pointer_id());
-                            }
-                        }
-                        feed(GestureEvent::Up { at, pointer_id: evt.pointer_id() });
-                        return;
-                    }
-                } else if *empty_held_moves.peek() != 0 {
-                    empty_held_moves.set(0);
+                let pid = PointerId::new(evt.pointer_id());
+                if check_release_recovery(
+                    &evt,
+                    drag_state.peek().drag_from(),
+                    pid,
+                    empty_held_moves,
+                    index_keys,
+                    mounteds,
+                ) {
+                    feed(GestureEvent::Up { at, pointer_id: pid });
+                    return;
                 }
-                feed(GestureEvent::Move { at, pointer_id: evt.pointer_id() });
+                feed(GestureEvent::Move { at, pointer_id: pid });
             },
             onpointerup: move |evt: PointerEvent| {
-                if let Some(from) = *drag_from.peek() {
-                    if let Some(n) = mounted_at(from, index_keys, mounteds) {
-                        platform::release_pointer(&n, evt.pointer_id());
-                    }
-                }
-                feed(GestureEvent::Up { at: pointer_client(&evt), pointer_id: evt.pointer_id() });
+                let pid = PointerId::new(evt.pointer_id());
+                release_mounted_pointer(
+                    drag_state.peek().pressed_or_dragging_from(),
+                    pid,
+                    index_keys,
+                    mounteds,
+                );
+                feed(GestureEvent::Up { at: pointer_client(&evt), pointer_id: pid });
             },
-            // Genuine interruptions (touch cancelled, browser stole capture)
-            // abort the drag. Merely leaving the list does NOT: without pointer
-            // capture, cancelling on `pointerleave` would kill every drag that
-            // strays a pixel past an edge.
+            // Deliberately no onpointerleave: without capture, leaving the list edge must not cancel drags.
             onpointercancel: move |evt: PointerEvent| {
-                if let Some(from) = *drag_from.peek() {
-                    if let Some(n) = mounted_at(from, index_keys, mounteds) {
-                        platform::release_pointer(&n, evt.pointer_id());
-                    }
-                }
+                let pid = PointerId::new(evt.pointer_id());
+                release_mounted_pointer(
+                    drag_state.peek().pressed_or_dragging_from(),
+                    pid,
+                    index_keys,
+                    mounteds,
+                );
                 cancel_drag();
             },
-            onlostpointercapture: move |_| cancel_drag(),
-            // A promoted drag owns the touch: cancel its moves (they bubble
-            // from the row) so the browser can't start a pan mid-drag -
-            // `touch-action` is only consulted at gesture start, so the
-            // rows' `pan-y` alone can't.
+            onlostpointercapture: move |_| {
+                if !matches!(*gesture.peek(), GesturePhase::Idle) {
+                    cancel_drag();
+                }
+            },
+            // Block mid-drag touch scroll; CSS touch-action is only evaluated at gesture start.
             ontouchmove: move |evt: TouchEvent| {
                 if matches!(*gesture.peek(), GesturePhase::Dragging { .. }) {
                     evt.prevent_default();
                 }
             },
-            // Android pops a context menu on touch long-press; mid-gesture
-            // that would tear the hold or the drag. Idle presses keep it.
+            // Block long-press context menu mid-gesture (Android); allow when idle.
             oncontextmenu: move |evt: Event<MouseData>| {
                 if !matches!(*gesture.peek(), GesturePhase::Idle) {
                     evt.prevent_default();
                 }
             },
             ..attributes,
-            {reduced_motion_css}
-            // Capture substitute (see `Draggable` for the full story):
-            // without native capture, moves die the moment the cursor
-            // leaves the list; this full-viewport child keeps them
-            // bubbling to the container handlers while a row drag is in
-            // flight. Never rendered where real capture engaged.
-            if drag_from().is_some() && !captured() {
-                div {
-                    style: "position: fixed; inset: 0; z-index: 9998; touch-action: none;",
-                    aria_hidden: true,
-                }
+            if current_drag.is_dragging() && !captured() {
+                CaptureShield {}
             }
-            // Armed only while a whole-row touch press waits under `Auto`;
-            // the alarm promotes exactly like a threshold crossing.
             if let Some(pid) = hold_pid() {
                 HoldTimer {
                     pointer_id: pid,
@@ -746,76 +1345,24 @@ pub fn SortableList(
                 div {
                     key: "{render_key}",
                     "data-dnd-motion": true,
-                    "data-dragging": if drag_from() == Some(ix) { "true" },
-                    "data-drop-target": if over() == Some(ix) && drag_from() != Some(ix) { "true" },
-                    style: {
-                        // Live preview: rows slide so every slot stays filled by
-                        // exactly one box. When `overlay` is set, the picked-up
-                        // row is drawn by the floating ghost, so its in-flow
-                        // original is hidden (opacity 0) while still translating
-                        // to the target slot - that invisible slot is the gap the
-                        // neighbours part around. Without `overlay` the row stays
-                        // visible and slides.
-                        let base = match (live_preview, drag_from()) {
-                            (true, Some(from)) => {
-                                let step = slot_pitch(
-                                    &current_rects(index_keys, rects),
-                                    from,
-                                    axis,
-                                )
-                                    .unwrap_or_else(|| size_of(from));
-                                let o = over().unwrap_or(from);
-                                let d = displacement(ix, from, o, step);
-                                let (x, y) = match axis {
-                                    Axis::Vertical => (0.0, d),
-                                    Axis::Horizontal => (d, 0.0),
-                                };
-                                let hidden = if ghost_from == Some(ix) {
-                                    " opacity: 0;"
-                                } else {
-                                    ""
-                                };
-                                format!("transform: translate({x}px, {y}px); transition: transform {transition_ms}ms ease;{hidden}")
-                            }
-                            _ => format!(
-                                "transform: translate(0px, 0px); transition: transform {transition_ms}ms; opacity: 1;"
-                            ),
-                        };
-                        if touch_handle {
-                            format!("display: flex; align-items: stretch; width: 100%; {base}")
-                        } else {
-                            format!("{} {base}", touch_style(touch))
-                        }
-                    },
-                    // Pointer path (whole-row mode). With `touch_handle` these
-                    // are inert and the grip below owns the gesture.
+                    "data-dragging": if current_drag.drag_from() == Some(ix) { "true" },
+                    "data-drop-target": if current_drag.over() == Some(ix) && current_drag.drag_from() != Some(ix) { "true" },
+                    style: row_wrapper_style(RowStyleCtx {
+                        live_preview,
+                        drag_from: active_from,
+                        over: current_drag.over(),
+                        ix,
+                        step: row_step,
+                        axis,
+                        transition,
+                        has_overlay: overlay.is_some(),
+                        is_ghost: ghost_index == Some(ix),
+                        drag_delta,
+                        whole_row_touch,
+                    }),
                     onpointerdown: move |evt: PointerEvent| {
-                        if touch_handle || !primary_pointer(&evt) {
-                            return;
-                        }
-                        evt.prevent_default();
-                        evt.stop_propagation();
-                        refresh_rects(mounteds, rects, generations);
-                        capture_anchor(container, anchor);
-                        press_from.set(Some(ix));
-                        press_at.set(Some(pointer_client(&evt)));
-                        // Capture on the stable row wrapper so a mouse drag
-                        // survives the cursor leaving the list (real capture with
-                        // the `web` feature; the capture-substitute layer covers
-                        // the rest). Move/up still bubble to the container.
-                        captured.set(match mounted_at(ix, index_keys, mounteds) {
-                            Some(n) => platform::capture_pointer(&n, evt.pointer_id()),
-                            None => false,
-                        });
-                        let pid = evt.pointer_id();
-                        feed(GestureEvent::Down { at: pointer_client(&evt), pointer_id: pid });
-                        // Arm the long-press clock: fingers (and pens) under
-                        // `Auto` promote on hold-or-sideways; mice on travel.
-                        if touch == TouchSense::Auto
-                            && evt.pointer_type() != "mouse"
-                            && matches!(*gesture.peek(), GesturePhase::Pressed { pointer_id, .. } if pointer_id == pid)
-                        {
-                            hold_pid.set(Some(pid));
+                        if let Some(touch) = whole_row_touch {
+                            start_press(ix, evt, Some(touch));
                         }
                     },
                     onmounted: move |evt: Event<MountedData>| {
@@ -824,31 +1371,15 @@ pub fn SortableList(
                         mounteds.write().insert(render_key.clone(), m.clone());
                         measure_rect(render_key.clone(), m, mounteds, rects, generations);
                     },
-                    if touch_handle {
+                    if is_grip {
                         span {
                             "data-sort-handle": true,
                             aria_hidden: true,
                             style: "touch-action: none; user-select: none; -webkit-user-select: none; display: grid; place-items: center;",
                             onpointerdown: move |evt: PointerEvent| {
-                                if !primary_pointer(&evt) {
-                                    return;
-                                }
-                                evt.prevent_default();
-                                evt.stop_propagation();
-                                refresh_rects(mounteds, rects, generations);
-                                capture_anchor(container, anchor);
-                                press_from.set(Some(ix));
-                                press_at.set(Some(pointer_client(&evt)));
-                                // Capture on the row wrapper (not the grip): it is
-                                // stable across live-preview re-renders, and
-                                // captured events still bubble to the container.
-                                captured.set(match mounted_at(ix, index_keys, mounteds) {
-                                    Some(n) => platform::capture_pointer(&n, evt.pointer_id()),
-                                    None => false,
-                                });
-                                feed(GestureEvent::Down { at: pointer_client(&evt), pointer_id: evt.pointer_id() });
+                                start_press(ix, evt, None);
                             },
-                            if let Some(h) = handle {
+                            if let Some(h) = grip_content {
                                 {h.call(ix)}
                             } else {
                                 "⠿"
@@ -866,13 +1397,46 @@ pub fn SortableList(
             }
             if let Some((cb, from, pos, rect)) = overlay_ghost {
                 div {
-                    style: format!(
-                        "{} width: {}px; height: {}px;",
-                        overlay_style(pos),
-                        rect.width,
-                        rect.height
-                    ),
+                    "data-sort-overlay": true,
+                    style: sort_overlay_style(pos, rect),
                     {cb.call(from)}
+                }
+            } else if let Some((cb, s)) = active_settle {
+                for settle_gen in [s.generation] {
+                    div {
+                        key: "sort-settle-{settle_gen}",
+                        "data-sort-overlay": true,
+                        "data-dnd-motion": true,
+                        style: sort_settle_overlay_style(s, transition),
+                        onmounted: move |evt: Event<MountedData>| {
+                            let m = evt.data();
+                            spawn(async move {
+                                if m.get_client_rect().await.is_err() {
+                                    if settling.peek().is_some_and(|cur| cur.generation == settle_gen) {
+                                        settling.set(None);
+                                    }
+                                    return;
+                                }
+                                if settling.peek().is_some_and(|cur| cur.generation == settle_gen) {
+                                    let mut w = settling.write();
+                                    if let Some(cur) = w.as_mut() {
+                                        if cur.generation == settle_gen {
+                                            cur.playing = true;
+                                        }
+                                    }
+                                }
+                            });
+                        },
+                        ontransitionend: move |evt: TransitionEvent| {
+                            if !crate::core::components::is_transform_transition(&evt) {
+                                return;
+                            }
+                            if settling.peek().is_some_and(|cur| cur.generation == s.generation) {
+                                settling.set(None);
+                            }
+                        },
+                        {cb.call(s.index)}
+                    }
                 }
             }
         }
@@ -886,18 +1450,22 @@ mod tests {
     #[test]
     fn sort_moves_forward_and_back() {
         let mut v = vec!["a", "b", "c", "d"];
-        apply_sort(&mut v, SortEvent { from: 0, to: 2 });
+        apply_sort(&mut v, SortEvent::new(0, 2));
         assert_eq!(v, vec!["b", "c", "a", "d"]);
-        apply_sort(&mut v, SortEvent { from: 3, to: 0 });
+        apply_sort(&mut v, SortEvent::new(3, 0));
         assert_eq!(v, vec!["d", "b", "c", "a"]);
+
+        let mut arr = [1, 2, 3];
+        apply_sort(&mut arr, SortEvent::new(0, 2));
+        assert_eq!(arr, [2, 3, 1]);
     }
 
     #[test]
     fn sort_ignores_out_of_bounds_and_noops() {
         let mut v = vec![1, 2, 3];
-        apply_sort(&mut v, SortEvent { from: 1, to: 1 });
-        apply_sort(&mut v, SortEvent { from: 9, to: 0 });
-        apply_sort(&mut v, SortEvent { from: 0, to: 9 });
+        apply_sort(&mut v, SortEvent::new(1, 1));
+        apply_sort(&mut v, SortEvent::new(9, 0));
+        apply_sort(&mut v, SortEvent::new(0, 9));
         assert_eq!(v, vec![1, 2, 3]);
     }
 
@@ -951,13 +1519,184 @@ mod tests {
         assert_eq!(projected[&0], Rect::new(0.0, 20.0, 100.0, 20.0));
         assert_eq!(projected[&1], Rect::new(0.0, 0.0, 100.0, 20.0));
     }
+
+    #[test]
+    fn anchor_action_coalescing_preserves_capture_priority() {
+        assert_eq!(
+            coalesce_anchor_action(None, AnchorAction::Reanchor),
+            Some(AnchorAction::Reanchor)
+        );
+        assert_eq!(
+            coalesce_anchor_action(Some(AnchorAction::Reanchor), AnchorAction::Capture),
+            Some(AnchorAction::Capture)
+        );
+        assert_eq!(
+            coalesce_anchor_action(Some(AnchorAction::Capture), AnchorAction::Reanchor),
+            Some(AnchorAction::Capture)
+        );
+    }
+
+    #[test]
+    fn checked_sort_event_guards_against_shrunk_list_and_noops() {
+        assert_eq!(
+            checked_sort_event(Some(0), Some(2), 3),
+            Some(SortEvent::new(0, 2))
+        );
+        assert_eq!(checked_sort_event(Some(1), Some(1), 3), None);
+        assert_eq!(checked_sort_event(Some(3), Some(0), 3), None);
+        assert_eq!(checked_sort_event(Some(0), Some(3), 3), None);
+        assert_eq!(checked_sort_event(None, Some(1), 3), None);
+        assert_eq!(checked_sort_event(Some(0), None, 3), None);
+    }
+
+    #[test]
+    fn row_style_omits_idle_transition_and_horizontal_full_width() {
+        let idle_vertical = row_wrapper_style(RowStyleCtx {
+            live_preview: true,
+            drag_from: None,
+            over: None,
+            ix: 0,
+            step: 40.0,
+            axis: Axis::Vertical,
+            transition: Duration::from_millis(160),
+            has_overlay: false,
+            is_ghost: false,
+            drag_delta: None,
+            whole_row_touch: None,
+        });
+        assert!(idle_vertical.contains("transition: none;"));
+        assert!(!idle_vertical.contains("transition: transform"));
+        assert!(idle_vertical.contains("width: 100%;"));
+        assert!(!idle_vertical.contains("opacity:"));
+
+        let idle_horizontal = row_wrapper_style(RowStyleCtx {
+            live_preview: true,
+            drag_from: None,
+            over: None,
+            ix: 0,
+            step: 40.0,
+            axis: Axis::Horizontal,
+            transition: Duration::from_millis(160),
+            has_overlay: false,
+            is_ghost: false,
+            drag_delta: None,
+            whole_row_touch: None,
+        });
+        assert!(idle_horizontal.contains("transition: none;"));
+        assert!(!idle_horizontal.contains("width: 100%;"));
+
+        let active_vertical = row_wrapper_style(RowStyleCtx {
+            live_preview: true,
+            drag_from: Some(0),
+            over: Some(2),
+            ix: 1,
+            step: 40.0,
+            axis: Axis::Vertical,
+            transition: Duration::from_millis(160),
+            has_overlay: false,
+            is_ghost: false,
+            drag_delta: Some(25.0),
+            whole_row_touch: Some(TouchSense::Auto),
+        });
+        assert!(active_vertical.contains("translate(0px, -40px)"));
+        assert!(active_vertical.contains("transition: transform 160ms cubic-bezier(0.2, 0, 0, 1);"));
+
+        let dragged_tab = row_wrapper_style(RowStyleCtx {
+            live_preview: true,
+            drag_from: Some(1),
+            over: Some(2),
+            ix: 1,
+            step: 120.0,
+            axis: Axis::Horizontal,
+            transition: Duration::from_millis(160),
+            has_overlay: false,
+            is_ghost: false,
+            drag_delta: Some(37.5),
+            whole_row_touch: Some(TouchSense::Auto),
+        });
+        assert!(dragged_tab.contains("position: relative; z-index: 10;"));
+        assert!(dragged_tab.contains("transform: translate(37.5px, 0px); transition: none;"));
+        assert!(!dragged_tab.contains("transition: transform"));
+        assert!(!active_vertical.contains("z-index: 10;"));
+
+        let ghost_without_preview = row_wrapper_style(RowStyleCtx {
+            live_preview: false,
+            drag_from: Some(0),
+            over: Some(2),
+            ix: 0,
+            step: 40.0,
+            axis: Axis::Vertical,
+            transition: Duration::from_millis(160),
+            has_overlay: true,
+            is_ghost: true,
+            drag_delta: None,
+            whole_row_touch: None,
+        });
+        assert!(ghost_without_preview.contains("opacity: 0;"));
+        assert!(ghost_without_preview.contains("translate(0px, 0px)"));
+
+        let rest_with_overlay = row_wrapper_style(RowStyleCtx {
+            live_preview: false,
+            drag_from: None,
+            over: None,
+            ix: 0,
+            step: 40.0,
+            axis: Axis::Vertical,
+            transition: Duration::from_millis(160),
+            has_overlay: true,
+            is_ghost: false,
+            drag_delta: None,
+            whole_row_touch: None,
+        });
+        assert!(rest_with_overlay.contains("opacity: 1;"));
+
+        let overlay = sort_overlay_style(Point::new(12.0, 24.0), Rect::new(0.0, 0.0, 320.0, 48.0));
+        assert!(overlay.contains("width: 320px; height: 48px;"));
+        assert!(overlay.contains("padding: 0; margin: 0; border: 0;"));
+    }
+
+    #[test]
+    fn sortable_list_renders_reduced_motion_outside_container_and_idle_transition_none() {
+        fn app() -> Element {
+            rsx! {
+                SortableList {
+                    len: 2,
+                    axis: Axis::Horizontal,
+                    handle: DragHandleMode::grip(),
+                    class: "my-list",
+                    render: move |ix| rsx! { span { "row-{ix}" } },
+                    on_sort: move |_| {},
+                }
+            }
+        }
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        let style_pos = html
+            .find("<style")
+            .expect("reduced-motion stylesheet rendered");
+        let list_pos = html
+            .find(r#"class="my-list""#)
+            .expect("list container rendered");
+        assert!(
+            style_pos < list_pos,
+            "reduced-motion <style> must render outside the list container: {html}"
+        );
+        assert!(
+            html.contains("transition: none;"),
+            "idle rows must use transition: none: {html}"
+        );
+        assert!(
+            !html.contains("width: 100%;"),
+            "horizontal grip rows must not emit width: 100%: {html}"
+        );
+    }
 }
 
 #[cfg(test)]
 mod pointer_target_tests {
     use super::*;
 
-    /// Three 40px rows stacked at y = 0, 40, 80.
     fn rows() -> HashMap<usize, Rect> {
         (0..3)
             .map(|i| (i, Rect::new(0.0, i as f64 * 40.0, 200.0, 40.0)))
@@ -967,13 +1706,10 @@ mod pointer_target_tests {
     #[test]
     fn adopts_a_row_only_past_its_midpoint() {
         let r = rows();
-        // dragging row 0 downward into row 1's top half: not yet crossed
         let t = pointer_target(&r, 0, None, Point::new(50.0, 45.0), Axis::Vertical);
         assert_eq!(t, None);
-        // past row 1's midpoint (y = 60): adopted
         let t = pointer_target(&r, 0, None, Point::new(50.0, 65.0), Axis::Vertical);
         assert_eq!(t, Some(1));
-        // dragging row 2 upward into row 1's bottom half: not yet crossed
         let t = pointer_target(&r, 2, None, Point::new(50.0, 75.0), Axis::Vertical);
         assert_eq!(t, None);
         let t = pointer_target(&r, 2, None, Point::new(50.0, 55.0), Axis::Vertical);
@@ -981,12 +1717,34 @@ mod pointer_target_tests {
     }
 
     #[test]
-    fn keeps_current_over_source_row_and_outside_all_rects() {
+    fn reversal_back_toward_source_requires_crossing_midpoint_in_return_direction() {
         let r = rows();
-        // hovering the source row keeps the previous target
+        // Dragging row 0 downward to row 2, then reversing upward into row 1 (y = 40..80):
+        // y = 75 is still below row 1's midpoint (60), so target stays 2 until crossing upward.
+        assert_eq!(
+            pointer_target(&r, 0, Some(2), Point::new(50.0, 75.0), Axis::Vertical),
+            Some(2)
+        );
+        assert_eq!(
+            pointer_target(&r, 0, Some(2), Point::new(50.0, 55.0), Axis::Vertical),
+            Some(1)
+        );
+        // Symmetric reversal: dragging row 2 upward to row 0, then reversing downward into row 1.
+        assert_eq!(
+            pointer_target(&r, 2, Some(0), Point::new(50.0, 45.0), Axis::Vertical),
+            Some(0)
+        );
+        assert_eq!(
+            pointer_target(&r, 2, Some(0), Point::new(50.0, 65.0), Axis::Vertical),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn clears_target_on_source_row_and_keeps_current_outside_all_rects() {
+        let r = rows();
         let t = pointer_target(&r, 0, Some(2), Point::new(50.0, 10.0), Axis::Vertical);
-        assert_eq!(t, Some(2));
-        // finger wandered off the list entirely: previous target survives
+        assert_eq!(t, None);
         let t = pointer_target(&r, 0, Some(2), Point::new(500.0, 500.0), Axis::Vertical);
         assert_eq!(t, Some(2));
     }
@@ -997,20 +1755,17 @@ mod pointer_target_tests {
             .map(|i| (i, Rect::new(i as f64 * 60.0, 0.0, 60.0, 40.0)))
             .collect();
         let t = pointer_target(&r, 0, None, Point::new(100.0, 20.0), Axis::Horizontal);
-        assert_eq!(t, Some(1)); // past x = 90 midpoint of tile 1
+        assert_eq!(t, Some(1));
     }
 
     #[test]
     fn list_bounds_covers_all_rows_and_excludes_outside() {
-        let r = rows(); // three 40px rows spanning y 0..120, x 0..200
+        let r = rows();
         let b = list_bounds(&r).unwrap();
         assert_eq!(b, Rect::new(0.0, 0.0, 200.0, 120.0));
-        // a release inside the span (even in a gap) is on the list
         assert!(b.contains(Point::new(50.0, 60.0)));
-        // a release well outside is not - the Drop arm cancels there
         assert!(!b.contains(Point::new(500.0, 500.0)));
         assert!(!b.contains(Point::new(50.0, 130.0)));
-        // no measured rows: no bounds
         assert_eq!(list_bounds(&HashMap::new()), None);
     }
 }
@@ -1022,9 +1777,9 @@ mod swap_tests {
     #[test]
     fn swap_exchanges_and_guards_bounds() {
         let mut v = vec![1, 2, 3, 4];
-        apply_swap(&mut v, SortEvent { from: 0, to: 3 });
+        apply_swap(&mut v, SortEvent::new(0, 3));
         assert_eq!(v, vec![4, 2, 3, 1]);
-        apply_swap(&mut v, SortEvent { from: 9, to: 0 });
+        apply_swap(&mut v, SortEvent::new(9, 0));
         assert_eq!(v, vec![4, 2, 3, 1]);
     }
 }
@@ -1033,15 +1788,11 @@ mod swap_tests {
 mod shift_rects_tests {
     use super::*;
 
-    /// Scroll tracking moves every cached base slot by exactly the
-    /// wrapper's movement, preserving sizes and relative spacing - which is
-    /// all `pointer_target`'s model needs to stay correct mid-scroll.
     #[test]
     fn shift_moves_all_slots_uniformly() {
         let mut rects: HashMap<usize, Rect> = (0..3)
             .map(|i| (i, Rect::new(10.0, i as f64 * 40.0, 200.0, 40.0)))
             .collect();
-        // Container scrolled down 130px: content moved up by 130.
         shift_rects(&mut rects, 0.0, -130.0);
         for i in 0..3 {
             assert_eq!(
@@ -1049,7 +1800,6 @@ mod shift_rects_tests {
                 Rect::new(10.0, i as f64 * 40.0 - 130.0, 200.0, 40.0)
             );
         }
-        // Pitch is preserved exactly.
         assert_eq!(slot_pitch(&rects, 1, Axis::Vertical), Some(40.0));
     }
 }
@@ -1078,6 +1828,121 @@ mod slot_pitch_tests {
         assert_eq!(slot_pitch(&rows, 0, Axis::Vertical), Some(42.0));
         assert_eq!(slot_pitch(&rows, 9, Axis::Vertical), None);
     }
+
+    #[test]
+    fn variable_width_last_item_uses_own_width_plus_gap() {
+        let tabs: HashMap<usize, Rect> = HashMap::from([
+            (0, Rect::new(0.0, 0.0, 100.0, 36.0)),
+            (1, Rect::new(108.0, 0.0, 60.0, 36.0)),
+            (2, Rect::new(176.0, 0.0, 140.0, 36.0)),
+        ]);
+
+        assert_eq!(slot_pitch(&tabs, 0, Axis::Horizontal), Some(108.0));
+        assert_eq!(slot_pitch(&tabs, 1, Axis::Horizontal), Some(68.0));
+        assert_eq!(slot_pitch(&tabs, 2, Axis::Horizontal), Some(148.0));
+    }
+
+    #[test]
+    fn rail_drag_delta_clamps_to_list_bounds_along_axis() {
+        let tabs: HashMap<usize, Rect> = HashMap::from([
+            (0, Rect::new(10.0, 0.0, 80.0, 36.0)),
+            (1, Rect::new(94.0, 0.0, 120.0, 36.0)),
+            (2, Rect::new(218.0, 0.0, 60.0, 36.0)),
+        ]);
+
+        // Unclamped middle move for tab 1 (bounds x = 10..278, tab 1 x = 94..214).
+        assert_eq!(
+            rail_drag_delta(
+                &tabs,
+                1,
+                Point::new(140.0, 18.0),
+                Point::new(165.0, 18.0),
+                Axis::Horizontal,
+            ),
+            25.0
+        );
+        // Clamped past right edge: 278 - 214 = 64.
+        assert_eq!(
+            rail_drag_delta(
+                &tabs,
+                1,
+                Point::new(140.0, 18.0),
+                Point::new(500.0, 18.0),
+                Axis::Horizontal,
+            ),
+            64.0
+        );
+        // Clamped past left edge: 10 - 94 = -84.
+        assert_eq!(
+            rail_drag_delta(
+                &tabs,
+                1,
+                Point::new(140.0, 18.0),
+                Point::new(-50.0, 18.0),
+                Axis::Horizontal,
+            ),
+            -84.0
+        );
+        // First tab cannot drag left past rail start.
+        assert_eq!(
+            rail_drag_delta(
+                &tabs,
+                0,
+                Point::new(40.0, 18.0),
+                Point::new(10.0, 18.0),
+                Axis::Horizontal,
+            ),
+            0.0
+        );
+        // Non-finite coordinates fall back safely to 0.
+        assert_eq!(
+            rail_drag_delta(
+                &tabs,
+                1,
+                Point::new(140.0, 18.0),
+                Point::new(f64::NAN, 18.0),
+                Axis::Horizontal,
+            ),
+            0.0
+        );
+
+        let rows: HashMap<usize, Rect> = HashMap::from([
+            (0, Rect::new(0.0, 20.0, 200.0, 40.0)),
+            (1, Rect::new(0.0, 68.0, 200.0, 50.0)),
+            (2, Rect::new(0.0, 126.0, 200.0, 40.0)),
+        ]);
+        // Vertical bounds y = 20..166, row 1 y = 68..118 -> min = -48, max = 48.
+        assert_eq!(
+            rail_drag_delta(
+                &rows,
+                1,
+                Point::new(100.0, 90.0),
+                Point::new(100.0, 110.0),
+                Axis::Vertical,
+            ),
+            20.0
+        );
+        assert_eq!(
+            rail_drag_delta(
+                &rows,
+                1,
+                Point::new(100.0, 90.0),
+                Point::new(100.0, 300.0),
+                Axis::Vertical,
+            ),
+            48.0
+        );
+        assert_eq!(
+            rail_drag_delta(
+                &rows,
+                1,
+                Point::new(100.0, 90.0),
+                Point::new(100.0, -50.0),
+                Axis::Vertical,
+            ),
+            -48.0
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1086,17 +1951,51 @@ mod displacement_tests {
 
     #[test]
     fn displacement_moves_source_to_target_and_neighbors_aside() {
-        // dragging row 1 down over row 3, rows are 40px:
-        // source travels +2 slots; rows 2..=3 shift up into the freed space
         let d: Vec<f64> = (0..5).map(|ix| displacement(ix, 1, 3, 40.0)).collect();
         assert_eq!(d, vec![0.0, 80.0, -40.0, -40.0, 0.0]);
-        // dragging row 3 up over row 1: source travels -2 slots
         let d: Vec<f64> = (0..5).map(|ix| displacement(ix, 3, 1, 40.0)).collect();
         assert_eq!(d, vec![0.0, 40.0, 40.0, -80.0, 0.0]);
-        // hovering the source itself: nothing moves
         assert!((0..5).all(|ix| displacement(ix, 2, 2, 40.0) == 0.0));
-        // slot occupancy is conserved: offsets sum to zero
         let sum: f64 = (0..5).map(|ix| displacement(ix, 1, 3, 40.0)).sum();
         assert_eq!(sum, 0.0);
+    }
+}
+
+#[cfg(test)]
+mod settle_tests {
+    use super::*;
+
+    #[test]
+    fn settle_destination_aligns_variable_height_rows_flush() {
+        let r0 = Rect::new(10.0, 0.0, 200.0, 40.0);
+        let r1 = Rect::new(10.0, 48.0, 200.0, 80.0);
+
+        assert_eq!(
+            settle_destination(r0, r1, 0, 1, Axis::Vertical),
+            Point::new(10.0, 88.0)
+        );
+        assert_eq!(
+            settle_destination(r1, r0, 1, 0, Axis::Vertical),
+            Point::new(10.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn settle_overlay_style_transitions_from_zero_to_delta() {
+        let mut s = SortSettle {
+            index: 2,
+            from: Point::new(12.0, 40.0),
+            delta: Point::new(-12.0, 64.0),
+            rect: Rect::new(0.0, 0.0, 300.0, 44.0),
+            playing: false,
+            generation: 1,
+        };
+        let initial = sort_settle_overlay_style(s, Duration::from_millis(200));
+        assert!(initial.contains("transform: translate(0px, 0px);"));
+        assert!(initial.contains("transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);"));
+
+        s.playing = true;
+        let playing = sort_settle_overlay_style(s, Duration::from_millis(200));
+        assert!(playing.contains("transform: translate(-12px, 64px);"));
     }
 }

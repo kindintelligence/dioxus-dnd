@@ -4,6 +4,8 @@ use std::rc::Rc;
 
 use dioxus::prelude::*;
 
+use super::types::ZoneId;
+
 /// A phrase taking two names (the zone, then its parent).
 pub type TwoNamePhrase = Rc<dyn Fn(&str, &str) -> String>;
 
@@ -33,9 +35,8 @@ pub struct DndStrings {
     pub cancelled: Rc<dyn Fn() -> String>,
     /// Fallback name for a draggable with no `label`.
     pub item: Rc<dyn Fn() -> String>,
-    /// Fallback name for a zone with no `label`. Receives the zone id's
-    /// number.
-    pub zone: Rc<dyn Fn(u64) -> String>,
+    /// Fallback name for a zone with no `label`. Receives the [`ZoneId`].
+    pub zone: Rc<dyn Fn(ZoneId) -> String>,
     /// `ReorderButtons`: the up button's `aria-label`. Receives the row's
     /// name.
     pub move_up: Rc<dyn Fn(&str) -> String>,
@@ -45,8 +46,7 @@ pub struct DndStrings {
     /// `ReorderButtons`: fallback name for a row with no `label`. Receives
     /// the 1-based row number.
     pub row: Rc<dyn Fn(usize) -> String>,
-    /// `SelectionCount`: the badge text. Receives how many items are in
-    /// flight - your chance at real plural rules.
+    /// `SelectionCount`: the badge text. Receives the count of in-flight items.
     pub selection_count: Rc<dyn Fn(usize) -> String>,
 }
 
@@ -84,8 +84,8 @@ impl std::fmt::Debug for DndStrings {
 
 /// The subtree's [`DndStrings`], or the English defaults when no ancestor
 /// provided one. Captured once per component instance - localize by having
-/// the provided closures read your locale state, not by re-providing the
-/// struct. Public so custom components voice themselves consistently.
+/// the provided closures read your locale state, not by re-providing the struct.
+#[must_use]
 pub fn use_dnd_strings() -> DndStrings {
     use_hook(|| try_consume_context::<DndStrings>().unwrap_or_default())
 }
@@ -94,8 +94,7 @@ pub fn use_dnd_strings() -> DndStrings {
 mod tests {
     use super::*;
 
-    /// The built-in English, pinned - these are user-facing contracts apps
-    /// may key translations off.
+    // Pinned: apps may key translations off the built-in English strings.
     #[test]
     fn english_defaults() {
         let s = DndStrings::default();
@@ -111,7 +110,7 @@ mod tests {
         assert_eq!((s.dropped_in)("Done"), "Dropped in Done.");
         assert_eq!((s.cancelled)(), "Drag cancelled.");
         assert_eq!((s.item)(), "item");
-        assert_eq!((s.zone)(7), "zone 7");
+        assert_eq!((s.zone)(ZoneId(7)), "zone 7");
         assert_eq!((s.move_up)("Draft"), "Move Draft up");
         assert_eq!((s.move_down)("Draft"), "Move Draft down");
         assert_eq!((s.row)(3), "item 3");

@@ -1,5 +1,5 @@
-//! Internal pointer-session completion: commit a result before receiver
-//! code, then notify the originating source exactly once.
+//! Pointer-session completion: commit a result before receiver code runs,
+//! then notify the originating source exactly once.
 
 use dioxus::prelude::*;
 
@@ -7,23 +7,48 @@ use super::monitor::CancelReason;
 use super::state::{DndContext, DragIdentity, DragPhase, DragStart};
 use super::types::{DragId, DragSessionId, DropEffect, Point, ZoneId};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DragCompletion {
+/// Terminal outcome reported to a drag source when its gesture ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum DragCompletion {
+    /// A drop target accepted the payload.
     Dropped,
+    /// The drag ended without a drop.
     Cancelled(CancelReason),
 }
 
 impl DragCompletion {
-    pub(crate) fn dropped(self) -> bool {
+    #[must_use]
+    pub const fn is_dropped(self) -> bool {
         matches!(self, Self::Dropped)
     }
+
+    #[must_use]
+    pub const fn cancel_reason(self) -> Option<CancelReason> {
+        match self {
+            Self::Dropped => None,
+            Self::Cancelled(reason) => Some(reason),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum StartPrep {
+    Ready,
+    Preempted,
+}
+
+#[derive(Clone, Copy)]
+enum CompletionStatus {
+    Pending,
+    Committed(DragCompletion),
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct SourceCompletion {
     id: DragSessionId,
-    callback: Callback<bool>,
-    committed: Option<bool>,
+    callback: Callback<DragCompletion>,
+    status: CompletionStatus,
 }
 
 impl<T: Clone + 'static> DndContext<T> {
@@ -35,7 +60,7 @@ impl<T: Clone + 'static> DndContext<T> {
         pointer: Point,
         grab: Point,
         effect: DropEffect,
-        callback: Callback<bool>,
+        callback: Callback<DragCompletion>,
     ) -> DragSessionId {
         self.start_tracked_with_metadata(
             DragId::auto(),
@@ -47,59 +72,57 @@ impl<T: Clone + 'static> DndContext<T> {
         )
     }
 
-    /// Begin a tracked pointer drag with its complete initial monitor
-    /// snapshot. The session, pointer kind, and any press-time source rect
-    /// are installed before `Started` is emitted.
+    /// Begin a tracked pointer drag with full initial metadata installed before
+    /// `Started` is emitted.
     pub(crate) fn start_tracked_with_metadata(
         &mut self,
         drag_id: DragId,
         start: DragStart<T>,
-        callback: Callback<bool>,
+        callback: Callback<DragCompletion>,
     ) -> DragSessionId {
         let id = DragSessionId::auto();
-        if !self.prepare_start() {
-            // The cancellation boundary synchronously started a replacement.
-            // This attempted source promoted but never owned shared state, so
-            // retire its local gesture without touching the replacement.
-            callback.call(false);
+        if self.prepare_start() == StartPrep::Preempted {
+            // Cancellation synchronously started a replacement; retire this source locally.
+            callback.call(DragCompletion::Cancelled(CancelReason::Replaced));
             return id;
         }
         let mut completion = self.runtime.completion;
         completion.set(Some(SourceCompletion {
             id,
             callback,
-            committed: None,
+            status: CompletionStatus::Pending,
         }));
         self.start_with_metadata(DragIdentity::Explicit(drag_id), Some(id), start);
-        // A monitor may synchronously start a replacement from `Started`.
-        // Do not leave this source generation claiming that replacement.
-        if self.drag_session_id() != Some(id) && self.active_session() == Some(id) {
+        // Retire this session if a `Started` monitor synchronously replaced the drag.
+        if self.drag_session_id_peek() != Some(id) && self.active_session() == Some(id) {
             self.cancel_session(id, CancelReason::Replaced);
         }
         id
     }
 
-    /// Retire the current drag before a start. Returns false when cancellation
-    /// user code synchronously started a replacement, which owns the context
-    /// and must not be overwritten by the outer start operation.
-    pub(super) fn prepare_start(&mut self) -> bool {
+    /// Retire the active drag before starting a new one. Returns `Preempted` if
+    /// cancellation synchronously started a replacement that must not be clobbered.
+    pub(super) fn prepare_start(&mut self) -> StartPrep {
         if let Some(previous) = self.active_session() {
             self.cancel_session(previous, CancelReason::Replaced);
-        } else if self.dragging() {
+        } else if self.phase_peek() == DragPhase::Dragging {
             self.cancel_state(CancelReason::Replaced);
         } else if self.phase_peek() == DragPhase::Settling {
-            // A completed drop owns its terminal outcome already. Starting a
-            // replacement may interrupt only the visual glide.
+            // Drop already completed; interrupt only the visual settle glide.
             self.finish_settle();
         }
-        self.active_session().is_none() && !self.dragging()
+        if self.active_session().is_none() && self.phase_peek() != DragPhase::Dragging {
+            StartPrep::Ready
+        } else {
+            StartPrep::Preempted
+        }
     }
 
     /// Current pointer-gesture generation, if the source registered one.
     pub(crate) fn active_session(&self) -> Option<DragSessionId> {
         self.runtime
             .completion
-            .try_peek()
+            .try_read()
             .ok()?
             .as_ref()
             .map(|completion| completion.id)
@@ -109,30 +132,34 @@ impl<T: Clone + 'static> DndContext<T> {
         self.active_session() == Some(id)
     }
 
-    pub(crate) fn session_result(&self, id: DragSessionId) -> Option<bool> {
-        self.runtime
+    pub(crate) fn session_result(&self, id: DragSessionId) -> Option<DragCompletion> {
+        let completion = self
+            .runtime
             .completion
-            .try_peek()
+            .try_read()
             .ok()?
-            .as_ref()
-            .filter(|completion| completion.id == id)?
-            .committed
+            .filter(|completion| completion.id == id)?;
+        match completion.status {
+            CompletionStatus::Pending => None,
+            CompletionStatus::Committed(result) => Some(result),
+        }
     }
 
-    /// Commit the result before receiver user code runs, without firing the
-    /// public source callback yet. If receiver code unmounts the source, its
-    /// cleanup finalizes this committed result instead of changing it.
-    pub(crate) fn commit_source(&mut self, id: DragSessionId, dropped: bool) -> bool {
+    /// Commit outcome before receiver callbacks run so a synchronous unmount
+    /// finalizes this result instead of cancelling it.
+    pub(crate) fn commit_source(&mut self, id: DragSessionId, result: DragCompletion) -> bool {
         if self.active_session() != Some(id) {
             return false;
         }
         let mut slot = self.runtime.completion;
-        let mut completion = slot.write();
+        let Ok(mut completion) = slot.try_write() else {
+            return false;
+        };
         let Some(completion) = completion.as_mut() else {
             return false;
         };
-        if completion.committed.is_none() {
-            completion.committed = Some(dropped);
+        if matches!(completion.status, CompletionStatus::Pending) {
+            completion.status = CompletionStatus::Committed(result);
         }
         true
     }
@@ -142,16 +169,21 @@ impl<T: Clone + 'static> DndContext<T> {
         let Some(result) = self.session_result(id) else {
             return false;
         };
-        let Some(completion) = self.runtime.completion.take() else {
+        let completion = self
+            .runtime
+            .completion
+            .try_write()
+            .ok()
+            .and_then(|mut slot| slot.take());
+        let Some(completion) = completion else {
             return false;
         };
         completion.callback.call(result);
         true
     }
 
-    /// Commit and immediately notify the source.
-    pub(crate) fn finish_source(&mut self, id: DragSessionId, dropped: bool) -> bool {
-        if !self.commit_source(id, dropped) {
+    pub(crate) fn finish_source(&mut self, id: DragSessionId, result: DragCompletion) -> bool {
+        if !self.commit_source(id, result) {
             return false;
         }
         self.finalize_source(id)
@@ -164,23 +196,28 @@ impl<T: Clone + 'static> DndContext<T> {
         }
         if self.session_result(id).is_none() {
             self.cancel_state(reason);
-            self.commit_source(id, false);
+            self.commit_source(id, DragCompletion::Cancelled(reason));
         }
         self.finalize_source(id)
     }
 
-    /// Retire a source generation without calling back into a runtime that
-    /// is already being torn down. Built-in sources cancel from their own
-    /// cleanup first; this is the provider/window-close safety net for a
-    /// custom source that omitted equivalent cleanup.
+    /// Cancel a session during teardown without invoking its source callback
+    /// (safety net when a source did not cancel itself).
     pub(crate) fn abandon_session(&mut self, id: DragSessionId, reason: CancelReason) -> bool {
         if !self.is_session(id) {
             return false;
         }
-        if self.session_result(id).is_none() {
+        let should_cancel = self.session_result(id).is_none();
+        // Detach before `cancel_state` emits so a reentrant replacement drag
+        // neither invokes this dead callback nor gets its own completion cleared.
+        if let Ok(mut slot) = self.runtime.completion.try_write() {
+            if slot.as_ref().is_some_and(|c| c.id == id) {
+                *slot = None;
+            }
+        }
+        if should_cancel {
             self.cancel_state(reason);
         }
-        self.runtime.completion.take();
         true
     }
 }
@@ -195,9 +232,9 @@ mod tests {
 
     thread_local! {
         static CONTEXT: RefCell<Option<DndContext<String>>> = const { RefCell::new(None) };
-        static CALLBACK: RefCell<Option<Callback<bool>>> = const { RefCell::new(None) };
-        static REPLACEMENT_CALLBACK: RefCell<Option<Callback<bool>>> = const { RefCell::new(None) };
-        static COMPLETIONS: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
+        static CALLBACK: RefCell<Option<Callback<DragCompletion>>> = const { RefCell::new(None) };
+        static REPLACEMENT_CALLBACK: RefCell<Option<Callback<DragCompletion>>> = const { RefCell::new(None) };
+        static COMPLETIONS: RefCell<Vec<DragCompletion>> = const { RefCell::new(Vec::new()) };
     }
 
     fn probe() -> Element {
@@ -205,9 +242,9 @@ mod tests {
         let announcement = use_signal(String::new);
         let context = use_hook(|| DndContext::from_parts(state, announcement));
         let callback =
-            use_callback(|dropped| COMPLETIONS.with_borrow_mut(|calls| calls.push(dropped)));
-        let replacement_callback = use_callback(|dropped: bool| {
-            assert!(!dropped);
+            use_callback(|result| COMPLETIONS.with_borrow_mut(|calls| calls.push(result)));
+        let replacement_callback = use_callback(|result: DragCompletion| {
+            assert!(!result.is_dropped());
             CONTEXT.with_borrow_mut(|slot| {
                 slot.as_mut().expect("probe context").start_with_id(
                     DragId(777),
@@ -225,11 +262,11 @@ mod tests {
         CONTEXT.with_borrow(|slot| slot.expect("probe context"))
     }
 
-    fn completion_callback() -> Callback<bool> {
+    fn completion_callback() -> Callback<DragCompletion> {
         CALLBACK.with_borrow(|slot| slot.expect("probe callback"))
     }
 
-    fn replacement_callback() -> Callback<bool> {
+    fn replacement_callback() -> Callback<DragCompletion> {
         REPLACEMENT_CALLBACK.with_borrow(|slot| slot.expect("replacement callback"))
     }
 
@@ -252,10 +289,10 @@ mod tests {
         });
         dom.in_runtime(|| {
             assert!(dnd.take().is_some());
-            assert!(dnd.finish_source(first, true));
-            assert!(!dnd.finish_source(first, false));
+            assert!(dnd.finish_source(first, DragCompletion::Dropped));
+            assert!(!dnd.finish_source(first, DragCompletion::Cancelled(CancelReason::User)));
         });
-        COMPLETIONS.with_borrow(|calls| assert_eq!(calls.as_slice(), &[true]));
+        COMPLETIONS.with_borrow(|calls| assert_eq!(calls.as_slice(), &[DragCompletion::Dropped]));
 
         let second = dom.in_runtime(|| {
             dnd.start_tracked(
@@ -269,13 +306,21 @@ mod tests {
         });
         dom.in_runtime(|| {
             assert!(
-                !dnd.finish_source(first, true),
+                !dnd.finish_source(first, DragCompletion::Dropped),
                 "stale generation completed"
             );
             assert!(dnd.cancel_session(second, CancelReason::User));
             assert!(!dnd.cancel_session(second, CancelReason::User));
         });
-        COMPLETIONS.with_borrow(|calls| assert_eq!(calls.as_slice(), &[true, false]));
+        COMPLETIONS.with_borrow(|calls| {
+            assert_eq!(
+                calls.as_slice(),
+                &[
+                    DragCompletion::Dropped,
+                    DragCompletion::Cancelled(CancelReason::User)
+                ]
+            )
+        });
     }
 
     #[test]
@@ -298,14 +343,14 @@ mod tests {
             assert!(dnd
                 .take_settling(Rect::new(100.0, 100.0, 40.0, 40.0))
                 .is_some());
-            assert!(dnd.finish_source(session, true));
+            assert!(dnd.finish_source(session, DragCompletion::Dropped));
             assert!(!dnd.dragging());
             assert!(dnd.settling().is_some());
             assert_eq!(dnd.payload().as_deref(), Some("card"));
             dnd.finish_settle();
             assert!(dnd.payload().is_none());
         });
-        COMPLETIONS.with_borrow(|calls| assert_eq!(calls.as_slice(), &[true]));
+        COMPLETIONS.with_borrow(|calls| assert_eq!(calls.as_slice(), &[DragCompletion::Dropped]));
     }
 
     #[test]
@@ -353,15 +398,65 @@ mod tests {
         });
         dom.in_runtime(|| {
             assert!(dnd.take().is_some());
-            assert!(dnd.commit_source(session, true));
+            assert!(dnd.commit_source(session, DragCompletion::Dropped));
         });
         COMPLETIONS.with_borrow(|calls| assert!(calls.is_empty()));
 
-        // This is what Draggable's cleanup calls if receiver user code
-        // synchronously removes the source. It must finalize the committed
-        // success, not overwrite it with cancellation.
         dom.in_runtime(|| assert!(dnd.cancel_session(session, CancelReason::SourceUnmounted)));
-        COMPLETIONS.with_borrow(|calls| assert_eq!(calls.as_slice(), &[true]));
+        COMPLETIONS.with_borrow(|calls| assert_eq!(calls.as_slice(), &[DragCompletion::Dropped]));
         dom.in_runtime(|| assert!(!dnd.finalize_source(session)));
+    }
+
+    #[test]
+    fn abandon_session_preserves_monitor_started_replacement_completion() {
+        COMPLETIONS.with_borrow_mut(|calls| calls.clear());
+        let mut dom = VirtualDom::new(probe);
+        dom.rebuild_in_place();
+        let mut dnd = context();
+
+        let replacement_session = std::rc::Rc::new(std::cell::Cell::new(None::<DragSessionId>));
+        let monitor_replacement = replacement_session.clone();
+        let monitor_id = dom.in_scope(ScopeId::APP, || {
+            let mut monitor_dnd = dnd;
+            let cb = completion_callback();
+            let monitor_cb = Callback::new(move |event: crate::core::DndEvent<String>| {
+                if matches!(event, crate::core::DndEvent::Cancelled { .. })
+                    && monitor_replacement.get().is_none()
+                {
+                    let id = monitor_dnd.start_tracked(
+                        "replacement".into(),
+                        None,
+                        Point::new(5.0, 5.0),
+                        Point::default(),
+                        DropEffect::Move,
+                        cb,
+                    );
+                    monitor_replacement.set(Some(id));
+                }
+            });
+            dnd.monitor_mut().subscribe(monitor_cb)
+        });
+
+        let first = dom.in_runtime(|| {
+            dnd.start_tracked(
+                "first".into(),
+                None,
+                Point::new(1.0, 1.0),
+                Point::default(),
+                DropEffect::Move,
+                completion_callback(),
+            )
+        });
+        dom.in_runtime(|| {
+            assert!(dnd.abandon_session(first, CancelReason::SourceUnmounted));
+            let replacement = replacement_session.get().expect("replacement started");
+            assert!(dnd.is_session(replacement));
+            assert!(dnd.dragging());
+            assert_eq!(dnd.payload().as_deref(), Some("replacement"));
+            assert!(dnd.take().is_some());
+            assert!(dnd.finish_source(replacement, DragCompletion::Dropped));
+            dnd.monitor_mut().unsubscribe(monitor_id);
+        });
+        COMPLETIONS.with_borrow(|calls| assert_eq!(calls.as_slice(), &[DragCompletion::Dropped]));
     }
 }

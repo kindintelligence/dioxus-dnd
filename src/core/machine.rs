@@ -1,33 +1,37 @@
-//! A formal state machine for pointer-driven drag gestures.
-//!
-//! The lifecycle every synthesized drag goes through - press, threshold
-//! promotion, tracking, release or abort - is modeled here as a pure
-//! transition function over explicit states and events, so every edge
-//! (stray pointer ids, release before the threshold, cancellation mid-drag)
-//! is an exhaustive match arm with a test, not an ad-hoc `if`.
-//!
-//! [`crate::core::Draggable`] drives this machine; you can drive it yourself
-//! to build custom pointer interactions with the same rigor:
+//! Pure state machine for pointer-driven drag gestures (press, threshold
+//! promotion, tracking, release, and abort).
 //!
 //! ```rust
-//! use dioxus_dnd::core::{transition, GestureEffect, GesturePhase, GestureEvent, Point};
+//! use dioxus_dnd::core::{
+//!     transition, GestureEffect, GestureEvent, GesturePhase, Point, PointerId,
+//! };
 //!
 //! let mut phase = GesturePhase::Idle;
-//! let (next, fx) = transition(phase, GestureEvent::Down { at: Point::new(10.0, 10.0), pointer_id: 1 }, 8.0);
+//! let (next, fx) = transition(
+//!     phase,
+//!     GestureEvent::Down { at: Point::new(10.0, 10.0), pointer_id: PointerId(1) },
+//!     8.0,
+//! );
 //! phase = next;
-//! assert_eq!(fx, GestureEffect::None); // pressed, not yet a drag
+//! assert_eq!(fx, GestureEffect::None);
 //!
-//! let (next, fx) = transition(phase, GestureEvent::Move { at: Point::new(30.0, 10.0), pointer_id: 1 }, 8.0);
-//! assert!(matches!(fx, GestureEffect::Begin { .. })); // crossed the threshold
+//! let (next, fx) = transition(
+//!     phase,
+//!     GestureEvent::Move { at: Point::new(30.0, 10.0), pointer_id: PointerId(1) },
+//!     8.0,
+//! );
+//! assert!(matches!(fx, GestureEffect::Begin { .. }));
 //! # let _ = next;
 //! ```
 
-use super::types::Point;
+use super::types::{Point, PointerId};
 
 /// Where a pointer gesture currently stands.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub enum GesturePhase {
     /// No interaction in progress.
+    #[default]
     Idle,
     /// Pointer is down on a draggable but hasn't traveled past the
     /// threshold - could still resolve as a tap.
@@ -35,63 +39,53 @@ pub enum GesturePhase {
         /// Where the press started (client coordinates).
         origin: Point,
         /// The pointer that owns this gesture.
-        pointer_id: i32,
+        pointer_id: PointerId,
     },
     /// An active drag.
     Dragging {
         /// Where the press started.
         origin: Point,
         /// The pointer that owns this gesture.
-        pointer_id: i32,
+        pointer_id: PointerId,
     },
 }
 
-/// An input to the machine.
-///
-/// Non-exhaustive because the gesture vocabulary provably grows (`Hold`
-/// arrived in 2.5); feed events in freely, but never match this
-/// exhaustively - treat unknown inputs as inert, like the machine does.
+/// Input event for [`transition`] and [`transition_with`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum GestureEvent {
     /// Pointer pressed.
-    Down { at: Point, pointer_id: i32 },
+    Down { at: Point, pointer_id: PointerId },
     /// Pointer moved.
-    Move { at: Point, pointer_id: i32 },
+    Move { at: Point, pointer_id: PointerId },
     /// Pointer released.
-    Up { at: Point, pointer_id: i32 },
-    /// The press's hold timer elapsed while the pointer stayed put: a
-    /// long-press. Promotes a matching [`GesturePhase::Pressed`] straight to
-    /// a drag; inert in every other phase, so a stale timer firing after the
-    /// gesture already resolved is harmless.
-    Hold { pointer_id: i32 },
+    Up { at: Point, pointer_id: PointerId },
+    /// Hold timer elapsed: promotes a matching [`GesturePhase::Pressed`] to a
+    /// drag; inert in all other phases.
+    Hold { pointer_id: PointerId },
     /// The platform cancelled the gesture (`pointercancel`).
     Cancel,
 }
 
-/// How a press gets promoted to a drag - the policy half of the touch
-/// auto-sensor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// How a [`GesturePhase::Pressed`] gesture promotes to a drag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
 pub enum Promotion {
-    /// Travel in any direction past the threshold begins the drag. The right
-    /// policy for mouse and pen, and for touch surfaces that own every
-    /// gesture (`touch-action: none`).
+    /// Any travel past the threshold promotes (mouse, pen, `touch-action: none`).
     #[default]
     Distance,
-    /// Touch sharing the viewport with native vertical scrolling
-    /// (`touch-action: pan-y`): a [`GestureEvent::Hold`] or a
-    /// sideways-dominant pull (|dx| > |dy|) past the threshold begins the
-    /// drag, while a vertical-dominant pull resolves the press as scroll
-    /// intent - the machine returns to `Idle` and the browser's pan takes
-    /// the gesture (an exact diagonal counts as scroll).
+    /// Promotes on [`GestureEvent::Hold`] or sideways travel (`|dx| > |dy|`);
+    /// vertical or diagonal travel returns to `Idle` for native scroll.
     HoldOrSideways,
 }
 
 /// What the caller should do after a transition.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub enum GestureEffect {
     /// Nothing - including events from foreign pointer ids, which the
     /// machine deliberately ignores.
+    #[default]
     None,
     /// The threshold was crossed: begin the drag. `origin` is where the
     /// press started (use it for the grab offset), `at` is the current
@@ -107,11 +101,9 @@ pub enum GestureEffect {
     Abort,
 }
 
-/// Advance the machine with the default [`Promotion::Distance`] policy.
-/// Pure: same inputs, same outputs, no side effects.
-///
-/// `threshold` is the travel distance (CSS px) that promotes a press to a
-/// drag; releases inside it resolve as [`GestureEffect::Tap`].
+/// Pure transition under [`Promotion::Distance`]; `threshold` is travel
+/// distance in CSS px (shorter releases yield [`GestureEffect::Tap`]).
+#[must_use]
 pub fn transition(
     phase: GesturePhase,
     event: GestureEvent,
@@ -120,11 +112,9 @@ pub fn transition(
     transition_with(phase, event, threshold, Promotion::Distance)
 }
 
-/// Advance the machine under an explicit [`Promotion`] policy. Pure: same
-/// inputs, same outputs, no side effects.
-///
-/// The policy only shapes how a [`GesturePhase::Pressed`] press becomes a
-/// drag; everything after `Begin` is policy-independent.
+/// Pure transition under an explicit [`Promotion`] policy (applies only
+/// while [`GesturePhase::Pressed`]).
+#[must_use]
 pub fn transition_with(
     phase: GesturePhase,
     event: GestureEvent,
@@ -155,27 +145,26 @@ pub fn transition_with(
             },
         ) if pid == pointer_id => {
             let d = at - origin;
-            if (d.x * d.x + d.y * d.y).sqrt() >= threshold {
+            let dist = origin.distance_to(at);
+            if dist >= threshold {
                 match promotion {
                     Promotion::Distance => {
                         (P::Dragging { origin, pointer_id }, Fx::Begin { origin, at })
                     }
+                    Promotion::HoldOrSideways if dist == 0.0 => {
+                        (P::Pressed { origin, pointer_id }, Fx::None)
+                    }
                     Promotion::HoldOrSideways if d.x.abs() > d.y.abs() => {
                         (P::Dragging { origin, pointer_id }, Fx::Begin { origin, at })
                     }
-                    // Vertical-dominant travel is scroll intent: yield the
-                    // gesture. The browser pan (when the surface can scroll)
-                    // arrives as `pointercancel`, which finds Idle and stays
-                    // silent.
+                    // Vertical/diagonal travel yields to native scroll (later pointercancel hits Idle).
                     Promotion::HoldOrSideways => (P::Idle, Fx::None),
                 }
             } else {
                 (P::Pressed { origin, pointer_id }, Fx::None)
             }
         }
-        // A long-press is a promotion regardless of policy: drivers that
-        // never arm a timer simply never feed `Hold`. The drag begins at the
-        // press origin, so the grab offset is exactly where the finger sat.
+        // Hold promotes regardless of policy; drag starts at press origin.
         (P::Pressed { origin, pointer_id }, GestureEvent::Hold { pointer_id: pid })
             if pid == pointer_id =>
         {
@@ -213,8 +202,6 @@ pub fn transition_with(
         (P::Idle, GestureEvent::Cancel) => (P::Idle, Fx::None),
 
         // --- everything else is deliberately inert -------------------------
-        // Foreign pointer ids, moves/ups while idle: ignored, not errors -
-        // browsers deliver stray events and a UI library shrugs them off.
         (p, _) => (p, Fx::None),
     }
 }
@@ -228,19 +215,19 @@ mod tests {
     fn down(x: f64, y: f64, pid: i32) -> GestureEvent {
         GestureEvent::Down {
             at: Point::new(x, y),
-            pointer_id: pid,
+            pointer_id: PointerId(pid),
         }
     }
     fn mv(x: f64, y: f64, pid: i32) -> GestureEvent {
         GestureEvent::Move {
             at: Point::new(x, y),
-            pointer_id: pid,
+            pointer_id: PointerId(pid),
         }
     }
     fn up(x: f64, y: f64, pid: i32) -> GestureEvent {
         GestureEvent::Up {
             at: Point::new(x, y),
-            pointer_id: pid,
+            pointer_id: PointerId(pid),
         }
     }
 
@@ -249,12 +236,10 @@ mod tests {
         let (p, fx) = transition(GesturePhase::Idle, down(0.0, 0.0, 1), T);
         assert_eq!(fx, GestureEffect::None);
 
-        // sub-threshold wiggle stays pressed
         let (p, fx) = transition(p, mv(3.0, 3.0, 1), T);
         assert!(matches!(p, GesturePhase::Pressed { .. }));
         assert_eq!(fx, GestureEffect::None);
 
-        // crossing the threshold begins the drag with the press origin
         let (p, fx) = transition(p, mv(10.0, 0.0, 1), T);
         assert_eq!(
             fx,
@@ -293,27 +278,29 @@ mod tests {
     #[test]
     fn foreign_pointer_ids_are_ignored() {
         let (p, _) = transition(GesturePhase::Idle, down(0.0, 0.0, 1), T);
-        // a second finger moves and lifts: gesture unaffected
         let (p, fx) = transition(p, mv(100.0, 100.0, 2), T);
         assert!(matches!(p, GesturePhase::Pressed { .. }));
         assert_eq!(fx, GestureEffect::None);
         let (p, fx) = transition(p, up(100.0, 100.0, 2), T);
         assert!(matches!(p, GesturePhase::Pressed { .. }));
         assert_eq!(fx, GestureEffect::None);
-        // a second finger pressing doesn't steal ownership
         let (p, fx) = transition(p, down(50.0, 50.0, 2), T);
-        assert!(matches!(p, GesturePhase::Pressed { pointer_id: 1, .. }));
+        assert!(matches!(
+            p,
+            GesturePhase::Pressed {
+                pointer_id: PointerId(1),
+                ..
+            }
+        ));
         assert_eq!(fx, GestureEffect::None);
     }
 
     #[test]
     fn cancel_paths() {
-        // cancel mid-drag aborts
         let (p, _) = transition(GesturePhase::Idle, down(0.0, 0.0, 1), T);
         let (p, _) = transition(p, mv(20.0, 0.0, 1), T);
         let (p, fx) = transition(p, GestureEvent::Cancel, T);
         assert_eq!((p, fx), (GesturePhase::Idle, GestureEffect::Abort));
-        // cancel while merely pressed is silent
         let (p, _) = transition(GesturePhase::Idle, down(0.0, 0.0, 1), T);
         let (p, fx) = transition(p, GestureEvent::Cancel, T);
         assert_eq!((p, fx), (GesturePhase::Idle, GestureEffect::None));
@@ -335,7 +322,9 @@ mod tests {
     }
 
     fn hold(pid: i32) -> GestureEvent {
-        GestureEvent::Hold { pointer_id: pid }
+        GestureEvent::Hold {
+            pointer_id: PointerId(pid),
+        }
     }
 
     fn step_auto(p: GesturePhase, ev: GestureEvent) -> (GesturePhase, GestureEffect) {
@@ -354,7 +343,6 @@ mod tests {
                 at: Point::new(5.0, 5.0)
             }
         );
-        // and the drag then tracks normally
         let (_, fx) = step_auto(p, mv(5.0, 40.0, 1));
         assert_eq!(
             fx,
@@ -366,20 +354,15 @@ mod tests {
 
     #[test]
     fn stale_or_foreign_hold_is_inert() {
-        // foreign pointer id while pressed
         let (p, _) = step_auto(GesturePhase::Idle, down(0.0, 0.0, 1));
         let (p2, fx) = step_auto(p, hold(2));
         assert_eq!((p2, fx), (p, GestureEffect::None));
-        // firing while idle (gesture already resolved)
         let (p, fx) = step_auto(GesturePhase::Idle, hold(1));
         assert_eq!((p, fx), (GesturePhase::Idle, GestureEffect::None));
-        // firing mid-drag changes nothing
         let (p, _) = step_auto(GesturePhase::Idle, down(0.0, 0.0, 1));
         let (p, _) = step_auto(p, hold(1));
         let (p2, fx) = step_auto(p, hold(1));
         assert_eq!((p2, fx), (p, GestureEffect::None));
-        // hold under the Distance policy still promotes - the policy shapes
-        // Move promotion only, and Distance drivers never feed Hold anyway
         let (p, _) = transition(GesturePhase::Idle, down(0.0, 0.0, 1), T);
         let (_, fx) = transition(p, hold(1), T);
         assert!(matches!(fx, GestureEffect::Begin { .. }));
@@ -401,14 +384,11 @@ mod tests {
     #[test]
     fn vertical_pull_yields_to_scroll_under_auto() {
         let (p, _) = step_auto(GesturePhase::Idle, down(0.0, 0.0, 1));
-        // sub-threshold drift keeps waiting
         let (p, fx) = step_auto(p, mv(1.0, 5.0, 1));
         assert!(matches!(p, GesturePhase::Pressed { .. }));
         assert_eq!(fx, GestureEffect::None);
-        // vertical-dominant travel past the threshold resolves as scroll
         let (p, fx) = step_auto(p, mv(2.0, 12.0, 1));
         assert_eq!((p, fx), (GesturePhase::Idle, GestureEffect::None));
-        // an exact diagonal counts as scroll, not drag
         let (p, _) = step_auto(GesturePhase::Idle, down(0.0, 0.0, 1));
         let (p, fx) = step_auto(p, mv(10.0, 10.0, 1));
         assert_eq!((p, fx), (GesturePhase::Idle, GestureEffect::None));
@@ -419,5 +399,24 @@ mod tests {
         let (p, _) = transition(GesturePhase::Idle, down(0.0, 0.0, 1), T);
         let (_, fx) = transition(p, mv(0.0, 12.0, 1), T);
         assert!(matches!(fx, GestureEffect::Begin { .. }));
+    }
+
+    #[test]
+    fn hold_or_sideways_ignores_zero_distance_move_when_threshold_is_zero() {
+        let (p, _) = transition_with(
+            GesturePhase::Idle,
+            down(10.0, 10.0, 1),
+            0.0,
+            Promotion::HoldOrSideways,
+        );
+        let (p, fx) = transition_with(p, mv(10.0, 10.0, 1), 0.0, Promotion::HoldOrSideways);
+        assert!(matches!(
+            p,
+            GesturePhase::Pressed {
+                pointer_id: PointerId(1),
+                ..
+            }
+        ));
+        assert_eq!(fx, GestureEffect::None);
     }
 }

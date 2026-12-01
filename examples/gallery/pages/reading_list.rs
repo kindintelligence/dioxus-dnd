@@ -1,137 +1,75 @@
-//! Reading list: live demo plus how the pattern works.
+//! Reading list: core Draggable / DropZone + DragOverlay / SettleSlot +
+//! localized DndStrings / LiveRegion screen-reader announcements.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use dioxus::prelude::*;
 use dioxus_dnd::prelude::*;
+use dioxus_i18n::{prelude::*, t};
+use unic_langid::langid;
 
 use crate::ui::*;
 
 #[component]
 pub fn ReadingListPage() -> Element {
     rsx! {
-        PageIntro {
-            kicker: "Organize",
+        ComponentHeader {
             title: "Reading list",
-            lead: "Everything in dioxus-dnd starts here. Wrap part of your app in a provider, mark things as draggable, mark places as drop zones, and a typed Rust value travels from hand to hand. No JavaScript, no serialization, and no browser-generated drag ghost.",
+            primitive: "Draggable · DropZone · LiveRegion",
+            summary: "Move typed Rust values between zones with a size-matched settle overlay and localized live announcements.",
         }
-        ReadingListDemo {}
-        DocBlock { title: "How it works",
-            Steps {
-                steps: vec![
-                    (
-                        "One provider, one payload type.",
-                        "DndProvider::<Card> creates a shared drag context for everything inside it. The payload can be any Rust type that implements Clone; here it is a small Card struct with a title and an author.",
-                    ),
-                    (
-                        "Pick up.",
-                        "Draggable wraps its children in a drag source. Press and move eight pixels (or focus it and press Space) and the payload is written into the shared context. The wrapper gains data-dragging while its payload is in flight.",
-                    ),
-                    (
-                        "Every zone reacts.",
-                        "While a drag is in flight, each DropZone that would accept the payload carries data-active, and the zone under the pointer also carries data-over. Style those two attributes and you have full hover feedback with zero state of your own.",
-                    ),
-                    (
-                        "Drop.",
-                        "Release over a zone and its on_drop handler receives a DropOutcome: the payload, the zone it came from, the zone it landed on, and how the drag was driven. What the drop means for your data is entirely your call; the library never touches your model.",
-                    ),
-                ],
-            }
-            Prose {
-                p {
-                    "The floating card that follows your cursor is a DragOverlay. It renders your own rsx pinned to the pointer while a drag is in flight, so the ghost is a real element you style, not a screenshot the browser took of the original. match_source: true dresses it in the grabbed card's exact measured size, which keeps the cursor precisely where you pressed - no shrink, no jump. And settle: true finishes the story: on drop the ghost glides onto the landing card's exact spot instead of vanishing (snapping near-instantly under reduced motion), and the real card takes over the moment it arrives."
-                }
-            }
+        DemoFrame {
+            code: SNIPPET,
+            hint: "Drag books between shelves, or press Space + arrows + Enter to inspect live announcements",
+            ReadingListDemo {}
         }
-        DocBlock { title: "Use it",
-            CodeBlock { code: SNIPPET }
-            Prose {
-                p {
-                    "Three components, one shared type parameter. The Draggable declares what it carries and (optionally) which zone it currently lives in; the DropZone declares what happens when something lands. The overlay is optional: without it, the original element simply fades via data-dragging styling."
-                }
-            }
-            DioxusNote {
-                p {
-                    "rsx! builds the UI tree, like JSX with Rust syntax: components are capitalized, plain elements are lowercase, and braces hold Rust expressions. A #[component] function returns Element and re-runs whenever state it reads changes."
-                }
-                p {
-                    "use_signal creates that state. Reading a signal inside a component subscribes it; writing (bins.write(), landing.set(...)) re-renders every subscriber. The turbofish ::<Card> just pins the generic payload type."
-                }
-            }
-        }
-        DocBlock { title: "The API",
+        ApiSection {
             PropsTable {
-                title: "Draggable props",
+                title: "Draggable<T>",
                 rows: vec![
-                    ("payload", "T, required", "The value delivered to whichever zone receives this drag. Cloned into the shared context on pickup."),
-                    ("zone", "Option<ZoneId>", "The zone this item currently lives in. Arrives in DropOutcome::from so handlers can tell a move from an arrival."),
-                    ("effect", "DropEffect = Move", "The drop's meaning: Move, Copy, Link, or None to advertise that drops are disabled."),
-                    ("disabled", "bool = false", "Turn dragging off without unmounting. Adds data-disabled for styling."),
-                    ("threshold", "f64 = 8.0", "Movement in CSS pixels before a press becomes a drag, so clicks stay clicks."),
-                    ("label", "Option<String>", "Human name used in screen-reader announcements (\"Picked up Piranesi\")."),
-                    ("on_drag_start / on_drag_end", "EventHandler", "Lifecycle hooks. on_drag_end reports true when a zone consumed the payload, false on cancel."),
+                    ("payload", "T, required", "Typed value delivered to the receiving zone."),
+                    ("zone", "Option<ZoneId>", "Source zone reported in DropOutcome::from."),
+                    ("effect", "DropEffect = Move", "Base drop effect (Move, Copy, Link, None)."),
+                    ("disabled", "bool = false", "Disables dragging and sets data-disabled."),
+                    ("activation", "ActivationPolicy", "Drag startup policy (Surface/Handle/Manual and distance or delay)."),
+                    ("label", "Option<String>", "Accessible name announced on keyboard pickup."),
                 ],
             }
             PropsTable {
-                title: "DropZone props",
+                title: "DropZone<T> & DragOverlay<T>",
                 rows: vec![
-                    ("on_drop", "EventHandler<DropOutcome<T>>, required", "Called with the full outcome when an acceptable payload is released here."),
-                    ("id", "Option<ZoneId>", "Stable identity. Auto-generated when omitted; pass your own (any u32-range value) when handlers need to name zones."),
-                    ("label", "Option<String>", "Screen-reader name announced during keyboard navigation (\"Over Finished\")."),
-                    ("accepts", "Callback<T, bool>", "Return false to refuse a payload: the zone won't highlight, and drops pass through to whatever is beneath."),
+                    ("on_drop", "EventHandler<DropOutcome<T>>", "Invoked when an accepted payload drops here."),
+                    ("accepts", "Option<Callback<T, bool>>", "Predicate controlling zone eligibility and highlights."),
+                    ("settle", "Option<SettleConfig>", "Glides DragOverlay into the landing slot on pointer drop."),
+                    ("match_source", "bool = false", "Sizes DragOverlay to the grabbed element's exact rect."),
                 ],
             }
             PropsTable {
-                title: "DragOverlay props",
+                title: "DndStrings & LiveRegion<T>",
                 rows: vec![
-                    ("settle", "bool = false", "Glide the ghost from the release point into the receiving zone on drop, instead of vanishing. Honors prefers-reduced-motion; cancelled drags and keyboard drops never settle."),
-                    ("match_source", "bool = false", "Dress the ghost in the grabbed element's measured rect. The pointer stays exactly where you pressed, whatever your ghost rsx renders - no size jump at pickup."),
-                    ("duration", "f64 = 200.0", "Settle transition duration in milliseconds."),
-                    ("easing", "String = \"ease\"", "CSS easing function for the settle glide."),
-                    ("on_settled", "EventHandler<()>", "Fired when the settle glide lands - the hook for anything that should wait for the ghost (cleanup, sounds, state)."),
-                ],
-            }
-            PropsTable {
-                title: "DropOutcome<T> fields",
-                rows: vec![
-                    ("payload", "T", "The dragged value, handed back to you owned."),
-                    ("from / to", "Option<ZoneId> / ZoneId", "Where the drag started (if the Draggable declared a zone) and the zone that received it."),
-                    ("effect", "DropEffect", "The resolved effect, including any modifier keys held at release."),
-                    ("mode", "DragMode", "Pointer or Keyboard: which input drove the completed drag."),
-                    ("client / element / grab", "Point", "Where the drop happened: viewport coordinates, zone-relative coordinates, and where inside the element it was originally grabbed."),
-                ],
-            }
-        }
-        DocBlock { title: "Good to know",
-            ApiNotes {
-                notes: vec![
-                    (
-                        "Presence-based styling.",
-                        "data-over and data-active appear while relevant and are absent otherwise, so Tailwind variants like data-over:border-orange-400 and plain CSS [data-over] selectors work with no state of your own.",
-                    ),
-                    (
-                        "Keyboard is built in.",
-                        "Every draggable is focusable: Space picks up, arrow keys walk the registered zones, Space drops, Escape cancels. Render LiveRegion once per provider to voice it to screen readers.",
-                    ),
-                    (
-                        "One provider per payload type.",
-                        "Draggables and zones find each other through the nearest DndProvider with a matching type. Two independent drag scopes are just two providers.",
-                    ),
-                    (
-                        "Touch works out of the box.",
-                        "The same pointer gesture serves mouse, touch and pen, and near-miss touch drops snap to the closest acceptable zone within 48px.",
-                    ),
-                    (
-                        "SettleSlot completes the illusion.",
-                        "Wrap the element your drop just created and mark it active: it holds its space invisibly while the ghost glides onto its exact rect, then swaps in as the ghost unmounts - one object from pickup to landing, never two copies.",
-                    ),
+                    ("LiveRegion<T>", "component", "Renders an accessible aria-live=\"polite\" status region inside DndProvider."),
+                    ("picked_up / dropped_in", "Rc<dyn Fn(&str) -> String>", "Keyboard pickup and drop announcement formatters."),
+                    ("over / over_inside", "Rc<dyn Fn(...) -> String>", "Target zone navigation announcements (flat and nested)."),
+                    ("cancelled / no_targets", "Rc<dyn Fn() -> String>", "Escape cancellation and empty-target feedback."),
+                    ("move_up / move_down", "Rc<dyn Fn(&str) -> String>", "Localized aria-labels for ReorderButtons."),
+                    ("selection_count", "Rc<dyn Fn(usize) -> String>", "Localized plural badge formatter for SelectionCount."),
                 ],
             }
         }
     }
 }
 
-const SNIPPET: &str = r#"DndProvider::<Card> {
+const SNIPPET: &str = r#"use_context_provider(|| DndStrings {
+    picked_up: Rc::new(|name| t!("picked-up", name: name)),
+    over: Rc::new(|name| t!("over", name: name)),
+    dropped_in: Rc::new(|name| t!("dropped-in", name: name)),
+    cancelled: Rc::new(|| t!("cancelled")),
+    ..Default::default()
+});
+
+DndProvider::<Card> {
+    LiveRegion::<Card> {}
     Draggable::<Card> {
         payload: card.clone(),
         zone: SHELF_A,
@@ -140,25 +78,75 @@ const SNIPPET: &str = r#"DndProvider::<Card> {
     }
     DropZone::<Card> {
         id: SHELF_B,
-        label: "Finished",
+        label: t!("finished"),
         on_drop: move |o: DropOutcome<Card>| shelve(o.payload, o.to),
         "Drop here"
     }
     DragOverlay::<Card> {
-        settle: true,
-        match_source: true,          // ghost wears the grabbed card's rect
-        class: "shadow-xl",
-        Ghost {}
+        settle: SettleConfig::default(),
+        match_source: true,
+        CardGhost {}
     }
 }"#;
 
-// --- 1. reading list (core Draggable / DropZone + overlay) -------------------
+const EN_FTL: &str = r#"
+picked-up = Picked up { $name }. Use arrow keys to choose a shelf, Enter to drop, Escape to cancel.
+over = Over { $name }.
+over-inside = Over { $name }, inside { $parent }.
+no-targets = No shelves available.
+no-target-selected = No shelf selected.
+dropped-in = Dropped in { $name }.
+cancelled = Drag cancelled.
+item = book
+zone-n = shelf { $n }
+reading = Reading
+reading-hint = In progress
+finished = Finished
+finished-hint = Done
+quiet = Drag or use Space + arrows to inspect live aria-live announcements
+"#;
+
+const ES_FTL: &str = r#"
+picked-up = Recogiste { $name }. Usa las flechas para elegir un estante, Enter para soltar, Escape para cancelar.
+over = Sobre { $name }.
+over-inside = Sobre { $name }, dentro de { $parent }.
+no-targets = No hay estantes disponibles.
+no-target-selected = Ningún estante seleccionado.
+dropped-in = Soltado en { $name }.
+cancelled = Arrastre cancelado.
+item = libro
+zone-n = estante { $n }
+reading = Leyendo
+reading-hint = En curso
+finished = Terminados
+finished-hint = Listo
+quiet = Arrastra o usa Espacio + flechas para ver los anuncios aria-live
+"#;
 
 const TODO: ZoneId = ZoneId(9001);
 const DONE: ZoneId = ZoneId(9002);
 
 #[component]
 fn ReadingListDemo() -> Element {
+    let mut i18n = use_init_i18n(|| {
+        I18nConfig::new(langid!("en"))
+            .with_locale((langid!("en"), EN_FTL))
+            .with_locale((langid!("es"), ES_FTL))
+            .with_fallback(langid!("en"))
+    });
+    use_context_provider(|| DndStrings {
+        picked_up: Rc::new(|name| t!("picked-up", name: name)),
+        over: Rc::new(|name| t!("over", name: name)),
+        over_inside: Rc::new(|name, parent| t!("over-inside", name: name, parent: parent)),
+        no_targets: Rc::new(|| t!("no-targets")),
+        no_target_selected: Rc::new(|| t!("no-target-selected")),
+        dropped_in: Rc::new(|name| t!("dropped-in", name: name)),
+        cancelled: Rc::new(|| t!("cancelled")),
+        item: Rc::new(|| t!("item")),
+        zone: Rc::new(|id: ZoneId| t!("zone-n", n: id.0)),
+        ..Default::default()
+    });
+
     let mut bins = use_signal(|| {
         let mut m: HashMap<ZoneId, Vec<Card>> = HashMap::new();
         m.insert(
@@ -175,10 +163,8 @@ fn ReadingListDemo() -> Element {
         );
         m
     });
-    // Book currently mid-glide (pointer drops only - keyboard drops never
-    // settle): its SettleSlot holds the space and swaps in as the ghost
-    // lands. No arrival effect beyond the glide itself.
     let mut landing = use_signal(|| None::<u32>);
+    let on_settled = use_callback(move |()| landing.set(None));
     let move_card = move |o: DropOutcome<Card>| {
         let id = o.payload.id;
         let mut b = bins.write();
@@ -191,77 +177,94 @@ fn ReadingListDemo() -> Element {
             landing.set(Some(id));
         }
     };
+    let language = i18n.language();
+    let landing_id = landing();
 
     rsx! {
-        Section {
-            title: "Reading list",
-            note: "Two shelves: what you're reading, and what you've finished. Pick a book up and it lifts off its shelf; release it over the other shelf and it glides into its new place.",
-            tag: "DropZone",
-            DndProvider::<Card> {
-                LiveRegion::<Card> {}
-                div { class: "grid grid-cols-1 gap-4 sm:grid-cols-2",
-                    for (name, zone, hint) in [("Reading", TODO, "In progress"), ("Finished", DONE, "Done")] {
-                        DropZone::<Card> {
-                            id: zone,
-                            label: name,
-                            on_drop: move_card,
-                            class: ZONE,
-                            div { class: "mb-1 flex items-baseline justify-between",
-                                p { class: "text-[11px] font-semibold uppercase tracking-[0.12em] text-[#7A776C]",
-                                    "{name}"
-                                }
-                                span { class: "text-[10px] text-[#BBB8AE]", "{hint}" }
+        div { class: "mb-3 flex flex-wrap items-center justify-between gap-2",
+            div { class: SEG_TRACK,
+                for (label, id) in [("English", langid!("en")), ("Español", langid!("es"))] {
+                    button {
+                        key: "{label}",
+                        r#type: "button",
+                        class: seg_tab(language == id),
+                        aria_pressed: if language == id { "true" } else { "false" },
+                        onclick: {
+                            let id = id.clone();
+                            move |_| i18n.set_language(id.clone())
+                        },
+                        "{label}"
+                    }
+                }
+            }
+            span { class: "font-mono text-[11px] text-zinc-400 dark:text-zinc-500",
+                "DndStrings locale"
+            }
+        }
+        DndProvider::<Card> {
+            LiveRegion::<Card> {}
+            div { class: "grid grid-cols-1 gap-4 sm:grid-cols-2",
+                for (title_key, zone, hint_key) in [
+                    ("reading", TODO, "reading-hint"),
+                    ("finished", DONE, "finished-hint"),
+                ] {
+                    DropZone::<Card> {
+                        key: "{zone.0}",
+                        id: zone,
+                        label: t!(title_key),
+                        on_drop: move_card,
+                        class: ZONE,
+                        div { class: "mb-1.5 flex items-center justify-between",
+                            p { class: "text-[11.5px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400",
+                                {t!(title_key)}
                             }
-                            for card in bins.read().get(&zone).cloned().unwrap_or_default() {
-                                // The slot makes the drop read as one object:
-                                // the landed card holds its space invisibly
-                                // while the ghost glides onto this exact spot,
-                                // then swaps in as the ghost unmounts.
-                                SettleSlot::<Card> {
-                                    key: "{card.id}",
-                                    active: landing() == Some(card.id),
-                                    Draggable::<Card> {
-                                        payload: card.clone(),
-                                        zone,
-                                        label: card.title.clone(),
-                                        // One copy, ever: the ghost wears this card's
-                                        // exact rect at pickup, so hiding the original
-                                        // outright reads as the card itself lifting off
-                                        // (its empty slot stays open behind it).
-                                        class: format!("{ITEM} data-dragging:!opacity-0"),
-                                        div { class: ROW,
-                                            CardFace { card: card.clone() }
-                                        }
+                            span { class: "text-[11px] text-zinc-400 dark:text-zinc-500", {t!(hint_key)} }
+                        }
+                        for card in bins.read().get(&zone).cloned().unwrap_or_default() {
+                            SettleSlot::<Card> {
+                                key: "{card.id}",
+                                active: landing_id == Some(card.id),
+                                Draggable::<Card> {
+                                    payload: card.clone(),
+                                    zone,
+                                    label: card.title.clone(),
+                                    class: format!("{ITEM} data-dragging:!opacity-0"),
+                                    div { class: ROW,
+                                        CardFace { card: card.clone() }
                                     }
                                 }
                             }
                         }
                     }
                 }
-                // The ghost is the card, not a summary of it: match_source
-                // wears the grabbed row's exact rect (so the cursor stays
-                // where you pressed) and the content mirrors CardFace. The
-                // landing card takes over silently as the glide ends.
-                DragOverlay::<Card> {
-                    settle: true,
-                    match_source: true,
-                    duration: 160.0,
-                    easing: "cubic-bezier(0.22, 1, 0.36, 1)",
-                    on_settled: move |_| landing.set(None),
-                    class: GHOST,
-                    CardGhost {}
-                }
             }
+            DragOverlay::<Card> {
+                settle: gallery_settle().with_on_settled(on_settled),
+                match_source: true,
+                class: GHOST,
+                CardGhost {}
+            }
+            LiveAnnouncementBar {}
         }
     }
 }
 
 #[component]
-fn CardGhost() -> Element {
+fn LiveAnnouncementBar() -> Element {
     let dnd = use_dnd::<Card>();
+    let text = dnd.announcement();
     rsx! {
-        if let Some(c) = dnd.payload() {
-            CardFace { card: c }
+        div {
+            aria_hidden: "true",
+            class: "mt-3.5 flex items-center gap-2.5 rounded-lg border border-zinc-200/85 bg-zinc-50/85 px-3 py-2 font-mono text-[11.5px] text-zinc-700 dark:border-zinc-800/90 dark:bg-[#111114] dark:text-zinc-200",
+            span { class: "shrink-0 rounded bg-zinc-200/80 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400",
+                "aria-live"
+            }
+            if text.is_empty() {
+                span { class: "truncate text-zinc-400 dark:text-zinc-500", {t!("quiet")} }
+            } else {
+                span { class: "truncate", "{text}" }
+            }
         }
     }
 }

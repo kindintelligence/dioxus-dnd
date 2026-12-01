@@ -20,8 +20,7 @@ pub fn LiveRegion<T: Clone + PartialEq + 'static>(
             aria_live: "polite",
             aria_atomic: "true",
             role: "status",
-            // Standard visually-hidden recipe: present to the accessibility
-            // tree, invisible on screen.
+            // Visually hidden so it remains in the accessibility tree.
             style: "position: absolute; width: 1px; height: 1px; padding: 0; \
                     margin: -1px; overflow: hidden; clip: rect(0 0 0 0); \
                     white-space: nowrap; border: 0;",
@@ -30,25 +29,25 @@ pub fn LiveRegion<T: Clone + PartialEq + 'static>(
     }
 }
 
-/// Headless move-up / move-down buttons - the most robust accessibility
-/// fallback of all: reordering with plain button presses, no drag gesture
-/// (pointer *or* keyboard-drag) required.
+#[must_use]
+pub(crate) fn is_activation_key(key: &Key) -> bool {
+    matches!(key, Key::Enter) || matches!(key, Key::Character(c) if c == " ")
+}
+
+#[must_use]
+fn can_move_up(index: usize, total: usize) -> bool {
+    index > 0 && index < total
+}
+
+#[must_use]
+fn can_move_down(index: usize, total: usize) -> bool {
+    index.checked_add(1).is_some_and(|next| next < total)
+}
+
+/// Headless move-up / move-down buttons for non-drag reordering.
 ///
-/// Renders two `button`s with ARIA labels, disabled at the list edges, and
-/// `data-reorder="up" | "down"` hooks for styling. Emits the same
-/// [`crate::sortable::SortEvent`] your drag path already handles, so one
-/// `on_sort` serves both inputs.
-///
-/// ```text
-/// SortableList {
-///     len: items.read().len(),
-///     render: move |ix: usize| rsx! {
-///         span { "{items.read()[ix]}" }
-///         ReorderButtons { index: ix, total: items.read().len(), on_sort }
-///     },
-///     on_sort,
-/// }
-/// ```
+/// Renders two ARIA-labeled buttons (`data-reorder="up" | "down"`), disabled at
+/// the list edges, emitting [`crate::sortable::SortEvent`] via `on_sort`.
 #[component]
 pub fn ReorderButtons(
     /// This row's index.
@@ -63,30 +62,32 @@ pub fn ReorderButtons(
     #[props(extends = span, extends = GlobalAttributes)] attributes: Vec<Attribute>,
 ) -> Element {
     let strings = crate::core::use_dnd_strings();
-    let name = label.unwrap_or_else(|| (strings.row)(index + 1));
+    let name = label.unwrap_or_else(|| (strings.row)(index.saturating_add(1)));
     let up_label = (strings.move_up)(&name);
     let down_label = (strings.move_down)(&name);
     let mut attributes = attributes;
-    crate::core::components::protect_attributes(&mut attributes, &["onpointerdown"]);
+    crate::core::components::protect_attributes(&mut attributes, &["onpointerdown", "onkeydown"]);
 
     rsx! {
         span {
-            // Pressing a button must not start (or capture the pointer for) an
-            // enclosing drag surface - e.g. a `SortableList` row these are
-            // rendered inside - or the row would grab pointer capture on
-            // pointerdown and swallow the button's click. Stop the gesture at
-            // the buttons so taps stay taps and the parent still drags elsewhere.
+            // Prevent an enclosing draggable row from capturing the pointer and swallowing clicks.
             onpointerdown: move |evt: PointerEvent| evt.stop_propagation(),
+            // Prevent Enter/Space from bubbling to an enclosing Draggable and starting a keyboard drag.
+            onkeydown: move |evt: KeyboardEvent| {
+                if is_activation_key(&evt.key()) {
+                    evt.stop_propagation();
+                }
+            },
             ..attributes,
             button {
                 r#type: "button",
                 "data-reorder": "up",
                 aria_label: "{up_label}",
-                disabled: index == 0,
+                disabled: !can_move_up(index, total),
                 onclick: move |evt| {
                     evt.stop_propagation();
-                    if index > 0 {
-                        on_sort.call(crate::sortable::SortEvent { from: index, to: index - 1 });
+                    if can_move_up(index, total) {
+                        on_sort.call(crate::sortable::SortEvent::new(index, index - 1));
                     }
                 },
                 "↑"
@@ -95,11 +96,14 @@ pub fn ReorderButtons(
                 r#type: "button",
                 "data-reorder": "down",
                 aria_label: "{down_label}",
-                disabled: index + 1 >= total,
+                disabled: !can_move_down(index, total),
                 onclick: move |evt| {
                     evt.stop_propagation();
-                    if index + 1 < total {
-                        on_sort.call(crate::sortable::SortEvent { from: index, to: index + 1 });
+                    if can_move_down(index, total) {
+                        on_sort.call(crate::sortable::SortEvent::new(
+                            index,
+                            index.saturating_add(1),
+                        ));
                     }
                 },
                 "↓"
@@ -108,27 +112,18 @@ pub fn ReorderButtons(
     }
 }
 
-/// The reduced-motion override: when the user asks the OS for less motion,
-/// every animated element the crate marks with `data-dnd-motion` snaps
-/// instead of gliding. Near-zero rather than zero so `transitionend` still
-/// fires for anything listening.
+/// Snaps `[data-dnd-motion]` elements under `prefers-reduced-motion: reduce`.
+/// Uses `0.01ms` instead of `0` so `transitionend` still fires.
 pub(crate) const REDUCED_MOTION_CSS: &str = "@media (prefers-reduced-motion: reduce) { \
      [data-dnd-motion] { transition-duration: 0.01ms !important; } }";
 
-/// Marker context: the reduced-motion stylesheet already renders somewhere
-/// above, so nested animated components skip theirs.
+/// Context marker preventing nested animated components from duplicating the reduced-motion `<style>`.
 #[derive(Clone, Copy)]
 pub(crate) struct MotionCssProvided;
 
-/// One `<style>` with [`REDUCED_MOTION_CSS`] per subtree: the outermost
-/// animated component renders it and marks the context; anything below
-/// gets `None`. Sibling subtrees may each render one, which is harmless.
-///
-/// The element carries an inline `display: none`. The UA stylesheet hides
-/// `<style>` anyway, but at zero specificity: an app rule like
-/// `.list > * { display: flex }` would override it and paint the CSS
-/// source as visible text inside the list. An inline declaration outranks
-/// any selector, so the sheet stays invisible whatever the page styles.
+/// Emits one `<style>` with [`REDUCED_MOTION_CSS`] per subtree (returning `None`
+/// for nested callers). Inline `display: none` beats app child selectors (e.g.
+/// `.list > * { display: flex }`) that would otherwise reveal the `<style>` text.
 pub(crate) fn use_reduced_motion_css() -> Option<Element> {
     let first = use_hook(|| {
         if try_consume_context::<MotionCssProvided>().is_none() {
@@ -143,4 +138,52 @@ pub(crate) fn use_reduced_motion_css() -> Option<Element> {
             style { style: "display: none;", {REDUCED_MOTION_CSS} }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reorder_bounds_and_overflow_checks() {
+        assert!(!can_move_up(0, 3));
+        assert!(can_move_up(1, 3));
+        assert!(can_move_up(2, 3));
+        assert!(!can_move_up(3, 3));
+        assert!(!can_move_up(1, 0));
+        assert!(!can_move_up(usize::MAX, usize::MAX));
+
+        assert!(can_move_down(0, 3));
+        assert!(can_move_down(1, 3));
+        assert!(!can_move_down(2, 3));
+        assert!(!can_move_down(0, 0));
+        assert!(!can_move_down(usize::MAX, usize::MAX));
+    }
+
+    #[test]
+    fn activation_keys_match_enter_and_space_only() {
+        assert!(is_activation_key(&Key::Enter));
+        assert!(is_activation_key(&Key::Character(" ".into())));
+        assert!(!is_activation_key(&Key::Escape));
+        assert!(!is_activation_key(&Key::ArrowDown));
+        assert!(!is_activation_key(&Key::Character("a".into())));
+    }
+
+    #[test]
+    fn reorder_buttons_disable_both_when_out_of_bounds_or_max_index() {
+        fn app() -> Element {
+            rsx! {
+                ReorderButtons { index: 5, total: 3, on_sort: move |_| {} }
+                ReorderButtons { index: usize::MAX, total: usize::MAX, on_sort: move |_| {} }
+            }
+        }
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert_eq!(
+            html.matches("disabled=true").count() + html.matches("disabled=\"true\"").count(),
+            4,
+            "all four buttons should be disabled for out-of-bounds/usize::MAX indices: {html}"
+        );
+    }
 }

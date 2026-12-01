@@ -1,331 +1,192 @@
 # Sortable API reference
 
-The stable-ID sortable kernel composes with the shared drag core:
-`SortableProvider`, `SortableGroup`, `SortableCollection`, `SortableItem`,
-stable-ID `ReorderEvent<K>`, layout strategies, and variable-size layout
-projection.
-The original self-contained `SortableList` and `SortableGrid` remain as
-index-based compatibility components for concise single-list call sites.
+Stable-ID sortable kernel (`SortableProvider`, `SortableGroup`, `SortableCollection`,
+`SortableItem`, `ReorderEvent<K>`, `project_layout`) plus index-based compatibility components
+(`SortableList`, `SortableGrid`).
 
-Concept guide:
-[docs/concepts/sortable-lists.md](../concepts/sortable-lists.md).
-`SortableGrid`, `cell_of` and `index_of` live in the sibling `grid`
-module; everything on this page is re-exported through the prelude except
-`pointer_target` (reach it as `dioxus_dnd::sortable::pointer_target`).
+Concept guide: [docs/concepts/sortable-lists.md](../concepts/sortable-lists.md). `SortableGrid`,
+`GridCell`, `cell_of`, and `index_of` live in `dioxus_dnd::grid`; everything here is in the prelude
+except `dioxus_dnd::sortable::pointer_target`.
 
 ## Stable-ID sortable kernel
 
-Use one `SortableProvider<K>` around one or more groups. `K` is the unique
-semantic item identity. The collection adapter requires `Eq + Hash` so it can
-reject duplicate IDs; direct group/item composition requires `PartialEq` and
-still requires the caller to keep IDs unique. Every item is both a core
-`Draggable<SortablePayload<K>>` and `DropZone<SortablePayload<K>>`, so
-sortables inherit core keyboard dragging, collision and release policy,
-monitors, effect negotiation, drag handles, world composition, and
-cross-group delivery.
+Wrap one or more groups in `SortableProvider<K>` (`K` = unique item identity; `Eq + Hash` for
+`SortableCollection`, `PartialEq` for direct `SortableGroup`/`SortableItem`; accepts optional
+`dir: Direction` and `release: ReleasePolicy<SortablePayload<K>>`, forwarded to `DndProvider`).
+Each item composes core `Draggable<SortablePayload<K>>` and `DropZone<SortablePayload<K>>`,
+inheriting keyboard dragging, collision/release policy, monitors, effect negotiation, handles,
+multi-window worlds, and cross-group delivery.
 
-```rust,ignore
-let mut items = use_signal(|| vec![CardId(10), CardId(20), CardId(30)]);
-rsx! {
-    SortableProvider::<CardId> {
-        SortableCollection::<CardId> {
-            id: SortableGroupId::new(1),
-            items: items(),
-            item_key: move |id: CardId| id.0.to_string(),
-            strategy: SortStrategy::LinearVertical,
-            activation: ActivationPolicy::handle(
-                ActivationConstraint::Distance(6.0)
-            ),
-            render: move |id| rsx! {
-                SortableHandle { label: "Move card", "Move" }
-                CardRow { id }
-            },
-            on_reorder: move |event: ReorderEvent<CardId>| {
-                apply_reorder(&mut items.write(), &event);
-            },
+```rust,no_run
+use dioxus::prelude::*;
+use dioxus_dnd::prelude::*;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct CardId(u32);
+
+#[component]
+fn SortableBoard() -> Element {
+    let mut items = use_signal(|| vec![CardId(10), CardId(20), CardId(30)]);
+    rsx! {
+        SortableProvider::<CardId> {
+            SortableCollection::<CardId> {
+                id: SortableGroupId::new(1),
+                items: items(),
+                item_key: move |id: CardId| id.0.to_string(),
+                strategy: SortStrategy::LinearVertical,
+                activation: ActivationPolicy::handle(ActivationConstraint::Distance(6.0)),
+                render: move |id: CardId| rsx! {
+                    SortableHandle { label: "Move card", "Move" }
+                    span { "Card {id.0}" }
+                },
+                on_reorder: move |ev: ReorderEvent<CardId>| {
+                    apply_reorder(&mut items.write(), &ev);
+                },
+            }
         }
     }
 }
 ```
 
-`SortableCollection` is the concise `items + render` adapter:
+`SortableCollection` props:
 
-| Prop | Type | Default | What it does |
+| Prop | Type | Default | Purpose |
 |---|---|---|---|
 | `items` | `Vec<K>` | required | Stable item ids in visual order. |
-| `item_key` | `Callback<K, String>` | required | Stable, unique Dioxus key for each item. Duplicate item ids or render keys are rejected with a clear panic. |
+| `item_key` | `Callback<K, String>` | required | Unique Dioxus render key; panics on duplicate ids or keys. |
 | `render` | `Callback<K, Element>` | required | Renders one item by id. |
-| `on_reorder` | `EventHandler<ReorderEvent<K>>` | required | Reports identity, source and destination groups, and placement intent. |
-| `id` | `Option<SortableGroupId>` | stable auto id | Stable group identity used for cross-group intent. |
+| `on_reorder` | `EventHandler<ReorderEvent<K>>` | required | Reports reorder/cross-group intent. |
+| `id` | `Option<SortableGroupId>` | auto (`>= 2^32`) | Group identity; explicit `SortableGroupId::new(u32)` stays `< 2^32` (`try_new(u64)`, `get() -> u64`). |
+| `label` | `Option<String>` | `None` | Human label for screen-reader announcements. |
 | `strategy` | `SortStrategy` | `LinearVertical` | `LinearVertical`, `LinearHorizontal`, `GridInsert`, or `GridSwap`. |
-| `activation` | `Option<ActivationPolicy>` | core default | Activation policy forwarded to every item's core draggable. |
+| `activation` | `Option<ActivationPolicy>` | core default | Forwarded to each item's `Draggable`. |
+| `accepts` | `Option<Callback<SortablePayload<K>, bool>>` | `None` | Optional filter gating drops on the group and all nested `SortableItem`s (e.g. WIP limits). |
 
-`ReorderEvent<K>` carries `active`, `over`, `from_group`, `to_group`, and
-`placement`. `over: Some(id)` targets an item; `over: None` targets the group
-background and means append. `Placement` is `Before`, `After`, or `On`;
-`GridSwap` uses `On` for pointer and keyboard drops alike. Events describe
-intent without exposing mutable indexes. Every group registers a background
-target, so both input modes can append to populated groups and an initially
-empty group remains reachable by keyboard.
-
-`SortableGroupId::new(value)` creates an explicit application ID below `2^32`.
-Automatic IDs use a disjoint namespace at or above `2^32`, so an omitted ID
-cannot collide with an explicit one.
-
-`apply_reorder(&mut Vec<K>, &ReorderEvent<K>) -> bool` applies same-group
-insertions by stable identity and returns whether it changed the vector.
-Cross-group events are deliberately left to the owning model because source
-and target collections may live in different stores.
-
-For custom layouts, `SortableGroup<K>` is the public provider and layout
-boundary. It takes the same `id`, `strategy`, `activation`, and `on_reorder`
-props plus children; render keyed `SortableItem<K>` children directly:
-
-```rust,ignore
-SortableGroup::<CardId> {
-    on_reorder,
-    class: "custom-grid",
-    for (position, id) in items().into_iter().enumerate() {
-        SortableItem::<CardId> {
-            key: "{id.0}",
-            id,
-            position,
-            CardRow { id }
-        }
-    }
-}
-```
-
-`position` is the item's current zero-based visual position. It makes keyboard
-intent deterministic without inspecting opaque Dioxus children: for insertion
-strategies, moving from a later item to an earlier one yields `Before`, the
-reverse yields `After`, and cross-group item targets use `Before`. A group
-background supplies explicit append intent. `GridSwap` always yields `On`.
-The group context remains private implementation detail; the components are
-the supported composition seam.
-`SortableHandle` is a semantic alias for the core `DragHandle`.
-
-### Variable-size layout projection
-
-`project_layout(items, rects, active, target)` is the pure preview seam. It
-maps ids to the measured slots they would occupy after insertion and returns
-`Vec<ItemTransform<K>>` with per-id `x` and `y` translations. It reads real
-rect origins rather than multiplying by a uniform row pitch, so variable
-height rows, gaps, and virtualized measurements can share the same policy.
-`DropPlacement<K>` supplies `over: Option<K>` and `Placement`; `None` projects
-the active item into the append slot.
+- `ReorderEvent<K>` (non-exhaustive; `ReorderEvent::new`) fields: `active: K`,
+  `from_group: SortableGroupId`, `to_group: SortableGroupId`, `target: DropPlacement<K>`.
+- `DropPlacement<K>` (non-exhaustive): `Before(K)`, `After(K)`, `On(K)` (`GridSwap` always emits
+  `On`), or `Append` (group-background drop, always registered so empty groups stay
+  keyboard-reachable). Build from `(item, Placement)` with `DropPlacement::from_item`.
+- `apply_reorder(&mut Vec<K>, &ReorderEvent<K>) -> ReorderOutcome` (and `apply_reorder_by` for
+  `Vec<T>` with a key extractor) applies same-group moves by stable id and returns `ReorderOutcome`
+  (`Applied`, `NoOp`, `CrossGroup`, `MissingActive`, `MissingTarget`; helper `is_applied()`).
+- `apply_group_reorder(&mut HashMap<SortableGroupId, Vec<K>, S>, &ReorderEvent<K>)` returning
+  `ReorderOutcome`
+  (and `apply_group_reorder_by` for `HashMap<SortableGroupId, Vec<T>, S>` with a key extractor)
+  applies both same-group and cross-group moves atomically, leaving the map untouched on missing
+  active or target IDs.
+- Custom layouts use `SortableGroup<K>` (same `id`, `label`, `strategy`, `activation`, `accepts`,
+  `on_reorder`, plus forwarded attributes and children) with keyed
+  `SortableItem<K> { id, position, label, disabled, touch, .. }` (`disabled: bool` defaults
+  `false`; `touch: TouchSense` defaults `TouchSense::Auto`). `position` is the 0-based visual index
+  used for deterministic keyboard intent (later-to-earlier yields `Before`, earlier-to-later yields
+  `After`, cross-group item yields `Before`, background yields `Append`, `GridSwap` yields `On`).
+  `SortableHandle` aliases `DragHandle`.
+- **Variable-size projection:** `project_layout(items, rects, active, &target: &DropPlacement<K>)`
+  returns `Vec<ItemTransform<K>>` (`{ id: K, offset: Point }`, `ItemTransform::new`) from real
+  measured rect origins, supporting variable heights, gaps, and virtualization.
 
 ## Index-based compatibility components
 
-The APIs below remain source-compatible. They own their gesture state and
-emit `SortEvent { from, to }`; use the stable-ID kernel when sortables need to
-share core policy or move between containers. Their optional index-key
-fallback exists only for 3.x compatibility and is safe only for stateless,
-position-identified rows. Stateful, focusable, or reordered domain items must
-supply `item_key`.
+Self-contained gesture state emitting `SortEvent { from, to }`. The default index-text `item_key`
+is safe only for stateless, position-identified rows; supply `item_key` for stateful, focusable, or
+reordered items.
 
-```rust,ignore
-let mut items = use_signal(|| vec!["a".to_string(), "b".into(), "c".into()]);
-rsx! {
-    SortableList {
-        len: items.read().len(),
-        item_key: move |ix| items.read()[ix].clone(),
-        render: move |ix: usize| rsx! { li { "{items.read()[ix]}" } },
-        on_sort: move |ev: SortEvent| apply_sort(&mut items.write(), ev),
+```rust,no_run
+use dioxus::prelude::*;
+use dioxus_dnd::prelude::*;
+
+#[component]
+fn SimpleList() -> Element {
+    let mut items = use_signal(|| vec!["Alpha".to_string(), "Beta".to_string()]);
+    rsx! {
+        SortableList {
+            len: items.read().len(),
+            item_key: move |ix: usize| items.read()[ix].clone(),
+            render: move |ix: usize| rsx! { li { "{items.read()[ix]}" } },
+            on_sort: move |ev: SortEvent| apply_sort(&mut items.write(), ev),
+        }
     }
 }
 ```
 
 ## `SortableList`
 
-A list whose items drag to reorder. Data-agnostic: it renders one wrapper
-`div` per index inside a root `div` (arbitrary attributes forward to the
-root), measures the wrappers, runs the pointer gesture, and emits a
-`SortEvent` on drop. Headless: the component ships behavior plus `data-*`
-styling hooks; you compose the looks. Rows slide to preview the drop by
-default; opt into a floating, caller-composed ghost with `overlay`.
+Headless list: renders one wrapper `div` per index inside a root `div` (forwards attributes).
 
-| Prop | Type | Default | What it does |
+| Prop | Type | Default | Purpose |
 |---|---|---|---|
 | `len` | `usize` | required | Number of items. |
-| `render` | `Callback<usize, Element>` | required | Renders the item at the given index. |
-| `on_sort` | `EventHandler<SortEvent>` | required | Fired when the user drops an item at a new position. |
-| `axis` | `Axis` | `Vertical` | Which axis rows are laid out (and shifted) along. |
-| `live_preview` | `bool` | `true` | Open a live gap where the drop would land by translating the rows in between. `false` keeps rows still; style the hovered slot via `data-drop-target`. |
-| `transition_ms` | `u32` | `160` | Duration of the row-slide transition during live preview, in milliseconds. |
-| `overlay` | `Option<Callback<usize, Element>>` | `None` | Opt-in floating ghost: renders `overlay(index)` pinned to the pointer, sized to the picked-up row's measured rect, and hides the in-flow row so its slot reads as the drop gap. Keep it lightweight; it is your content, not a clone of the row. |
-| `touch_handle` | `bool` | `false` | Confine pointer drags to a leading grip instead of the whole row. The grip carries `touch-action: none`; the rest of the row keeps scrolling by finger. Style it via `[data-sort-handle]`. |
-| `touch` | `TouchSense` | `Auto` | How a finger shares whole rows with native scrolling. `Auto` keeps vertical swipes scrolling and picks a row up on a short hold or a sideways pull; `Immediate` makes any 8px travel drag. Ignored under `touch_handle`, where the grip owns every touch. |
-| `handle` | `Option<Callback<usize, Element>>` | `None` | Content for the `touch_handle` grip, keyed by index. Defaults to a braille-dots glyph. |
-| `item_key` | `Option<Callback<usize, String>>` | index text (compatibility only) | Stable render identity for the item currently at each index. Required in practice when rows contain hook state, focus, or mounted handles and the backing collection can reorder. |
+| `render` | `Callback<usize, Element>` | required | Renders item at index. |
+| `on_sort` | `EventHandler<SortEvent>` | required | Fired on drop when `from != to`. |
+| `axis` | `Axis` | `Vertical` | Layout and preview-slide axis (`Vertical` or `Horizontal`). |
+| `live_preview` | `bool` | `true` | Translates rows to open a drop gap; `false` styles target via `data-drop-target`. |
+| `transition` | `Duration` | `Duration::from_millis(200)` | Row-slide and settle transition duration. |
+| `overlay` | `Option<Callback<usize, Element>>` | `None` | Floating ghost sized to the picked-up row; hides in-flow row (`opacity: 0`) as the gap. |
+| `handle` | `DragHandleMode` | `WholeRow(TouchSense::Auto)` | `WholeRow(TouchSense)` drags the whole row (`Auto` or `Immediate`); `Grip(Option<Callback<usize, Element>>)` (`DragHandleMode::grip()` / `grip_with(cb)`) adds a leading `touch-action: none` `[data-sort-handle]` grip (default braille dots) and `[data-sort-content]`. |
+| `item_key` | `Option<Callback<usize, String>>` | index text | Stable render key (required for stateful/focusable rows). |
 
-Data attributes, present while true and absent otherwise:
+Data attributes (present when true, absent otherwise):
 
-| Attribute | Where | Present while |
+| Attribute | Element | Present while |
 |---|---|---|
-| `data-dragging` | item wrapper | this row is being dragged |
-| `data-drop-target` | item wrapper | this row is the hovered landing slot (never the source row) |
-| `data-dnd-motion` | item wrapper | always; marks the sliding element for the crate's `prefers-reduced-motion` override |
-| `data-sort-handle` | grip `span` | always, under `touch_handle`; the styling hook for the grip |
-| `data-sort-content` | content `div` | always, under `touch_handle`; wraps your `render` output |
+| `data-dragging` | item wrapper | row is dragged |
+| `data-drop-target` | item wrapper | row is hovered landing slot (never source) |
+| `data-dnd-motion` | item wrapper | always (`prefers-reduced-motion` hook) |
+| `data-sort-handle` / `data-sort-content` | grip `span` / content `div` | always under `DragHandleMode::Grip` |
 
-Behavior:
-
-- **Live preview.** Rows between the source and the hovered target shift
-  by one slot pitch (the measured distance between consecutive row
-  origins, so CSS margins and gaps count) to close the source's slot, and
-  the source row translates to the target slot, so every slot stays
-  filled by exactly one box. A row is adopted as the target only once the
-  pointer crosses its midpoint in the travel direction; hovering the
-  source row or leaving the list keeps the previous target.
-- **Measurement.** Rows are measured at mount and re-measured at every
-  drag start, so hit-testing runs against current slots. Mid-drag scrolls
-  that ping the rect-refresh channel (an `AutoScroll` above, or
-  `refresh_all()` from `use_rect_refresh()`) shift the cached slots by the
-  wrapper's measured movement instead of re-measuring rows whose
-  transforms are mid-transition.
-- **Commit and cancel.** A release outside the bounding box of the
-  measured rows cancels: no event fires. Inside it, the drop emits
-  `SortEvent { from, to }` only when `from != to`. All internal drag
-  state clears before `on_sort` runs, so the re-render your handler
-  triggers never sees a stale preview.
-- **Overlay.** The ghost renders only when the source row's rect was
-  measured and both press and pointer positions are known; otherwise the
-  row simply slides, so nothing ever disappears. While the ghost shows,
-  the in-flow row is `opacity: 0` but keeps translating; its invisible box
-  is the gap.
-- **`touch_handle` layout.** The row wrapper becomes a flex row: the grip
-  `span`, then a `data-sort-content` div (`flex: 1 1 auto`) around your
-  content.
-- **Robustness.** While a drag is in flight without native pointer
-  capture (capture engages with the `web` feature), an invisible
-  full-viewport layer keeps move events flowing to the list; a mouse
-  released off-list is recovered when it returns with no button held.
-  Android's long-press context menu is suppressed mid-gesture only.
+- **Preview & measurement:** Rows shift by measured slot pitch (margins/gaps included) once the
+  pointer crosses a row's midpoint in travel direction (hovering source or leaving keeps the prior
+  target). Measured at mount and drag start; `RectRefresh` pings shift cached slots by wrapper
+  movement instead of re-measuring mid-transition transforms.
+- **Commit & robustness:** Release outside row bounds cancels; state clears before `on_sort`.
+  `overlay` activates only when source rect and press/pointer positions are known. Without native
+  pointer capture (enabled by `web` feature), a full-viewport capture-substitute layer tracks moves,
+  recovers off-list releases on return, and suppresses Android's long-press menu mid-gesture.
 
 ## `SortableGrid`
 
-A grid of tiles reordered (or swapped) by dragging: dashboards, tile
-galleries, icon views. A grid is a flat `Vec` displayed in `cols`
-columns; dropping a tile onto another either inserts (everything reflows,
-like a photo gallery) or swaps (tiles trade places, like a dashboard)
-depending on which apply function you pair with `ReorderMode`. It reuses
-the sortable vocabulary: drops emit `SortEvent`s you apply with
-`apply_sort` or `apply_swap`.
+Flat `Vec` in `cols` columns (`display: grid; grid-template-columns: repeat(cols, 1fr)`; forwarded
+`style` merges after default). Anchors the reduced-motion stylesheet for its subtree (e.g.
+`FlipItem`).
 
-| Prop | Type | Default | What it does |
+| Prop | Type | Default | Purpose |
 |---|---|---|---|
-| `len` | `usize` | required | Number of tiles. |
-| `cols` | `usize` | required | Number of columns. |
-| `render` | `Callback<usize, Element>` | required | Renders the tile at the given index. |
-| `on_sort` | `EventHandler<SortEvent>` | required | Fired when the user drops a tile on another. |
-| `mode` | `ReorderMode` | `Insert` | Insert-and-reflow (gallery) or swap (dashboard). Changes no behavior; it renders as `data-mode` so the two feels can style differently. Pair `Insert` with `apply_sort`, `Swap` with `apply_swap`. |
-| `item_class` | `Option<String>` | `None` | Classes for each tile's wrapper div, the element that carries `data-dragging` / `data-drop-target`. |
-| `item_key` | `Option<Callback<usize, String>>` | index text (compatibility only) | Stable render identity for the item currently at each index. Supply it for stateful or focusable tiles whose backing collection can reorder. |
+| `len` / `cols` | `usize` | required | Tile count and column count. |
+| `render` | `Callback<usize, Element>` | required | Renders tile at index. |
+| `on_sort` | `EventHandler<SortEvent>` | required | Fired when dropping a tile on another. |
+| `mode` | `ReorderMode` | `Insert` | Controls live preview (`Insert` reflow vs `Swap` two-tile exchange) and `data-mode`; pair `Insert` with `apply_sort`, `Swap` with `apply_swap`. |
+| `live_preview` | `bool` | `true` | Slides tiles into their 2D preview slots while dragging. |
+| `transition` | `Duration` | `Duration::from_millis(200)` | Tile slide transition duration during `live_preview`. |
+| `item_class` | `Option<String>` | `None` | Classes on each tile wrapper carrying `data-dragging` / `data-drop-target`. |
+| `item_key` | `Option<Callback<usize, String>>` | index text | Stable render key for stateful/focusable tiles. |
 
-The root renders `display: grid; grid-template-columns: repeat(cols, 1fr)`
-and forwards arbitrary attributes. A forwarded `style` merges after that
-default, so per-property overrides win (custom tracks via
-`style: "grid-template-columns: 2fr 1fr 1fr;"`) while `display: grid`
-stays; spacing needs no override at all (`class: "gap-2"`).
+Data attributes: `data-mode` on root (`"insert"` \| `"swap"`), `data-dragging` and
+`data-drop-target` (never source) on tile wrappers. Tiles use `touch-action: none` with the 8px
+gesture machine, containment hit-testing (no midpoint hysteresis; element-hover fallback on rect
+miss), plain re-measure on `RectRefresh`, outside-bounds cancel, pre-`on_sort` state clear, and the
+same capture-substitute/recovery/context-menu handling as `SortableList`.
 
-| Attribute | Where | Present while |
-|---|---|---|
-| `data-mode` | root | always; valued `"insert"` or `"swap"` |
-| `data-dragging` | tile wrapper | this tile is being dragged |
-| `data-drop-target` | tile wrapper | this tile is hovered as the target (never the source) |
+## Types and helpers
 
-Behavior:
+- `SortEvent` (non-exhaustive: `from: usize`, `to: usize`; build with `SortEvent::new(from, to)`).
+- `ReorderMode`: `Insert` (default) or `Swap`. `Axis`: `Vertical` (default) or `Horizontal`.
+- `GridCell`: `{ row: usize, col: usize }` (`GridCell::new(row, col)`).
+- `DragHandleMode` (non-exhaustive): `WholeRow(TouchSense)` (default `Auto`) or
+  `Grip(Option<Callback<usize, Element>>)`.
 
-- The hovered tile is simply the one whose rect contains the pointer - no
-  midpoint hysteresis, since tiles do not shift while you hover in
-  swap/insert grids. A move over a tile element itself also falls back to
-  that tile's index when the pointer misses every measured rect.
-- Tile wrappers carry `touch-action: none`; grids rarely need to scroll
-  by dragging across their own tiles. Mouse, touch and pen use the same
-  gesture machine as `Draggable`, so the browser never creates a native
-  drag image and any 8px travel drags.
-- Tiles never transform mid-drag, so a rect-refresh ping triggers a plain
-  re-measure (lists re-anchor instead).
-- A release outside the tiles' bounding box cancels, and drag state
-  clears before `on_sort` runs. The same capture-substitute layer,
-  lost-release recovery and context-menu suppression as `SortableList`
-  apply.
-- The grid anchors the reduced-motion stylesheet once for its whole
-  subtree, so animated tiles (`FlipItem` and friends) inherit the
-  override without wiring of their own.
+| Function | Behavior |
+|---|---|
+| `apply_sort(&mut [T], SortEvent)` | Rotates slice in place so `from` moves to `to`; no-op if `from == to` or out of range. |
+| `apply_swap(&mut [T], SortEvent)` | Swaps `from` and `to` on any mutable slice; same range guards. |
+| `displacement(ix, from, over, step) -> f64` | Pure live-preview CSS-px offset assuming uniform row pitch `step` (offsets sum to zero). |
+| `dioxus_dnd::sortable::pointer_target(rects, from, current, at, axis) -> Option<usize>` | Pure midpoint-crossing hit-test against drag-start rects (not in prelude). |
+| `cell_of(index, cols) -> GridCell` | Flat index to `GridCell { row, col }` (`cols` clamped `>= 1`). |
+| `index_of(cell: GridCell, cols, len) -> Option<usize>` | `GridCell` to flat index, or `None` if `cell.col >= cols` or out of range. |
 
-## `SortEvent`
+## Related references
 
-"Move the item at `from` so it ends up at index `to`."
-
-| Field | Type | Meaning |
-|---|---|---|
-| `from` | `usize` | The index the item was picked up from. |
-| `to` | `usize` | The index the item ends up at in the post-move collection. |
-
-Non-exhaustive, so reorder context can be added without a major release.
-Synthesize your own events (reorder buttons, tests) with
-`SortEvent::new(from, to)`.
-
-## `ReorderMode`
-
-What a completed reorder gesture means. `Insert` (the default) removes
-the item and inserts it at the target index, the list reorder; `Swap`
-exchanges the two items' positions, the grid or tile swap. On
-`SortableGrid` it only sets `data-mode`; the apply function you call
-carries the semantics.
-
-## `Axis`
-
-Layout direction of a `SortableList`: `Vertical` (the default) or
-`Horizontal`. Decides whether the midpoint test and the preview slide use
-the Y axis or the X axis.
-
-## Applying events
-
-- `apply_sort(&mut Vec<T>, SortEvent)` removes the item at `from` and
-  inserts it at `to`: the standard list reorder. No-op when
-  `from == to` or either index is out of range.
-- `apply_swap(&mut [T], SortEvent)` exchanges the two positions instead,
-  for fixed-slot layouts. Same out-of-range guards; works on any mutable
-  slice.
-
-## Preview and hit-testing primitives
-
-Both pure, public for custom surfaces and tests.
-
-- `displacement(ix, from, over, step) -> f64` is the live-preview offset
-  in CSS px along the list axis for the row at `ix` while row `from` is
-  dragged over row `over`, with `step` the slot pitch. Rows between the
-  two indices shift by `step` to close the source slot, and the source
-  row itself translates to the target slot; the offsets sum to zero, so
-  every slot stays filled. Assumes uniform row sizes for the source's
-  travel distance.
-- `pointer_target(rects, from, current, at, axis) -> Option<usize>`
-  resolves which row should be the drop target while a drag from `from`
-  hovers at `at`, given per-row rects measured at drag start (the stable,
-  pre-displacement layout). A row is adopted only once the pointer
-  crosses its center in the travel direction; over the source row or
-  outside every rect it returns `current` unchanged. Not in the prelude;
-  call `dioxus_dnd::sortable::pointer_target`.
-
-## Grid coordinates
-
-Provided for custom layouts and keyboard grid navigation:
-
-- `cell_of(index, cols) -> (usize, usize)` gives the `(row, col)` of a
-  flat index. `cols` is clamped to at least 1.
-- `index_of(row, col, cols, len) -> Option<usize>` gives the flat index
-  of `(row, col)`, or `None` when `col >= cols` or the index reaches past
-  `len`.
-
-## Where the rest lives
-
-`ReorderButtons`, the no-gesture reorder fallback emitting the same
-`SortEvent`: [docs/api/accessibility.md](accessibility.md). `TouchSense`
-details:
-[docs/concepts/touch-and-input.md](../concepts/touch-and-input.md).
-`AutoScroll` and the rect-refresh channel:
-[docs/api/autoscroll.md](autoscroll.md). Cross-container moves:
-[docs/api/boards.md](boards.md).
+- `ReorderButtons`: [docs/api/accessibility.md](accessibility.md)
+- `TouchSense`: [docs/concepts/touch-and-input.md](../concepts/touch-and-input.md)
+- `AutoScroll` and `RectRefresh`: [docs/api/autoscroll.md](autoscroll.md)
+- Kanban / cross-group guide: [docs/concepts/boards.md](../concepts/boards.md)

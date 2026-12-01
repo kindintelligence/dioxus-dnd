@@ -1,181 +1,133 @@
 # Canvas API reference
 
-Free-position drops - node editors, whiteboards, floor planners. The drop
-answers not just "what landed" but "*where* exactly": corrected for grab
-offset, optionally snapped to a grid and clamped to bounds.
+Free-position drops (`CanvasDropZone`, `CanvasDrop`, `SnapGrid`, `Bounds`,
+`CanvasKeyboardPlacement`), pan/zoom transforms (`CanvasViewport`), and composable position
+modifiers (`apply_modifiers`, `DragModifier`).
 
-Concept guide: [docs/concepts/canvas.md](../concepts/canvas.md). The pan/zoom
-viewport and the composable modifier chain documented below live in
-`dioxus_dnd::core` (`src/core/viewport.rs`, `src/core/modifiers.rs`);
-everything on this page is re-exported from the prelude.
+Concept guide: [docs/concepts/canvas.md](../concepts/canvas.md). `CanvasViewport` and
+`DragModifier` live in `dioxus_dnd::core`; everything here is re-exported in the prelude.
 
-```rust,ignore
-CanvasDropZone::<Node> {
-    snap: SnapGrid(16.0),
-    bounds: Bounds { width: 640.0, height: 360.0 },
-    on_drop: move |drop: CanvasDrop<Node>| {
-        place_node(drop.payload.id, drop.position);
-    },
-    for node in nodes.read().clone() {
-        Draggable::<Node> { payload: node, style: "position: absolute;", NodeView {} }
+```rust,no_run
+use dioxus::prelude::*;
+use dioxus_dnd::prelude::*;
+
+#[derive(Clone, PartialEq)]
+struct Node {
+    id: u32,
+    pos: Point,
+}
+
+#[component]
+fn CanvasBoard() -> Element {
+    let mut nodes = use_signal(|| vec![Node { id: 1, pos: Point::new(32.0, 32.0) }]);
+    rsx! {
+        DndProvider::<Node> {
+            CanvasDropZone::<Node> {
+                snap: SnapGrid::new(16.0),
+                bounds: Bounds::new(640.0, 360.0),
+                on_drop: move |drop: CanvasDrop<Node>| {
+                    if let Some(n) = nodes.write().iter_mut().find(|n| n.id == drop.payload.id) {
+                        n.pos = drop.position;
+                    }
+                },
+                for node in nodes.read().clone() {
+                    Draggable::<Node> {
+                        key: "{node.id}",
+                        payload: node,
+                        style: "position: absolute;",
+                        "Node"
+                    }
+                }
+            }
+        }
     }
 }
 ```
 
 ## `CanvasDropZone`
 
-A canvas that reports drop positions. It uses the shared `DndContext<T>`;
-start drags with the core `Draggable` - its recorded grab offset is what
-makes the drop position feel exact, the element lands where its ghost was,
-not where the pointer tip was. Generic over `T: Clone + PartialEq +
-'static`, renders a wrapper `div` and forwards arbitrary attributes
-(`class`, `style`, `id`, ...) to it.
+Uses `DndContext<T>` (`T: Clone + PartialEq + 'static`) and `Draggable`'s grab offset so elements
+land where the ghost sat. Renders a wrapper `div` forwarding arbitrary attributes.
 
-| Prop | Type | Default | What it does |
+| Prop | Type | Default | Purpose |
 |---|---|---|---|
-| `id` | `Option<ZoneId>` | auto | Stable identity. Auto-generated ids start at 2^32; explicit ids in `u32` range never collide with them. |
-| `snap` | `Option<SnapGrid>` | `None` | Snap the corrected position to a square grid. |
-| `bounds` | `Option<Bounds>` | `None` | Clamp the corrected top-left position into these bounds. |
-| `viewport` | `Option<CanvasViewport>` | `None` | The canvas's pan and zoom, when its content is drawn through one. A drop's `pointer` and `position` are then world units, and `snap` and `bounds` apply in world units, so items land on the world's grid at any zoom. |
-| `keyboard` | `CanvasKeyboardPlacement` | `Center` | Placement policy for keyboard-driven canvas drops. |
-| `label` | `Option<String>` | `None` | Announced to screen readers when a keyboard drag targets the canvas. Kept in sync if the prop changes. |
-| `on_drop` | `EventHandler<CanvasDrop<T>>` | required | Fired with the completed, corrected drop. |
+| `id` | `Option<ZoneId>` | auto (`>= 2^32`) | Stable identity; explicit `u32`-range ids never collide. |
+| `snap` | `Option<SnapGrid>` | `None` | Snaps grab-corrected position to a square or rectangular grid. |
+| `bounds` | `Option<Bounds>` | `None` | Clamps top-left position into `0..=width`, `0..=height`. |
+| `viewport` | `Option<CanvasViewport>` | `None` | Pan/zoom viewport; reports drops in world units and applies `snap`/`bounds` in world units. |
+| `keyboard` | `CanvasKeyboardPlacement` | `Center` | Pointer placement policy for keyboard drops. |
+| `label` | `Option<String>` | `None` | Screen-reader label for keyboard drags; synced on change. |
+| `accepts` | `Option<Callback<T, bool>>` | `None` | Return `false` to reject a payload (suppresses highlight and drop). |
+| `accepts_query` | `Option<Callback<DropQuery<T>, bool>>` | `None` | Rich acceptance predicate with source, effect, input mode, pointer kind, and drag id. |
+| `allowed_effects` | `DropEffects` | `DropEffects::ALL` | Effects this canvas zone accepts. |
+| `on_drop` | `EventHandler<CanvasDrop<T>>` | required | Receives the corrected drop. |
 
-Data attributes:
+- Sets `data-active="true"` while an accepted drag with a non-`None` effect is in flight and
+  `data-over="true"` while hovered.
+- Registers in the zone registry and measures at mount; `snap`, `bounds`, `viewport`, and `keyboard`
+  are live props read on same-frame drops.
+- Keyboard drops resolve the pointer via `keyboard` with zero grab offset before snap and bounds.
+- Consumes enclosing `ParentZone` and provides `ParentZone(zone_id)` to nested zones.
 
-| Attribute | Present while |
-|---|---|
-| `data-active` | any drag is in flight (valued `"true"`, absent otherwise) |
+## `CanvasDrop`, `CanvasPlacement`, `SnapGrid`, `Bounds`, and `CanvasKeyboardPlacement`
 
-Behavior notes:
-
-- The zone registers in the provider's registry, so pointer and keyboard
-  drags can land on it, and measures itself the moment it mounts.
-- It has no `accepts` filter: every payload of `T` can land, and
-  `data-active` lights for every drag in the provider. Style the canvas as
-  a target then, e.g. Tailwind `data-active:outline-dashed`.
-- `snap`, `bounds`, `viewport` and `keyboard` are live props: the drop
-  callback, registered once at first render, keeps the latest render's
-  closure (`use_callback`), so a change is observed by the next drop.
-- On a keyboard drop the zone resolves the placement pointer through the
-  `keyboard` policy before running the position pipeline. Keyboard drops
-  carry a zero grab offset.
-- The zone discovers an enclosing `ParentZone` and registers as its child,
-  so keyboard traversal can descend into it, but it does not provide
-  `ParentZone` itself: zones nested inside a canvas do not see it as their
-  parent.
-
-## `CanvasDrop`
-
-A payload dropped at a position on the canvas, delivered to `on_drop`. Both
-points are relative to the canvas, in world units when the zone has a
-`viewport`.
-
-| Field | Type | Meaning |
-|---|---|---|
-| `payload` | `T` | The value that was dragged. |
-| `position` | `Point` | Top-left position for the dropped element: `pointer` minus the grab offset, then snap, then bounds. Write this into your model. |
-| `pointer` | `Point` | The raw pointer position, untouched. For keyboard drops this is the policy-resolved placement point. |
-
-Non-exhaustive: emitted by the zone, only ever consumed by callers, and
-likely to grow context fields (modifiers, effect). Destructure with `..`.
-
-## `SnapGrid`
-
-`SnapGrid(pub f64)` snaps positions to a square grid. `snap(p)` rounds each
-axis to the nearest multiple of the step; a step `<= 0.0` returns the point
-unchanged, so `SnapGrid(0.0)` is a no-op. For independent per-axis steps
-use `DragModifier::Snap` below.
-
-## `Bounds`
-
-`Bounds { width: f64, height: f64 }` clamps reported top-left positions
-into `0..=width` by `0..=height`. Bounds constrain the drop position
-returned in `CanvasDrop::position`; they do not account for the dropped
-element's own width or height. Subtract that yourself, or use the item
-methods, when the whole element must stay inside.
-
-| Method | Returns | What it does |
-|---|---|---|
-| `clamp(p)` | `Point` | Clamp a top-left point into `0..=width` by `0..=height`. |
-| `clamp_item(p, width, height)` | `Point` | Clamp a top-left so an item of `width` by `height` stays fully inside. An item larger than the bounds on an axis pins to zero on that axis. |
-| `clamp_rect(rect)` | `Point` | Clamp a rectangle by moving its top-left so the whole rectangle stays inside. Returns the corrected top-left. |
-
-Non-finite bounds never panic (std `f64::clamp` would): a NaN bound acts as
-unconstrained on that side rather than snapping the item to the origin, and
-negative coordinates still floor at zero. The oversized-item pin matches
-`DragModifier::KeepInside`.
-
-## `CanvasKeyboardPlacement`
-
-Where a keyboard-driven canvas drop places its pointer. Pointer drops use
-their event geometry; this policy applies only when the completed drop came
-from keyboard interaction.
-
-| Variant | Placement |
-|---|---|
-| `Center` (default) | The selected zone geometry supplied by core keyboard navigation: the canvas's measured center, or the origin if the canvas is unmeasured. |
-| `Origin` | The canvas origin. |
-| `Fixed(Point)` | A fixed canvas-local point. |
-
-Snap and bounds still apply afterwards, so keyboard drops land on the grid
-and inside the canvas like pointer drops do.
+- `CanvasDrop<T>` (non-exhaustive; `CanvasDrop::new(payload, position, pointer)`, canvas-local or
+  world coordinates): `payload: T`, `position: Point` (`pointer - grab`, then snap, then bounds),
+  `pointer: Point` (raw or keyboard-resolved).
+- `CanvasPlacement` (`CanvasPlacement::new(pointer, position)`):
+  `{ pointer: Point, position: Point }`
+  returned by `canvas_world_position`.
+- `SnapGrid { x: f64, y: f64 }`: construct square grids via `SnapGrid::new(step)` or rectangular
+  grids via `SnapGrid::xy(x, y)`. `snap(p)` rounds each axis to the nearest step (`<= 0.0` or
+  non-finite leaves that axis alone).
+- `Bounds { width: f64, height: f64 }` (`Bounds::new(width, height)`): constrains top-left
+  coordinates (non-finite/NaN bounds never panic; NaN acts unconstrained on that side, negatives
+  floor at zero):
+  - `clamp(p) -> Point`: clamps top-left into `0..=width` by `0..=height`.
+  - `clamp_item(p, size: Size) -> Point`: keeps an item of `size` fully inside (oversized axis pins
+    to `0`).
+  - `clamp_rect(rect) -> Point`: returns clamped top-left keeping `rect` inside.
+- `CanvasKeyboardPlacement`: `Center` (default; measured center or origin if unmeasured), `Origin`,
+  or `Fixed(Point)`. Snap and bounds apply afterwards.
 
 ## Position helpers
 
-Pure functions, usable for live previews and custom flows:
-
-| Function | Returns | What it does |
+| Function | Returns | Behavior |
 |---|---|---|
-| `canvas_position(pointer, grab, snap, bounds)` | `Point` | The exact pipeline the zone runs: `pointer - grab`, then optional `SnapGrid`, then optional `Bounds`, in that fixed order. |
-| `canvas_world_position(pointer, grab, viewport, snap, bounds)` | `(Point, Point)` | The pipeline a zone with a `viewport` runs: the canvas-local `pointer` and the `grab` (screen pixels) converted to world units first, then `canvas_position`. Returns the world pointer and the corrected world top-left. |
-| `canvas_keyboard_pointer(policy, element)` | `Point` | Resolve the canvas-local pointer for a keyboard drop; `element` is the zone-local point core navigation supplies. |
-| `client_to_canvas(client, canvas_rect)` | `Point` | Convert a viewport/client point to canvas-local coordinates (`client - canvas_rect.origin()`). |
-| `canvas_to_client(point, canvas_rect)` | `Point` | Convert a canvas-local point back to viewport/client coordinates. |
-
-Because clamping runs after snapping, a snapped position outside the bounds
-clamps back in and can sit off-grid at the edges.
+| `canvas_position(pointer, grab, snap, bounds)` | `Point` | Runs `pointer - grab`, then `snap`, then `bounds` (edge clamps can sit off-grid). |
+| `canvas_world_position(pointer, grab, viewport, snap, bounds)` | `CanvasPlacement` | Converts `pointer` and `grab` through `viewport` first, then runs `canvas_position`; returns `CanvasPlacement { pointer, position }` in world units. |
+| `canvas_keyboard_pointer(policy, element)` | `Point` | Resolves keyboard drop pointer from policy and core-supplied zone-local point. |
+| `client_to_canvas(client, canvas_rect)` | `Point` | `client - canvas_rect.origin()`. |
+| `canvas_to_client(point, canvas_rect)` | `Point` | Converts canvas-local point back to viewport coordinates. |
 
 ## Pan and zoom: `CanvasViewport`
 
-Pure pan/zoom geometry for canvas-like coordinate planes, in
-`dioxus_dnd::core`. The module intentionally has no event handling or
-component state: apps decide how zoom and pan are controlled, the helpers
-only convert points and deltas between screen/local space and world space.
+Pure screen/world transform in `dioxus_dnd::core`: `CanvasViewport { pan: Point, zoom: f64 }`
+(`Default`: `(0, 0)`, `1.0`; `CanvasViewport::new(pan, zoom)`). Non-finite or `<= 0` `zoom` is
+treated as `1.0`.
 
-`CanvasViewport { pan: Point, zoom: f64 }` is the transform: `pan` is the
-screen-space translation and `zoom` is the scale from world coordinates to
-screen coordinates. `Default` is `pan: (0, 0)`, `zoom: 1.0`; construct with
-`CanvasViewport::new(pan, zoom)`.
-
-| Function | Returns | What it does |
+| Function / Method | Returns | Formula / Behavior |
 |---|---|---|
-| `screen_to_world(point, viewport)` | `Point` | `(point - pan) / zoom`: a canvas-local point (a drop's `position`) into world coordinates. |
-| `world_to_screen(point, viewport)` | `Point` | `point * zoom + pan`: a world point into canvas-local coordinates for rendering. |
-| `screen_delta_to_world(delta, viewport)` | `Point` | `delta / zoom`: a screen movement into world units. Deltas ignore `pan`. |
-| `world_delta_to_screen(delta, viewport)` | `Point` | `delta * zoom`: a world movement into screen units. |
-| `CanvasViewport::zoom_at(at, zoom, min, max)` | `CanvasViewport` | The viewport zoomed to `zoom` about the canvas-local point `at` (the cursor, a pinch's centre): the world point under `at` stays under it. The zoom is clamped into `min..=max` first, so a zoom past a limit doesn't shift the pan. Use this for wheel and pinch zoom. |
-| `CanvasViewport::clamped_zoom(min, max)` | `CanvasViewport` | Copy of the viewport with `zoom` clamped into `min..=max` and the pan unchanged, so it zooms about the screen point where the world origin is drawn. An invalid `min` (non-finite or `<= 0`) becomes `0.0`; an invalid `max` leaves the upper side unclamped. |
-
-Every helper treats a non-finite or non-positive `zoom` as `1.0`, so a zero
-zoom converts at identity scale instead of dividing to infinity.
+| `screen_to_world(point, viewport)` | `Point` | `(point - pan) / zoom`. |
+| `world_to_screen(point, viewport)` | `Point` | `point * zoom + pan`. |
+| `screen_delta_to_world(delta, viewport)` | `Point` | `delta / zoom` (ignores `pan`). |
+| `world_delta_to_screen(delta, viewport)` | `Point` | `delta * zoom`. |
+| `CanvasViewport::zoom_at(at, zoom, min, max)` | `CanvasViewport` | Zooms about screen/local point `at` (clamped to `min..=max` first), keeping the world point under `at` fixed. |
+| `CanvasViewport::clamped_zoom(min, max)` | `CanvasViewport` | Clamps `zoom` into `min..=max` (invalid `min` -> `0.0`; invalid `max` -> unclamped). |
 
 ## Modifier chains: `apply_modifiers`
 
-Composable drag constraints in `dioxus_dnd::core`, applied as a chain to a
-proposed position. Where the canvas bakes snap-and-clamp into one
-component, this generalizes the idea, in the spirit of dnd-kit's modifiers:
-each `DragModifier` is a pure `Point -> Point` transform, and
-`apply_modifiers(chain, p, ctx)` feeds each output into the next, in slice
-order. A single modifier applies with `DragModifier::apply(p, &ctx)`.
+Pure composable `Point -> Point` constraints in `dioxus_dnd::core`: `apply_modifiers(chain, p, ctx)`
+runs a slice in order; `DragModifier::apply(p, &ctx)` runs one.
 
-```rust,ignore
-let ctx = ModifierCtx {
-    container: Some(Rect::new(0.0, 0.0, 400.0, 300.0)),
-    element: Some(Rect::new(0.0, 0.0, 40.0, 40.0)),
-};
+```rust
+use dioxus_dnd::prelude::*;
+
+let ctx = ModifierCtx::new()
+    .with_container(Rect::new(0.0, 0.0, 400.0, 300.0))
+    .with_element(Rect::new(0.0, 0.0, 40.0, 40.0));
 let chain = [
-    DragModifier::LockAxis { horizontal: false, vertical: true },
+    DragModifier::RestrictToAxis(Axis::Vertical),
     DragModifier::Snap { x: 8.0, y: 8.0 },
     DragModifier::KeepInside,
 ];
@@ -183,31 +135,19 @@ let p = apply_modifiers(&chain, Point::new(123.0, 999.0), &ctx);
 assert_eq!((p.x, p.y), (0.0, 260.0));
 ```
 
-`ModifierCtx` carries the geometry a modifier may need; fields a modifier
-does not need can stay `None`:
+- `ModifierCtx` (non-exhaustive): build with `ModifierCtx::new()`, `.with_container(Rect)`, and
+  `.with_element(Rect)`.
+- `DragModifier::RestrictToAxis(Axis)`: allows movement only along `Axis::Horizontal` or
+  `Axis::Vertical`, zeroing the orthogonal coordinate (run over movement deltas rather than absolute
+  positions).
+- `DragModifier::Snap { x, y }`: per-axis grid snap (`<= 0` leaves axis unchanged).
+- `DragModifier::KeepInside`: clamps `element` inside `container` (no-op if either is `None`;
+  oversized element pins to container origin). Order matters: snap before `KeepInside` lets clamp
+  win at edges; snap after stays on-grid but may overflow.
 
-| Field | Type | Meaning |
-|---|---|---|
-| `container` | `Option<Rect>` | The container the element should stay inside, for `KeepInside`. |
-| `element` | `Option<Rect>` | The dragged element's size, positioned at the proposed point. |
+## Related references
 
-`DragModifier` variants:
-
-| Variant | What it does |
-|---|---|
-| `LockAxis { horizontal, vertical }` | Zeroes the value on a locked axis; `horizontal: false` freezes X. Reads as "zero out movement", so run chains over movement deltas when locking, an absolute position collapses to `0` on the locked axis. |
-| `Snap { x, y }` | Snap each axis to its own grid step; a step `<= 0` leaves that axis alone. |
-| `KeepInside` | Clamp so the element (its `ModifierCtx::element` size) stays inside `ModifierCtx::container`. No-op when either rect is missing. An element larger than the container on an axis pins to the container's origin on that axis. |
-
-Order matters: snap before `KeepInside` and the clamp wins at the edges;
-snap after and the result always sits on the grid but may poke outside.
-
-## Where the rest lives
-
-`Point`, `Rect`, `ZoneId`, the context (`use_dnd`, `pointer()`, `grab()`)
-and the registry (`cached_rect` for live previews):
-[docs/api/core.md](core.md). `Draggable`, `DropZone` and the `DropOutcome`
-the registry delivers: [docs/api/drag-and-drop.md](drag-and-drop.md).
-Native file and external drags over a canvas:
-[docs/api/file-drops.md](file-drops.md) and
-[docs/api/external-content.md](external-content.md).
+- `Point`, `Rect`, `ZoneId`, context, registry: [docs/api/core.md](core.md)
+- `Draggable`, `DropZone`, `DropOutcome`: [docs/api/drag-and-drop.md](drag-and-drop.md)
+- Native file/external drops: [docs/api/file-drops.md](file-drops.md),
+  [docs/api/external-content.md](external-content.md)

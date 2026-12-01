@@ -1012,7 +1012,7 @@ dependencies = [
 
 [[package]]
 name = "dioxus-dnd"
-version = "4.0.0-alpha.1"
+version = "4.0.0-alpha.2"
 dependencies = [
  "bytes",
  "dioxus",
@@ -1020,6 +1020,7 @@ dependencies = [
  "dioxus-i18n",
  "dioxus-ssr",
  "futures-util",
+ "objc2-app-kit",
  "serde",
  "serde_json",
  "tokio",

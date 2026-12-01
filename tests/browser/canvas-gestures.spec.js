@@ -30,8 +30,6 @@ async function startDrag(page, node, x, y) {
   await expect(node).toHaveAttribute("data-dragging", "true");
 }
 
-// The pointer was captured at the press, so the browser sent the click to the
-// node instead of the button pressed.
 test("a click and a double click on a child inside a node reach the child", async ({ page }) => {
   const { status } = await open(page);
   await page.locator("#cg-child").click();
@@ -53,8 +51,6 @@ test("a finished drag fires no click on the node; a plain press does", async ({ 
   await expect(status).toHaveAttribute("data-clicks", "1");
 });
 
-// The grab came from the event's offsetX/offsetY, measured from the child
-// pressed: a node grabbed below its 32px header landed 32px too low.
 test("a node grabbed below its header lands where its ghost was", async ({ page }) => {
   const { node, status } = await open(page);
   const before = await node.boundingBox();
@@ -68,8 +64,6 @@ test("a node grabbed below its header lands where its ghost was", async ({ page 
   await page.mouse.up();
   await expect(status).toHaveAttribute("data-end", "dropped");
 
-  // Within the canvas's 1px border: drop points are measured from its outer
-  // edge, places from inside it.
   await expect
     .poll(async () => {
       const after = await node.boundingBox();
@@ -94,7 +88,6 @@ test("Escape cancels a pointer drag and the node stays", async ({ page }) => {
   expect(await node.boundingBox()).toEqual(before);
 });
 
-// It dropped wherever the cursor came back into the window.
 test("the window losing focus cancels a pointer drag", async ({ page }) => {
   const { node, status } = await open(page);
   const before = await node.boundingBox();
@@ -121,7 +114,6 @@ test("a cancel from another pointer leaves the drag", async ({ page }) => {
   await expect(status).toHaveAttribute("data-end", "dropped");
 });
 
-// It went on as a drag of the node, which moved under the pinch.
 test("a second finger makes it a pinch: the drag ends and the node stays", async ({ page }) => {
   const { node, status } = await open(page);
   const before = await node.boundingBox();
@@ -155,7 +147,6 @@ test("a second finger makes it a pinch: the drag ends and the node stays", async
   expect(await node.boundingBox()).toEqual(before);
 });
 
-// Space typed in the field lifted the node and was swallowed.
 test("keys typed in a field inside a node are the field's", async ({ page }) => {
   const { node } = await open(page);
   const field = page.locator("#cg-field");
@@ -166,7 +157,6 @@ test("keys typed in a field inside a node are the field's", async ({ page }) => 
   await expect(node).not.toHaveAttribute("data-dragging", "true");
 });
 
-// The repeat dropped the node into the canvas, its corner at the centre.
 test("held, Enter doesn't drop what it lifted", async ({ page }) => {
   const { node, status } = await open(page);
   await node.focus();
@@ -182,8 +172,6 @@ test("held, Enter doesn't drop what it lifted", async ({ page }) => {
   await expect(status).toHaveAttribute("data-end", "cancelled");
 });
 
-// The drag stayed live after focus left, and the next Enter elsewhere dropped
-// it.
 test("Tab during a keyboard drag puts the node back", async ({ page }) => {
   const { node, status } = await open(page);
   const before = await node.boundingBox();

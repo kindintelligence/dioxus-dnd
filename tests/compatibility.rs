@@ -1,58 +1,67 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
-use dioxus::prelude::Callback;
+use dioxus::prelude::*;
+use dioxus_dnd::canvas::{CanvasDrop, CanvasPlacement};
 use dioxus_dnd::core::{
-    apply_clone_or_move, apply_list_clone_or_move, DragMode, DragState, DropEffect, DropOutcome,
+    apply_clone_or_move, apply_list_clone_or_move, use_dnd_monitor, DndEvent, DndProvider, DragId,
+    DragMode, DragSnapshot, DragState, DropEffect, DropOutcome, DropQuery, DropReceipt, DropZone,
     Point, PointerKind, Rect, ZoneId, ZoneRecord,
 };
+use dioxus_dnd::external::{ExternalDrop, ExternalPayload};
+use dioxus_dnd::files::{FileDrop, FileDropOrigin};
+use dioxus_dnd::multiselect::SelectionOrder;
+use dioxus_dnd::sortable::{DropPlacement, ReorderEvent, SortableGroupId, SortablePayload};
+use dioxus_dnd::test::{drag_sim, DragSimProbe};
+
+#[cfg(feature = "serde")]
+use dioxus_dnd::external::{TypedDrop, TypedPayloadError};
 
 fn outcome(payload: u32) -> DropOutcome<u32> {
-    DropOutcome {
-        payload,
-        from: Some(ZoneId(1)),
-        to: ZoneId(2),
-        effect: DropEffect::Move,
-        mode: DragMode::Pointer,
-        client: Point::default(),
-        element: Point::default(),
-        grab: Point::default(),
-        edge: None,
-    }
+    DropOutcome::new(payload, ZoneId(2))
+        .with_from(Some(ZoneId(1)))
+        .with_effect(DropEffect::Move)
+        .with_mode(DragMode::Pointer(PointerKind::Mouse))
+        .with_client(Point::default())
+        .with_element(Point::default())
+        .with_grab(Point::default())
+        .with_edge(None)
 }
 
-fn construct_version_three_public_records(on_drop: Callback<DropOutcome<u32>>) {
-    let _zone = ZoneRecord::<u32> {
-        id: ZoneId(1),
-        parent: None,
-        label: Some("target".to_string()),
-        on_drop,
-        accepts: None,
-        mounted: None,
-        rect: Some(Rect::new(0.0, 0.0, 10.0, 10.0)),
-    };
+fn construct_version_four_public_records(
+    on_drop: Callback<DropOutcome<u32>>,
+) -> (ZoneRecord<u32>, DragState<u32>) {
+    let mut zone = ZoneRecord::<u32>::new(ZoneId(1), on_drop);
+    zone.parent = None;
+    zone.label = Some("target".to_string());
+    zone.accepts = None;
+    zone.mounted = None;
+    zone.rect = Some(Rect::new(0.0, 0.0, 10.0, 10.0));
 
-    let _drag = DragState::<u32> {
-        payload: Some(1),
-        source: Some(ZoneId(1)),
-        over: None,
-        pointer: Point::default(),
-        grab: Point::default(),
-        effect: DropEffect::Move,
-        mode: DragMode::Pointer,
-        pointer_kind: PointerKind::Mouse,
-        source_rect: None,
-        refocus: None,
-        settle: None,
-    };
+    let mut drag = DragState::<u32>::default();
+    drag.payload = Some(1);
+    drag.source = Some(ZoneId(1));
+    drag.over = None;
+    drag.pointer = Point::default();
+    drag.grab = Point::default();
+    drag.effect = DropEffect::Move;
+    drag.mode = DragMode::Pointer(PointerKind::Mouse);
+    drag.source_rect = None;
+    drag.refocus = None;
+    drag.settle = None;
+
+    (zone, drag)
 }
 
 #[test]
-fn version_three_public_records_remain_constructible() {
-    let _contract: fn(Callback<DropOutcome<u32>>) = construct_version_three_public_records;
+fn version_four_public_records_are_constructible_via_builders_and_defaults() {
+    type RecordBuilder = fn(Callback<DropOutcome<u32>>) -> (ZoneRecord<u32>, DragState<u32>);
+    let _contract: RecordBuilder = construct_version_four_public_records;
 }
 
 #[test]
-fn version_three_model_helpers_still_return_unit() {
+fn model_helpers_return_unit() {
     let mut zones = HashMap::from([(ZoneId(1), vec![1]), (ZoneId(2), Vec::new())]);
     let _: () = apply_clone_or_move(&mut zones, outcome(1), |value| *value, |value| value);
 
@@ -65,4 +74,173 @@ fn version_three_model_helpers_still_return_unit() {
         |value| *value,
         |value| value,
     );
+}
+
+#[test]
+fn version_four_value_records_and_constructors_remain_accessible() {
+    let mut query = DropQuery::new(7u32);
+    query.source = Some(ZoneId(1));
+    query.proposed_effect = DropEffect::Copy;
+    query.mode = DragMode::Keyboard;
+    query.drag_id = Some(DragId(9));
+    assert_eq!(query.payload, 7);
+    assert_eq!(query.source, Some(ZoneId(1)));
+    assert_eq!(query.proposed_effect, DropEffect::Copy);
+    assert_eq!(query.mode, DragMode::Keyboard);
+    assert_eq!(query.drag_id, Some(DragId(9)));
+
+    let canvas_drop = CanvasDrop::new(42u32, Point::new(10.0, 20.0), Point::new(12.0, 24.0));
+    assert_eq!(canvas_drop.payload, 42);
+    assert_eq!(canvas_drop.position, Point::new(10.0, 20.0));
+    assert_eq!(canvas_drop.pointer, Point::new(12.0, 24.0));
+
+    let placement = CanvasPlacement::new(Point::new(12.0, 24.0), Point::new(10.0, 20.0));
+    assert_eq!(placement.pointer, Point::new(12.0, 24.0));
+    assert_eq!(placement.position, Point::new(10.0, 20.0));
+
+    let group_a = SortableGroupId::new(1);
+    let group_b = SortableGroupId::new(2);
+    let sortable_payload = SortablePayload::new(group_a, 99u32, 3);
+    assert_eq!(sortable_payload.group, group_a);
+    assert_eq!(sortable_payload.item, 99);
+    assert_eq!(sortable_payload.position, 3);
+
+    let reorder = ReorderEvent::new(99u32, group_a, group_b, DropPlacement::Before(100));
+    assert_eq!(reorder.active, 99);
+    assert_eq!(reorder.from_group, group_a);
+    assert_eq!(reorder.to_group, group_b);
+    assert_eq!(reorder.target, DropPlacement::Before(100));
+
+    let file_drop = FileDrop::new(
+        Vec::new(),
+        FileDropOrigin::Drop {
+            client: Point::new(15.0, 25.0),
+            element: Point::new(5.0, 6.0),
+        },
+    );
+    assert!(file_drop.files.is_empty());
+    assert_eq!(file_drop.client(), Some(Point::new(15.0, 25.0)));
+    assert_eq!(file_drop.element(), Some(Point::new(5.0, 6.0)));
+
+    let picker_drop = FileDrop::new(Vec::new(), FileDropOrigin::Picker);
+    assert_eq!(picker_drop.origin, FileDropOrigin::Picker);
+    assert_eq!(picker_drop.client(), None);
+    assert_eq!(picker_drop.element(), None);
+
+    let external_drop = ExternalDrop::new(
+        vec![ExternalPayload::Text("hello".into())],
+        Vec::new(),
+        Point::new(30.0, 40.0),
+        Point::new(10.0, 12.0),
+    );
+    assert_eq!(external_drop.text(), Some("hello"));
+    assert!(external_drop.files.is_empty());
+    assert_eq!(external_drop.client, Point::new(30.0, 40.0));
+    assert_eq!(external_drop.element, Point::new(10.0, 12.0));
+
+    let order = SelectionOrder::from(vec![1u32, 2, 3]);
+    assert_eq!(&*order, &[1, 2, 3]);
+    assert_eq!(order, order.clone());
+}
+
+#[test]
+fn drag_snapshot_and_drop_receipt_expose_version_four_fields() {
+    #[derive(Clone, Props)]
+    struct MonitorProps {
+        events: Rc<RefCell<Vec<DndEvent<u32>>>>,
+    }
+    impl PartialEq for MonitorProps {
+        fn eq(&self, other: &Self) -> bool {
+            Rc::ptr_eq(&self.events, &other.events)
+        }
+    }
+
+    #[component]
+    fn Scene(events: Rc<RefCell<Vec<DndEvent<u32>>>>) -> Element {
+        use_dnd_monitor::<u32>(move |event| events.borrow_mut().push(event));
+        rsx! {
+            DragSimProbe::<u32> {}
+            DropZone::<u32> {
+                id: ZoneId(10),
+                on_drop: move |_| {},
+                "zone"
+            }
+        }
+    }
+
+    fn app(props: MonitorProps) -> Element {
+        rsx! {
+            DndProvider::<u32> {
+                Scene { events: props.events }
+            }
+        }
+    }
+
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let mut dom = VirtualDom::new_with_props(
+        app,
+        MonitorProps {
+            events: events.clone(),
+        },
+    );
+    dom.rebuild_in_place();
+
+    let mut sim = drag_sim::<u32>();
+    sim.place(&dom, ZoneId(10), Rect::new(0.0, 0.0, 100.0, 100.0));
+    sim.pick_up_from(&dom, 55u32, Some(ZoneId(1)));
+    sim.move_to(&dom, Point::new(40.0, 50.0));
+    assert_eq!(sim.release(&dom), Some(ZoneId(10)));
+
+    let captured = events.borrow();
+    let started: &DragSnapshot<u32> = captured
+        .iter()
+        .find_map(|event| match event {
+            DndEvent::Started(snapshot) => Some(snapshot),
+            _ => None,
+        })
+        .expect("started snapshot");
+    assert_eq!(started.payload, 55);
+    assert_eq!(started.source, Some(ZoneId(1)));
+    assert_eq!(started.over, None);
+    assert_eq!(started.pointer, Point::default());
+    assert_eq!(started.grab, Point::default());
+    assert_eq!(started.effect, DropEffect::Move);
+    assert_eq!(started.mode, DragMode::Pointer(PointerKind::Mouse));
+    assert_eq!(started.source_rect, None);
+    let _ = (started.id, started.session);
+
+    let receipt: &DropReceipt<u32> = captured
+        .iter()
+        .find_map(|event| match event {
+            DndEvent::Dropped(receipt) => Some(receipt),
+            _ => None,
+        })
+        .expect("drop receipt");
+    assert_eq!(receipt.drag.payload, 55);
+    assert_eq!(receipt.drag.over, Some(ZoneId(10)));
+    assert_eq!(receipt.outcome.payload, 55);
+    assert_eq!(receipt.outcome.to, ZoneId(10));
+    assert_eq!(receipt.outcome.from, Some(ZoneId(1)));
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn serde_public_records_and_errors_are_constructible() {
+    let typed_drop = TypedDrop::new(7u32, Point::new(1.0, 2.0), Point::new(3.0, 4.0));
+    assert_eq!(typed_drop.payload, 7);
+    assert_eq!(typed_drop.client, Point::new(1.0, 2.0));
+    assert_eq!(typed_drop.element, Point::new(3.0, 4.0));
+
+    let ser = TypedPayloadError::Serialize("bad ser".into());
+    let de = TypedPayloadError::Deserialize("bad de".into());
+    let dt = TypedPayloadError::DataTransfer("bad dt".into());
+    assert_eq!(
+        ser.to_string(),
+        "failed to serialize typed payload: bad ser"
+    );
+    assert_eq!(
+        de.to_string(),
+        "failed to deserialize typed payload: bad de"
+    );
+    assert_eq!(dt.to_string(), "DataTransfer operation failed: bad dt");
 }
