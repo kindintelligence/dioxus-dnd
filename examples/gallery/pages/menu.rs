@@ -1,4 +1,4 @@
-//! Menu: live demo plus how the pattern works.
+//! Menu: filter-driven and shuffle-driven FLIP reflow transitions with FlipItem.
 
 use dioxus::prelude::*;
 use dioxus_dnd::prelude::*;
@@ -8,87 +8,75 @@ use crate::ui::*;
 #[component]
 pub fn MenuPage() -> Element {
     rsx! {
-        PageIntro {
-            kicker: "Motion",
+        ComponentHeader {
             title: "Menu",
-            lead: "The same FlipItem as the shuffle, driven by a filter instead of a drag. Hide some dishes and the survivors glide into the gaps: proof that the animation belongs to the layout change, not to any particular gesture.",
+            primitive: "FlipItem",
+            summary: "Filter or shuffle keyed grid items and let surviving nodes glide smoothly into their new slots.",
         }
-        MenuDemo {}
-        DocBlock { title: "How it works",
-            Steps {
-                steps: vec![
-                    (
-                        "Filtering removes keyed nodes.",
-                        "The for loop simply skips dishes that fail the filter. Because each survivor keeps its key, Dioxus keeps its DOM node and only its grid position changes.",
-                    ),
-                    (
-                        "Survivors measure their jump.",
-                        "One epoch bump per filter change tells every FlipItem to compare rectangles. A dish that moved three cells up glides three cells up; a dish that stayed put does nothing.",
-                    ),
-                    (
-                        "The recipe generalizes.",
-                        "Stable keys plus one epoch bump is the entire integration, whatever caused the reflow: filters, sorting controls, drag reorders, or data arriving. It is the cheapest way to make state changes feel physical across an app.",
-                    ),
-                ],
-            }
+        DemoFrame {
+            code: SNIPPET,
+            hint: "Switch filter tabs or click Shuffle to animate layout changes with FLIP motion",
+            MenuDemo {}
         }
-        DocBlock { title: "Use it",
-            CodeBlock { code: SNIPPET }
-            Prose {
-                p {
-                    "Compare with the Shuffle page: the FlipItem usage is character-for-character the same. Only the thing bumping the epoch changed, from a shuffle button to filter chips."
-                }
-            }
-            DioxusNote {
-                p {
-                    "Conditional rendering in Dioxus is ordinary Rust control flow: this page filters with a plain iterator inside the for loop. There is no special directive to learn; if an expression yields the item, it renders."
-                }
-            }
-        }
-        DocBlock { title: "The API",
+        ApiSection {
             PropsTable {
-                title: "FlipItem props",
+                title: "FlipItem",
                 rows: vec![
-                    ("epoch", "usize, required", "Bump whenever the layout changes; triggers a re-measure."),
-                    ("duration", "f64 = 200.0", "Transition duration in milliseconds."),
-                    ("easing", "String = \"ease\"", "CSS easing function for the glide."),
-                ],
-            }
-        }
-        DocBlock { title: "Good to know",
-            ApiNotes {
-                notes: vec![
-                    (
-                        "Keys are the contract:",
-                        "filter by retaining identity, never by rebuilding items with new keys, or there is no move to measure.",
-                    ),
-                    (
-                        "Entering items do not animate,",
-                        "only survivors that moved; pair with your own enter transition if appearing dishes should fade in.",
-                    ),
-                    (
-                        "One epoch signal can serve",
-                        "several FlipItem groups that change together; they all re-measure on the same bump.",
-                    ),
-                    (
-                        "Interleave your data",
-                        "in demos and empty states so a filter pulls survivors from scattered cells; the glide is what sells it.",
-                    ),
+                    ("epoch", "usize, required", "Increment after any filter, reorder, or layout change to trigger FLIP."),
+                    ("duration", "Duration = 200ms", "Transition duration for the glide."),
+                    ("easing", "Easing = Easing::Ease", "CSS easing function for the glide (accepts &str/String via Into)."),
+                    ("key", "special attr, required", "Stable item identity so Dioxus moves existing DOM nodes."),
                 ],
             }
         }
     }
 }
 
-const SNIPPET: &str = r#"for dish in all.read().iter().filter(|d| filter() == "All" || d.cat == filter()) {
+const SNIPPET: &str = r#"let active = filter();
+let visible: Vec<Dish> = all
+    .read()
+    .iter()
+    .filter(|d| active.is_none_or(|cat| d.cat == cat))
+    .cloned()
+    .collect();
+
+button {
+    onclick: move |_| { all.write().rotate_left(1); epoch += 1; },
+    "Shuffle"
+}
+
+for dish in visible {
     FlipItem {
         key: "{dish.id}",
         epoch: epoch(),
-        DishChip { dish: dish.clone() }
+        DishChip { dish }
     }
 }"#;
 
-// --- 12. menu filter (FLIP on a filter change, survivors reflow) -------------
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DishCategory {
+    Mains,
+    SmallPlates,
+    Sweets,
+}
+
+impl DishCategory {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Mains => "Mains",
+            Self::SmallPlates => "Small plates",
+            Self::Sweets => "Sweets",
+        }
+    }
+
+    fn dot_class(self) -> &'static str {
+        match self {
+            Self::Mains => "bg-blue-500",
+            Self::SmallPlates => "bg-emerald-500",
+            Self::Sweets => "bg-amber-500",
+        }
+    }
+}
 
 #[component]
 fn MenuDemo() -> Element {
@@ -96,96 +84,135 @@ fn MenuDemo() -> Element {
     struct Dish {
         id: u32,
         name: &'static str,
-        cat: &'static str,
+        cat: DishCategory,
     }
-    // Interleaved so filtering to one course pulls dishes from scattered cells.
-    let all = use_signal(|| {
+    let mut all = use_signal(|| {
         vec![
             Dish {
                 id: 1,
                 name: "Wood-fired margherita",
-                cat: "Mains",
+                cat: DishCategory::Mains,
             },
             Dish {
                 id: 2,
                 name: "Burrata and peach",
-                cat: "Small plates",
+                cat: DishCategory::SmallPlates,
             },
             Dish {
                 id: 3,
                 name: "Olive oil cake",
-                cat: "Sweets",
+                cat: DishCategory::Sweets,
             },
             Dish {
                 id: 4,
                 name: "Rigatoni al ragu",
-                cat: "Mains",
+                cat: DishCategory::Mains,
             },
             Dish {
                 id: 5,
                 name: "Charred shishitos",
-                cat: "Small plates",
+                cat: DishCategory::SmallPlates,
             },
             Dish {
                 id: 6,
                 name: "Affogato",
-                cat: "Sweets",
+                cat: DishCategory::Sweets,
             },
             Dish {
                 id: 7,
                 name: "Roast chicken",
-                cat: "Mains",
+                cat: DishCategory::Mains,
             },
             Dish {
                 id: 8,
                 name: "Warm focaccia",
-                cat: "Small plates",
+                cat: DishCategory::SmallPlates,
             },
             Dish {
                 id: 9,
                 name: "Tiramisu",
-                cat: "Sweets",
+                cat: DishCategory::Sweets,
             },
         ]
     });
-    let mut filter = use_signal(|| "All");
+    let mut filter = use_signal(|| None::<DishCategory>);
     let mut epoch = use_signal(|| 0usize);
-    let dot = |cat: &str| match cat {
-        "Mains" => "bg-[#3E7558]",
-        "Small plates" => "bg-[#6C9984]",
-        _ => "bg-[#B88B2F]",
-    };
+    let active_filter = filter();
+    let visible: Vec<Dish> = all
+        .read()
+        .iter()
+        .filter(|d| active_filter.is_none_or(|cat| d.cat == cat))
+        .cloned()
+        .collect();
     rsx! {
-        Section {
-            title: "Menu",
-            note: "Filter the menu and the remaining dishes glide up to fill the gaps: the same animation, driven by a filter instead of a drag.",
-            tag: "FlipItem",
-            div { class: "space-y-3",
-                div { class: "flex flex-wrap gap-2",
-                    for t in ["All", "Mains", "Small plates", "Sweets"] {
-                        button {
-                            class: if filter() == t { "rounded-full bg-[#1C4A38] px-3 py-1 text-[12px] font-medium text-white shadow-[0_2px_6px_-2px_rgba(28,74,56,0.5)] transition" } else { "rounded-full bg-[#7A776C]/10 px-3 py-1 text-[12px] font-medium text-[#45423B] transition hover:bg-[#7A776C]/15 hover:text-[#1C4A38]" },
-                            onclick: move |_| {
-                                if filter() != t {
-                                    filter.set(t);
-                                    epoch += 1;
+        div { class: "space-y-4",
+            div { class: "flex flex-wrap items-center justify-between gap-2",
+                div { class: "flex flex-wrap items-center gap-1.5",
+                    for cat in [
+                        None,
+                        Some(DishCategory::Mains),
+                        Some(DishCategory::SmallPlates),
+                        Some(DishCategory::Sweets),
+                    ] {
+                        {
+                            let label = cat.map_or("All", DishCategory::label);
+                            let selected = active_filter == cat;
+                            rsx! {
+                                button {
+                                    key: "{label}",
+                                    r#type: "button",
+                                    aria_pressed: if selected { "true" } else { "false" },
+                                    class: if selected {
+                                        "h-7 rounded-md border border-zinc-900 bg-zinc-900 px-2.5 text-[11.5px] font-medium text-white transition dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-950"
+                                    } else {
+                                        "h-7 rounded-md border border-zinc-200/90 bg-white px-2.5 text-[11.5px] font-medium text-zinc-600 shadow-2xs transition hover:border-transparent hover:bg-zinc-100 hover:text-zinc-950 hover:shadow-none dark:border-zinc-800/90 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-transparent dark:hover:bg-zinc-800/85 dark:hover:text-zinc-100"
+                                    },
+                                    onclick: move |_| {
+                                        if filter() != cat {
+                                            filter.set(cat);
+                                            epoch += 1;
+                                        }
+                                    },
+                                    "{label}"
                                 }
-                            },
-                            "{t}"
+                            }
                         }
                     }
                 }
-                div { class: "grid grid-cols-2 gap-2 sm:grid-cols-3",
-                    for d in all.read().iter().filter(|d| filter() == "All" || d.cat == filter()).cloned() {
-                        // Stable key per dish so a survivor keeps its DOM node
-                        // across the filter change and FlipItem can glide it.
-                        FlipItem {
-                            key: "{d.id}",
-                            epoch: epoch(),
-                            class: "flex items-center gap-2 rounded-xl bg-gradient-to-b from-[#FBFAF6] to-[#F6F3EC] px-3 py-2.5 text-[12px] text-[#2C2A25] shadow-[inset_0_1px_0_rgba(255,255,255,0.4),inset_0_0_0_1px_rgba(26,24,21,0.05),0_1px_2px_rgba(26,24,21,0.08)]",
-                            span { class: "inline-block h-2 w-2 shrink-0 rounded-full {dot(d.cat)}" }
-                            span { class: "min-w-0 truncate", "{d.name}" }
-                        }
+                button {
+                    r#type: "button",
+                    aria_label: "Shuffle",
+                    title: "Shuffle",
+                    onclick: move |_| {
+                        all.write().rotate_left(1);
+                        epoch += 1;
+                    },
+                    class: "grid h-7 w-7 place-items-center rounded-md border border-zinc-200/90 bg-white text-zinc-600 shadow-2xs transition hover:border-transparent hover:bg-zinc-100 hover:text-zinc-950 hover:shadow-none active:scale-[0.97] dark:border-zinc-800/90 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-transparent dark:hover:bg-zinc-800/85 dark:hover:text-zinc-50",
+                    svg {
+                        class: "h-3.5 w-3.5",
+                        "viewBox": "0 0 18 18",
+                        fill: "none",
+                        stroke: "currentColor",
+                        "stroke-width": "1.5",
+                        "stroke-linecap": "round",
+                        "stroke-linejoin": "round",
+                        "aria-hidden": "true",
+                        polyline { points: "13.5 16 16.25 13.25 13.5 10.5" }
+                        path { d: "M9.147,11l1.253,1.521c.38,.461,.946,.729,1.544,.729h4.056" }
+                        path { d: "M1.75,4.75h1.306c.598,0,1.164,.267,1.544,.729l1.253,1.521" }
+                        polyline { points: "13.5 2 16.25 4.75 13.5 7.5" }
+                        path { d: "M1.75,13.25h1.306c.598,0,1.164-.267,1.544-.729l5.8-7.043c.38-.461,.946-.729,1.544-.729h4.056" }
+                    }
+                }
+            }
+            div { class: "grid min-h-[132px] content-start grid-cols-2 gap-2 sm:grid-cols-3",
+                for d in visible {
+                    FlipItem {
+                        key: "{d.id}",
+                        epoch: epoch(),
+                        class: "flex items-center gap-2 rounded-lg border border-zinc-200/90 bg-white px-3 py-2.5 text-[12.5px] font-medium text-zinc-800 shadow-[0_1px_2px_rgba(9,9,11,0.03)] transition hover:border-transparent hover:bg-zinc-100/90 hover:shadow-none dark:border-zinc-800/90 dark:bg-zinc-900 dark:text-zinc-200 dark:shadow-none dark:hover:border-transparent dark:hover:bg-zinc-800/85",
+                        span { class: "inline-block h-2 w-2 shrink-0 rounded-[2px] {d.cat.dot_class()}" }
+                        span { class: "min-w-0 truncate", "{d.name}" }
                     }
                 }
             }

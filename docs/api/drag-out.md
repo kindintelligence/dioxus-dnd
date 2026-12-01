@@ -1,102 +1,74 @@
 # Drag-out API reference
 
-Drag *out* of your app, the mirror of the `external` module: wrap content
-in `ExternalDragSource` and users can drag it into other browser tabs, the
-URL bar, text editors, or any application that accepts the standard
-`DataTransfer` formats.
+Drag content *out* of your app into other tabs or external apps by populating native `DataTransfer`
+via `ExternalDragSource`, `OutboundContent`, and `TypedDragSource`.
 
-Concept guide: [docs/concepts/drag-out.md](../concepts/drag-out.md).
-No provider needed - the browser is the transport here, not the shared
-context.
+Concept guide: [docs/concepts/drag-out.md](../concepts/drag-out.md). No `DndProvider` needed; the
+browser renders the native drag image (`DragOverlay` does not apply).
 
-```rust,ignore
-ExternalDragSource {
-    content: OutboundContent::url("https://dioxuslabs.com", Some("Dioxus")),
-    "Drag this link to another tab"
+```rust,no_run
+use dioxus::prelude::*;
+use dioxus_dnd::prelude::*;
+
+#[component]
+fn OutboundLink() -> Element {
+    rsx! {
+        ExternalDragSource {
+            content: OutboundContent::url("https://dioxuslabs.com", Some("Dioxus")),
+            "Drag link"
+        }
+    }
 }
 ```
 
 ## `ExternalDragSource`
 
-Makes its children draggable out of the app, populating the native
-`DataTransfer` on drag start. Renders a wrapper `div` with the native
-`draggable` attribute and forwards arbitrary attributes (`class`, `style`,
-`id`, ...) to it.
+Wrapper `div` with native `draggable` and forwarded attributes (`class`, `style`, `id`, ...). On
+drag start it stops propagation, writes each `(format, data)` pair in order (best-effort; rejected
+formats do not abort the rest), and sets `effectAllowed`.
 
 | Prop | Type | Default | What it does |
 |---|---|---|---|
-| `content` | `OutboundContent` | required | The content written to the drag's `DataTransfer`. |
-| `effect` | `DropEffect` | `Copy` | Effect advertised to the receiving application (`effectAllowed`). `Copy` is what outbound drags almost always mean. |
-| `disabled` | `bool` | `false` | Disable without unmounting: the wrapper renders `draggable: false` and drag start becomes a no-op. |
+| `content` | `OutboundContent` | required | Content written to `DataTransfer`. |
+| `effect` | `DropEffect` | `Copy` | Effect advertised via `effectAllowed`. |
+| `disabled` | `bool` | `false` | Sets `draggable: false`, `data-disabled`, and `aria-disabled`; makes drag start a no-op. |
 
-On drag start the source stops the event's propagation (a source nested in
-another element's drag handlers owns the drag), writes each `(format,
-data)` entry of `content` in order, and sets the allowed effect. Each
-write is best-effort; a format the platform rejects does not abort the
-rest.
+## `OutboundContent` and `OutboundEntry`
 
-Being a native drag, the drag image is the browser's rendering of the
-element. The in-app `DragOverlay` reads the shared context and does not
-apply here.
+`OutboundEntry` (`OutboundEntry::new(format, data)`): `{ format: String, data: String }`.
 
-## `OutboundContent`
-
-What to place on the outbound `DataTransfer`:
-
-| Variant | Formats written, in order |
+| Variant / method | Formats written (in order) / behavior |
 |---|---|
 | `Text(String)` | `text/plain`. |
-| `Url { url, title: Option<String> }` | `text/uri-list` and `text/plain`, both carrying the raw URL verbatim. With a title, also `text/html` as an anchor (see below). |
-| `Html { html, fallback_text }` | `text/html`, then the fallback as `text/plain` for targets that don't take HTML. |
-| `Custom(Vec<(String, String)>)` | The raw `(format, data)` pairs, verbatim, in order. No escaping is applied. |
-
-Methods:
-
-| Method | What it does |
-|---|---|
+| `Url { url, title: Option<String> }` | `text/uri-list` (`\r`/`\n` stripped), `text/plain` (raw URL), plus `text/html` anchor if `title` is `Some`. |
+| `Html { html, fallback_text }` | `text/html`, then `text/plain` fallback. |
+| `Custom(Vec<OutboundEntry>)` | Raw `OutboundEntry` items verbatim, no escaping. |
 | `url(url, title: Option<&str>)` | Convenience constructor for `OutboundContent::Url`. |
-| `entries()` | The `(format, data)` pairs this content writes, in order. Pure, for testability. |
+| `entries() -> Vec<OutboundEntry>` | Pure `OutboundEntry` list in write order (for testing). |
 
-The generated `Url` anchor is the one injection surface, and it is
-guarded: the URL is escaped as an attribute value and the title as text
-content, and for dangerous schemes (`javascript:`, `data:`, `vbscript:`)
-the `href` is omitted entirely, so a hostile URL can't carry an active
-link into the target. Scheme matching is lenient the way browsers are:
-leading ASCII whitespace and control characters are ignored and the
-comparison is case-insensitive. The plain-text formats are not markup, so
-the raw URL still travels verbatim there.
+**Anchor safety (`Url`):** Escapes URL attribute and title text; emits `href` only for `http:`,
+`https:`, `mailto:`, `tel:`, or relative URLs (no `:` before `/`, `?`, `#`), stripping ASCII
+control chars (`\t`, `\n`, `\r`, ...) and matching case-insensitively. Other schemes omit `href`.
 
 ## `TypedDragSource` (`serde` feature)
 
-Makes its children draggable with a **typed** payload on the native
-`DataTransfer`: `payload` (`T: Serialize + Clone + PartialEq + 'static`)
-is serialized to JSON under `external::typed::MIME` at drag start, always
-alongside a `text/plain` fallback so non-typed targets (text editors,
-other apps) still receive something legible. The receiving end is
-`TypedDropZone` in [docs/api/external-content.md](external-content.md) -
-yours, in another app - or any consumer of dioxus-html's wire-compatible
-`retrieve`. For drags between windows of ONE app, prefer a `DndWorld`:
-live Rust payloads, no serialization (see
-[docs/api/multi-window.md](multi-window.md)).
+Serializes `payload` (`T: Serialize + Clone + PartialEq + 'static`) to JSON under
+`external::typed::MIME` plus a `text/plain` fallback; received by `TypedDropZone`
+([docs/api/external-content.md](external-content.md)) or dioxus-html `retrieve`. (For windows of
+one app use `DndWorld` in [docs/api/multi-window.md](multi-window.md).) Wrapper `div` with
+forwarded attributes; stops drag-start propagation.
 
 | Prop | Type | Default | What it does |
 |---|---|---|---|
-| `payload` | `T` | required | The value serialized onto the drag's `DataTransfer`. |
-| `fallback_text` | `Option<String>` | `None` | The `text/plain` fallback written alongside the JSON. Defaults to the JSON itself, which pastes legibly into text targets. |
-| `effect` | `DropEffect` | `Copy` | Effect advertised to the receiving application. |
-| `disabled` | `bool` | `false` | Disable without unmounting. |
-| `on_error` | `Option<EventHandler<String>>` | `None` | Fired when the payload fails to serialize at drag start. |
-
-Serialization failures are contained: the drag degrades to carrying only
-the fallback text (when one was given explicitly) and reports through
-`on_error` if wired. Like `ExternalDragSource`, the wrapper is a `div`
-with forwarded attributes, and drag start stops propagation.
+| `payload` | `T` | required | Value serialized onto `DataTransfer`. |
+| `fallback_text` | `Option<String>` | `None` | `text/plain` fallback; defaults to serialized JSON. |
+| `effect` | `DropEffect` | `Copy` | Advertised effect. |
+| `disabled` | `bool` | `false` | Disable without unmounting; sets `draggable: false`, `data-disabled`, and `aria-disabled`. |
+| `on_error` | `Option<EventHandler<TypedPayloadError>>` | `None` | Fired on serialization or `DataTransfer` write failure (degrades to explicit `fallback_text`, if any). |
 
 ## Where the rest lives
 
-The inbound mirror (`ExternalDropZone`, `classify`, `TypedDropZone`, the
-`external::typed` store/retrieve functions and the `MIME` constant):
-[docs/api/external-content.md](external-content.md). The `DropEffect`
-vocabulary: [docs/api/drop-effects.md](drop-effects.md). `DndWorld` and
-cross-window drags within one app:
+Inbound mirror (`ExternalDropZone`, `classify`, `TypedDropZone`, `external::typed`, `MIME`):
+[docs/api/external-content.md](external-content.md). `DropEffect`:
+[docs/api/drop-effects.md](drop-effects.md). `DndWorld`:
 [docs/api/multi-window.md](multi-window.md).

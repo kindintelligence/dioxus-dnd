@@ -5,11 +5,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use dioxus::prelude::*;
 
-use super::{
-    DragId, DragMode, DragSessionId, DropEffect, DropOutcome, Point, PointerKind, Rect, ZoneId,
-};
+use super::{DragId, DragMode, DragSessionId, DropEffect, DropOutcome, Point, Rect, ZoneId};
 
 static NEXT_MONITOR: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct MonitorId(u64);
+
+impl MonitorId {
+    fn next() -> Self {
+        Self(NEXT_MONITOR.fetch_add(1, Ordering::Relaxed))
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -23,7 +30,6 @@ pub struct DragSnapshot<T> {
     pub grab: Point,
     pub effect: DropEffect,
     pub mode: DragMode,
-    pub pointer_kind: PointerKind,
     pub source_rect: Option<Rect>,
 }
 
@@ -34,7 +40,7 @@ pub struct DropReceipt<T> {
     pub outcome: DropOutcome<T>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum CancelReason {
     User,
@@ -61,10 +67,14 @@ pub enum DndEvent<T> {
     },
 }
 
+struct DispatchState<T> {
+    dispatching: bool,
+    queue: VecDeque<DndEvent<T>>,
+}
+
 pub(crate) struct DndMonitor<T: 'static> {
-    listeners: Signal<Vec<(u64, Callback<DndEvent<T>>)>>,
-    pending: Signal<VecDeque<DndEvent<T>>>,
-    dispatching: Signal<bool>,
+    listeners: CopyValue<Vec<(MonitorId, Callback<DndEvent<T>>)>>,
+    dispatch: CopyValue<DispatchState<T>>,
 }
 
 impl<T> Copy for DndMonitor<T> {}
@@ -75,28 +85,30 @@ impl<T> Clone for DndMonitor<T> {
 }
 impl<T> PartialEq for DndMonitor<T> {
     fn eq(&self, other: &Self) -> bool {
-        self.listeners == other.listeners
-            && self.pending == other.pending
-            && self.dispatching == other.dispatching
+        self.listeners == other.listeners && self.dispatch == other.dispatch
     }
 }
 
 impl<T: Clone + 'static> DndMonitor<T> {
     pub(crate) fn new() -> Self {
         Self {
-            listeners: Signal::new(Vec::new()),
-            pending: Signal::new(VecDeque::new()),
-            dispatching: Signal::new(false),
+            listeners: CopyValue::new(Vec::new()),
+            dispatch: CopyValue::new(DispatchState {
+                dispatching: false,
+                queue: VecDeque::new(),
+            }),
         }
     }
 
-    pub(crate) fn subscribe(&mut self, callback: Callback<DndEvent<T>>) -> u64 {
-        let id = NEXT_MONITOR.fetch_add(1, Ordering::Relaxed);
-        self.listeners.write().push((id, callback));
+    pub(crate) fn subscribe(&mut self, callback: Callback<DndEvent<T>>) -> MonitorId {
+        let id = MonitorId::next();
+        if let Ok(mut listeners) = self.listeners.try_write() {
+            listeners.push((id, callback));
+        }
         id
     }
 
-    pub(crate) fn unsubscribe(&mut self, id: u64) {
+    pub(crate) fn unsubscribe(&mut self, id: MonitorId) {
         if let Ok(mut listeners) = self.listeners.try_write() {
             listeners.retain(|(candidate, _)| *candidate != id);
         }
@@ -104,7 +116,7 @@ impl<T: Clone + 'static> DndMonitor<T> {
 
     pub(crate) fn has_listeners(&self) -> bool {
         self.listeners
-            .try_peek()
+            .try_read()
             .is_ok_and(|listeners| !listeners.is_empty())
     }
 
@@ -121,56 +133,77 @@ impl<T: Clone + 'static> DndMonitor<T> {
         if !self.has_listeners() {
             return;
         }
-        let mut pending = self.pending;
-        let Ok(mut queue) = pending.try_write() else {
-            return;
-        };
-        queue.push_back(event);
-        drop(queue);
-
-        if self
-            .dispatching
-            .try_peek()
-            .is_ok_and(|dispatching| *dispatching)
+        let mut dispatch = self.dispatch;
         {
-            return;
+            let Ok(mut state) = dispatch.try_write() else {
+                return;
+            };
+            state.queue.push_back(event);
+            if state.dispatching {
+                return;
+            }
+            state.dispatching = true;
         }
-
-        let mut dispatching = self.dispatching;
-        let Ok(mut active) = dispatching.try_write() else {
-            return;
-        };
-        *active = true;
-        drop(active);
-        let _guard = DispatchGuard(dispatching);
+        let _guard = DispatchGuard { dispatch };
 
         loop {
-            let mut pending = self.pending;
-            let event = pending
+            let next_event = dispatch
                 .try_write()
                 .ok()
-                .and_then(|mut queue| queue.pop_front());
-            let Some(event) = event else {
+                .and_then(|mut state| state.queue.pop_front());
+            let Some(event) = next_event else {
                 break;
             };
+
+            let single =
+                self.listeners
+                    .try_read()
+                    .ok()
+                    .and_then(|listeners| match listeners.as_slice() {
+                        [(_, callback)] => Some(*callback),
+                        _ => None,
+                    });
+            if let Some(callback) = single {
+                callback.call(event);
+                continue;
+            }
+
             let callbacks: Vec<_> = self
                 .listeners
-                .try_peek()
-                .map(|listeners| listeners.iter().map(|(_, callback)| *callback).collect())
+                .try_read()
+                .map(|listeners| listeners.clone())
                 .unwrap_or_default();
-            for callback in callbacks {
-                callback.call(event.clone());
+            if let Some(((last_id, last_callback), rest)) = callbacks.split_last() {
+                for &(listener_id, callback) in rest {
+                    let still_subscribed = self
+                        .listeners
+                        .try_read()
+                        .is_ok_and(|listeners| listeners.iter().any(|(id, _)| *id == listener_id));
+                    if still_subscribed {
+                        callback.call(event.clone());
+                    }
+                }
+                let still_subscribed = self
+                    .listeners
+                    .try_read()
+                    .is_ok_and(|listeners| listeners.iter().any(|(id, _)| *id == *last_id));
+                if still_subscribed {
+                    last_callback.call(event);
+                }
             }
         }
     }
 }
 
-struct DispatchGuard(Signal<bool>);
+struct DispatchGuard<T: 'static> {
+    dispatch: CopyValue<DispatchState<T>>,
+}
 
-impl Drop for DispatchGuard {
+impl<T: 'static> Drop for DispatchGuard<T> {
     fn drop(&mut self) {
-        if let Ok(mut dispatching) = self.0.try_write() {
-            *dispatching = false;
+        if let Ok(mut state) = self.dispatch.try_write() {
+            state.queue.clear();
+            state.dispatching = false;
         }
     }
 }
@@ -181,4 +214,97 @@ pub fn use_dnd_monitor<T: Clone + 'static>(handler: impl FnMut(DndEvent<T>) + 's
     let callback = use_callback(handler);
     let id = use_hook(move || dnd.monitor_mut().subscribe(callback));
     use_drop(move || dnd.monitor_mut().unsubscribe(id));
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    use super::*;
+
+    fn sample_event(id: u64) -> DndEvent<u32> {
+        DndEvent::Started(DragSnapshot {
+            id: DragId(id),
+            session: None,
+            payload: id as u32,
+            source: None,
+            over: None,
+            pointer: Point::default(),
+            grab: Point::default(),
+            effect: DropEffect::Move,
+            mode: DragMode::default(),
+            source_rect: None,
+        })
+    }
+
+    fn monitor_unsubscribe_probe() -> Element {
+        let mut monitor = DndMonitor::<u32>::new();
+        let second_id = Rc::new(Cell::new(None));
+        let second_called = Rc::new(Cell::new(0usize));
+
+        let mut unsub_monitor = monitor;
+        let target_id = second_id.clone();
+        monitor.subscribe(Callback::new(move |_| {
+            if let Some(id) = target_id.get() {
+                unsub_monitor.unsubscribe(id);
+            }
+        }));
+        let count = second_called.clone();
+        let id2 = monitor.subscribe(Callback::new(move |_| {
+            count.set(count.get() + 1);
+        }));
+        second_id.set(Some(id2));
+
+        monitor.emit(sample_event(1));
+        assert_eq!(
+            second_called.get(),
+            0,
+            "listener unsubscribed during the same dispatch must not be called"
+        );
+        rsx! {}
+    }
+
+    #[test]
+    fn emit_skips_listener_unsubscribed_by_earlier_listener() {
+        let mut dom = VirtualDom::new(monitor_unsubscribe_probe);
+        dom.rebuild_in_place();
+    }
+
+    fn monitor_panic_cleanup_probe() -> Element {
+        let mut monitor = DndMonitor::<u32>::new();
+        let seen = Rc::new(RefCell::new(Vec::<u64>::new()));
+        let panic_once = Rc::new(Cell::new(true));
+
+        let nested_monitor = monitor;
+        let should_panic = panic_once.clone();
+        monitor.subscribe(Callback::new(move |event| {
+            if should_panic.replace(false) {
+                nested_monitor.emit(sample_event(999));
+                panic!("boom");
+            }
+            let _ = event;
+        }));
+        let observed = seen.clone();
+        monitor.subscribe(Callback::new(move |event| {
+            if let DndEvent::Started(snap) = event {
+                observed.borrow_mut().push(snap.id.0);
+            }
+        }));
+
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            monitor.emit(sample_event(1));
+        }));
+        assert!(res.is_err());
+
+        monitor.emit(sample_event(2));
+        assert_eq!(seen.borrow().as_slice(), &[2]);
+        rsx! {}
+    }
+
+    #[test]
+    fn emit_clears_pending_queue_after_listener_panic() {
+        let mut dom = VirtualDom::new(monitor_panic_cleanup_probe);
+        dom.rebuild_in_place();
+    }
 }

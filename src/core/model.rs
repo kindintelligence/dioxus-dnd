@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt;
+use std::hash::BuildHasher;
 use std::mem::ManuallyDrop;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::rc::Rc;
@@ -13,7 +14,7 @@ use dioxus::signals::{AnyStorage, Owner, SyncStorage, UnsyncStorage};
 use super::{DropEffect, DropOutcome, ZoneId};
 
 /// A model helper refused to guess semantics for an unsupported effect.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ApplyDropError {
     UnsupportedEffect(DropEffect),
@@ -32,35 +33,19 @@ impl fmt::Display for ApplyDropError {
 impl std::error::Error for ApplyDropError {}
 
 thread_local! {
-    /// Owner pairs backing models created by [`use_dnd_model`]. App-wide
-    /// models deliberately outlive every window: a copyable signal/store
-    /// handle must never dangle because the window that created it closed.
-    /// Bounded in normal use to one scope per app-wide model. `ManuallyDrop`
-    /// is load-bearing: ordinary thread-local values are destroyed when their
-    /// creator thread exits, which would make a transferred `SyncSignal`
-    /// dangle before process exit.
+    // Process-lived owners for `use_dnd_model` so copyable handles never dangle
+    // on window close. `ManuallyDrop` keeps `SyncSignal`s alive even if the
+    // creator thread exits before process exit.
     static MODEL_OWNERS: RefCell<Vec<ManuallyDrop<DndScope>>> = const { RefCell::new(Vec::new()) };
 }
 
-/// An explicit lifetime for Dioxus signals and stores created outside a
-/// component scope.
+/// Explicit lifetime for Dioxus signals and stores created outside a component
+/// scope (owns both [`UnsyncStorage`] and [`SyncStorage`]).
 ///
-/// A scope owns both storage flavors Dioxus state may allocate: ordinary
-/// signals use [`UnsyncStorage`], while a [`Store`](struct@dioxus::prelude::Store)
-/// keeps its subscription tree in [`SyncStorage`]. Create state inside
-/// [`with`](Self::with), then retain a clone of the scope for exactly as long
-/// as that state may be used. Storage is reclaimed when the last clone drops.
-///
-/// Use [`use_dnd_model`] instead for an app-wide model shared by windows. A
-/// `DndScope` is intended for dynamic state whose lifetime really should end,
-/// such as the contents owned by one spawned window.
-///
-/// `with` must run inside a Dioxus runtime, like the state constructors it
-/// contains.
-///
-/// Do not drop the last scope clone while any owned read or write guard is
-/// live. Unsynchronized storage cannot be recycled through an active
-/// `RefCell` borrow and synchronized storage must wait for its lock guard.
+/// Allocate state inside [`Self::with`] (must run inside a Dioxus runtime) and
+/// retain a clone while that state is used; storage is reclaimed when the last
+/// clone drops. Do not drop the last clone while an owned read/write guard is
+/// live. For app-wide models shared across windows, prefer [`use_dnd_model`].
 ///
 /// ```no_run
 /// use dioxus::prelude::*;
@@ -95,12 +80,8 @@ impl DndScope {
         }
     }
 
-    /// Run `init` with this scope as the current owner for both Dioxus
-    /// storage flavors.
-    ///
-    /// Owner restoration is unwind-safe: a panic from `init` is resumed only
-    /// after both Dioxus owner overrides have returned normally and restored
-    /// their previous values.
+    /// Run `init` with this scope owning both Dioxus storage flavors.
+    /// Unwind-safe: restores previous owners before resuming a panic.
     pub fn with<R>(&self, init: impl FnOnce() -> R) -> R {
         let result = dioxus::core::with_owner(self.owners.unsync.clone(), || {
             dioxus::core::with_owner(self.owners.sync.clone(), || {
@@ -120,27 +101,22 @@ impl Default for DndScope {
     }
 }
 
-/// Create and provide an app-wide model whose Dioxus state survives every
-/// window close order.
+impl fmt::Debug for DndScope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DndScope").finish_non_exhaustive()
+    }
+}
+
+/// Create and provide an app-wide model whose Dioxus state survives any window
+/// close order.
 ///
-/// `init` runs once for this component instance under a paired, process-lived
-/// [`DndScope`]. The returned model is also provided in context. Seed spawned
-/// windows with the model by chaining `with_root_context(model)` after
-/// [`DndWorld::vdom`](crate::core::DndWorld::vdom).
-/// The process lifetime is deliberate: copyable signal and store handles do
-/// not carry an ownership guard, so tying storage to a particular window (or
-/// to an `Rc` callers must remember to propagate) can leave a survivor holding
-/// a dangling handle.
+/// Runs `init` once under a process-lived [`DndScope`] and provides the result
+/// in context; seed spawned windows with `with_root_context(model)` after
+/// [`DndWorld::vdom`](crate::core::DndWorld::vdom). Use [`DndScope`] directly
+/// for dynamic state that should be reclaimed before process exit.
 ///
-/// Every signal, store, or other owner-backed value that needs this lifetime
-/// must be allocated synchronously inside `init`. Wrapping a handle created
-/// earlier does not reparent it, and an allocation performed later uses
-/// whichever owner is current then. For later app-lived allocations, mint
-/// them under a new [`DndScope`] and retain that scope in process-lived model
-/// state.
-///
-/// Call this once for each app-wide model. Use [`DndScope`] for dynamic state
-/// that should be reclaimed before process exit.
+/// Signals and stores must be allocated synchronously inside `init` - wrapping
+/// a pre-existing handle does not reparent it.
 ///
 /// # Allocation boundary
 ///
@@ -190,48 +166,39 @@ pub fn use_dnd_model<M: Clone + 'static>(init: impl FnOnce() -> M) -> M {
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EffectChecking {
+    Lenient,
+    Strict,
+}
+
 /// Apply a drop to a `HashMap<ZoneId, Vec<T>>` model.
 ///
-/// `Move` removes the matching item from `outcome.from` before appending it
-/// to `outcome.to`. `Copy` leaves the source alone and passes the payload
-/// through `clone_item` first, which is where you should assign a fresh id.
-///
-/// Semantics worth knowing:
-///
-/// - Removal matches **every** item in the source whose key equals the
-///   payload's key. Keys are expected to be unique within a zone; if they
-///   are not, a single `Move` prunes all of them.
-/// - A `Move` where `from == Some(to)` removes and re-appends, so dropping
-///   an item back onto its own zone sends it to the **end of that list**.
-/// - A `Move` with `from: None` (payload from outside any zone, e.g. a
-///   palette) skips removal and just appends.
-/// - An unknown `to` zone is created on the fly rather than dropping the
-///   item on the floor.
-/// - For backwards compatibility, every non-`Copy` effect follows the legacy
-///   move path. Use [`try_apply_clone_or_move`] when unsupported effects must
-///   be rejected explicitly.
-pub fn apply_clone_or_move<T, K>(
-    zones: &mut HashMap<ZoneId, Vec<T>>,
+/// `Move` removes every item in `outcome.from` matching `key(&outcome.payload)`
+/// and appends to `outcome.to` (`from == Some(to)` reorders to the end;
+/// `from: None` appends; missing `to` zones are created). `Copy` leaves the
+/// source untouched and appends `clone_item(payload)`. Non-`Copy` effects
+/// follow the move path; use [`try_apply_clone_or_move`] to reject unsupported
+/// effects explicitly.
+pub fn apply_clone_or_move<T, K, S: BuildHasher>(
+    zones: &mut HashMap<ZoneId, Vec<T>, S>,
     outcome: DropOutcome<T>,
     key: impl Fn(&T) -> K,
     clone_item: impl FnMut(T) -> T,
 ) where
     K: PartialEq,
 {
-    let result = apply_clone_or_move_impl(zones, outcome, key, clone_item, false);
+    let result = apply_clone_or_move_impl(zones, outcome, key, clone_item, EffectChecking::Lenient);
     debug_assert!(
         result.is_ok(),
-        "legacy model helper cannot reject an effect"
+        "lenient model helper cannot reject an effect"
     );
 }
 
-/// Checked form of [`apply_clone_or_move`].
-///
-/// `Move` and `Copy` use the same behavior as the compatibility helper.
-/// `Link` and `None` return [`ApplyDropError::UnsupportedEffect`] without
-/// mutating the model.
-pub fn try_apply_clone_or_move<T, K>(
-    zones: &mut HashMap<ZoneId, Vec<T>>,
+/// Checked form of [`apply_clone_or_move`]; returns
+/// [`ApplyDropError::UnsupportedEffect`] without mutating on `Link` or `None`.
+pub fn try_apply_clone_or_move<T, K, S: BuildHasher>(
+    zones: &mut HashMap<ZoneId, Vec<T>, S>,
     outcome: DropOutcome<T>,
     key: impl Fn(&T) -> K,
     clone_item: impl FnMut(T) -> T,
@@ -239,15 +206,15 @@ pub fn try_apply_clone_or_move<T, K>(
 where
     K: PartialEq,
 {
-    apply_clone_or_move_impl(zones, outcome, key, clone_item, true)
+    apply_clone_or_move_impl(zones, outcome, key, clone_item, EffectChecking::Strict)
 }
 
-fn apply_clone_or_move_impl<T, K>(
-    zones: &mut HashMap<ZoneId, Vec<T>>,
+fn apply_clone_or_move_impl<T, K, S: BuildHasher>(
+    zones: &mut HashMap<ZoneId, Vec<T>, S>,
     outcome: DropOutcome<T>,
     key: impl Fn(&T) -> K,
     mut clone_item: impl FnMut(T) -> T,
-    checked: bool,
+    checking: EffectChecking,
 ) -> Result<(), ApplyDropError>
 where
     K: PartialEq,
@@ -261,16 +228,9 @@ where
     } = outcome;
     let item = match effect {
         DropEffect::Copy => clone_item(payload),
-        DropEffect::Move => {
-            if let Some(from) = from {
-                let payload_key = key(&payload);
-                if let Some(source) = zones.get_mut(&from) {
-                    source.retain(|item| key(item) != payload_key);
-                }
-            }
-            payload
+        unsupported if checking == EffectChecking::Strict && unsupported != DropEffect::Move => {
+            return Err(ApplyDropError::UnsupportedEffect(unsupported));
         }
-        unsupported if checked => return Err(ApplyDropError::UnsupportedEffect(unsupported)),
         _ => {
             if let Some(from) = from {
                 let payload_key = key(&payload);
@@ -286,19 +246,13 @@ where
     Ok(())
 }
 
-/// Apply a drop between two plain `Vec<T>` lists.
+/// Apply a drop between two `Vec<T>` lists (`outcome.from` and `outcome.to` are
+/// ignored).
 ///
-/// `Move` removes the matching item from `source` before appending it to
-/// `target`. `Copy` leaves the source alone and passes the payload through
-/// `clone_item` first, which is where you should assign a fresh id.
-///
-/// You choose which lists to pass, so the outcome's `from` and `to` fields
-/// are **ignored** here; only `payload` and `effect` are consulted. Pass
-/// `None` for `source` when the payload came from outside any list. As with
-/// [`apply_clone_or_move`], removal matches every item whose key equals the
-/// payload's key. For backwards compatibility, every non-`Copy` effect uses
-/// the legacy move path. Use [`try_apply_list_clone_or_move`] to reject
-/// unsupported effects explicitly.
+/// `Move` removes every item in `source` matching `key(&outcome.payload)` (if
+/// `Some`) and appends to `target`; `Copy` leaves `source` untouched and
+/// appends `clone_item(payload)`. Non-`Copy` effects follow the move path; use
+/// [`try_apply_list_clone_or_move`] to reject unsupported effects explicitly.
 pub fn apply_list_clone_or_move<T, K>(
     source: Option<&mut Vec<T>>,
     target: &mut Vec<T>,
@@ -308,18 +262,22 @@ pub fn apply_list_clone_or_move<T, K>(
 ) where
     K: PartialEq,
 {
-    let result = apply_list_clone_or_move_impl(source, target, outcome, key, clone_item, false);
+    let result = apply_list_clone_or_move_impl(
+        source,
+        target,
+        outcome,
+        key,
+        clone_item,
+        EffectChecking::Lenient,
+    );
     debug_assert!(
         result.is_ok(),
-        "legacy model helper cannot reject an effect"
+        "lenient model helper cannot reject an effect"
     );
 }
 
-/// Checked form of [`apply_list_clone_or_move`].
-///
-/// `Move` and `Copy` use the same behavior as the compatibility helper.
-/// `Link` and `None` return [`ApplyDropError::UnsupportedEffect`] without
-/// mutating either list.
+/// Checked form of [`apply_list_clone_or_move`]; returns
+/// [`ApplyDropError::UnsupportedEffect`] without mutating on `Link` or `None`.
 pub fn try_apply_list_clone_or_move<T, K>(
     source: Option<&mut Vec<T>>,
     target: &mut Vec<T>,
@@ -330,7 +288,14 @@ pub fn try_apply_list_clone_or_move<T, K>(
 where
     K: PartialEq,
 {
-    apply_list_clone_or_move_impl(source, target, outcome, key, clone_item, true)
+    apply_list_clone_or_move_impl(
+        source,
+        target,
+        outcome,
+        key,
+        clone_item,
+        EffectChecking::Strict,
+    )
 }
 
 fn apply_list_clone_or_move_impl<T, K>(
@@ -339,7 +304,7 @@ fn apply_list_clone_or_move_impl<T, K>(
     outcome: DropOutcome<T>,
     key: impl Fn(&T) -> K,
     mut clone_item: impl FnMut(T) -> T,
-    checked: bool,
+    checking: EffectChecking,
 ) -> Result<(), ApplyDropError>
 where
     K: PartialEq,
@@ -349,14 +314,9 @@ where
     } = outcome;
     let item = match effect {
         DropEffect::Copy => clone_item(payload),
-        DropEffect::Move => {
-            if let Some(source) = source {
-                let payload_key = key(&payload);
-                source.retain(|item| key(item) != payload_key);
-            }
-            payload
+        unsupported if checking == EffectChecking::Strict && unsupported != DropEffect::Move => {
+            return Err(ApplyDropError::UnsupportedEffect(unsupported));
         }
-        unsupported if checked => return Err(ApplyDropError::UnsupportedEffect(unsupported)),
         _ => {
             if let Some(source) = source {
                 let payload_key = key(&payload);
@@ -527,8 +487,6 @@ mod tests {
             .take()
             .expect("creator provided its scoped state");
 
-        // The hook-owned clone drops with the creator; this retained clone is
-        // now the sole lifetime guard.
         drop(creator);
         store.set(3);
         assert_eq!(*signal.peek(), 1);
@@ -668,7 +626,7 @@ mod tests {
             from,
             to,
             effect,
-            mode: DragMode::Pointer,
+            mode: DragMode::default(),
             client: Point::default(),
             element: Point::default(),
             grab: Point::default(),
@@ -789,8 +747,6 @@ mod tests {
         );
     }
 
-    /// Pins the self-drop semantics documented on `apply_clone_or_move`: a
-    /// `Move` back onto the source zone reorders the item to the end.
     #[test]
     fn move_onto_own_zone_reorders_to_end() {
         let a = ZoneId(1);
@@ -838,8 +794,6 @@ mod tests {
         );
     }
 
-    /// A payload from outside any zone (palette, external drop) has no
-    /// source to prune; `Move` just appends.
     #[test]
     fn move_without_source_zone_just_appends() {
         let b = ZoneId(2);
@@ -869,7 +823,6 @@ mod tests {
         );
     }
 
-    /// An unknown target zone is created rather than losing the item.
     #[test]
     fn unknown_target_zone_is_created() {
         let a = ZoneId(1);
@@ -1005,7 +958,6 @@ mod tests {
         );
     }
 
-    /// `Move` into a list without a source (`None`) skips removal.
     #[test]
     fn list_move_without_source_just_appends() {
         let mut target = Vec::new();

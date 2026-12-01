@@ -21,11 +21,13 @@ pub fn SparklineBody(state: Signal<WidgetState>) -> Element {
             class: "spark",
             view_box: "0 0 120 40",
             preserve_aspect_ratio: "none",
+            line { class: "chart-grid", x1: "0", y1: "12", x2: "120", y2: "12" }
+            line { class: "chart-grid", x1: "0", y1: "26", x2: "120", y2: "26" }
             polyline {
                 points: "{points}",
                 fill: "none",
                 stroke: "currentColor",
-                stroke_width: "1.6",
+                stroke_width: "1.7",
                 stroke_linejoin: "round",
                 stroke_linecap: "round",
             }

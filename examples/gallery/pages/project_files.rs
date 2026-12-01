@@ -1,4 +1,6 @@
-//! Project files: live demo plus how the pattern works.
+//! Project files: hierarchical TreeNodeTarget with before/into/after bands and cycle guard.
+
+use std::collections::HashSet;
 
 use dioxus::prelude::*;
 use dioxus_dnd::prelude::*;
@@ -8,83 +10,26 @@ use crate::ui::*;
 #[component]
 pub fn ProjectFilesPage() -> Element {
     rsx! {
-        PageIntro {
-            kicker: "Structure",
+        ComponentHeader {
             title: "Project files",
-            lead: "The classic tree problem: dropping on a node can mean three different things. dioxus-dnd splits each row into three bands - top edge places before, middle nests inside, bottom edge places after - and a cycle guard keeps folders out of their own subtrees.",
+            primitive: "TreeNodeTarget · would_create_cycle",
+            summary: "Tree reparenting with top/middle/bottom DropIntent bands and cycle prevention.",
         }
-        FilesTreeDemo {}
-        DocBlock { title: "How it works",
-            Steps {
-                steps: vec![
-                    (
-                        "Three meanings per row.",
-                        "TreeNodeTarget resolves the pointer's vertical position against row_height into a DropIntent: the top quarter is Before, the bottom quarter After, the middle half Into. While hovered it exposes the live value as a data-intent attribute for styling insertion indicators.",
-                    ),
-                    (
-                        "The drop is yours to interpret.",
-                        "A completed drop hands you a TreeDropEvent: the payload, the target NodeId and the intent. With a parent-pointer model like this demo's, a whole subtree moves with one field write, because children keep pointing at the dragged node.",
-                    ),
-                    (
-                        "The tree stays a tree.",
-                        "The accepts callback receives the payload and the intent together, so rules like \"files refuse Into\" are one comparison. would_create_cycle walks the target's ancestors and refuses when the dragged node appears, which covers dropping a folder into itself or any descendant.",
-                    ),
-                ],
-            }
+        DemoFrame {
+            code: SNIPPET,
+            hint: "Drag onto a row edge to reorder, or onto a folder to nest inside",
+            FilesTreeDemo {}
         }
-        DocBlock { title: "Use it",
-            CodeBlock { code: SNIPPET }
-            Prose {
-                p {
-                    "Each row is both a target (TreeNodeTarget) and a source (the Draggable inside it). The payload here is just the node's id: the drop handler looks the node up in the model, so the tree structure lives in exactly one place."
-                }
-            }
-            DioxusNote {
-                p {
-                    "The accepts closure captures per-row data by wrapping the move closure in a block that first copies what it needs (the target id, whether it's a folder). That block-then-closure shape is the standard Rust answer whenever each row of a loop needs its own captured values."
-                }
-            }
-        }
-        DocBlock { title: "The API",
+        ApiSection {
             PropsTable {
-                title: "TreeNodeTarget props",
+                title: "TreeNodeTarget<T>",
                 rows: vec![
-                    ("node", "NodeId, required", "The node this row represents; handed back in the drop event."),
-                    ("row_height", "f64 = 28.0", "Height used for the three bands. Keep it close to the rendered height; keyboard drops resolve their intent against it."),
-                    ("accepts", "Callback<(T, DropIntent), bool>", "Refuse combinations: cycle prevention, files rejecting Into, permission rules."),
-                    ("on_drop", "EventHandler<TreeDropEvent<T>>, required", "The completed drop with payload, target and intent."),
-                    ("label", "Option<String>", "Screen-reader name announced during keyboard navigation."),
-                ],
-            }
-            PropsTable {
-                title: "Types and helpers",
-                rows: vec![
-                    ("DropIntent", "Before | After | Into", "Where, relative to the target, the payload should land."),
-                    ("TreeDropEvent<T>", "payload, target, intent", "Everything your model needs to perform the move."),
-                    ("intent_from_offset(y, row_height)", "-> DropIntent", "The public band math, for custom tree interactions."),
-                    ("would_create_cycle(parent_of, dragged, target)", "-> bool", "Walks ancestors via your lookup closure; true when the drop would make a node its own ancestor."),
-                ],
-            }
-        }
-        DocBlock { title: "Good to know",
-            ApiNotes {
-                notes: vec![
-                    (
-                        "Value selectors style the bands:",
-                        "data-[intent=before] draws a top edge, data-[intent=into] tints the row, data-[intent=after] draws a bottom edge, all with no extra state.",
-                    ),
-                    (
-                        "Keyboard drops land in the middle band,",
-                        "resolving to Into, which is what nesting into the focused row should mean.",
-                    ),
-                    (
-                        "The chevron trick is free:",
-                        "this demo's folder chevrons swing open on data-intent=into via pure CSS, signalling \"this will go inside\" with zero wiring.",
-                    ),
-                    (
-                        "would_create_cycle is defensive",
-                        "about broken parent maps too: a cycle in your own data reads as unsafe rather than looping forever.",
-                    ),
+                    ("node", "NodeId, required", "Node identity returned in TreeDropEvent::target."),
+                    ("row_height", "f64 = 28.0", "Fallback row height before DOM measurement."),
+                    ("accepts", "Option<Callback<(T, DropIntent), bool>>", "Per-intent filter for cycle guards and leaf rules."),
+                    ("on_drop", "EventHandler<TreeDropEvent<T>>", "Delivers payload, target NodeId, and DropIntent."),
+                    ("data-intent", "\"before\" | \"into\" | \"after\"", "Live hover band attribute for CSS indicators."),
+                    ("would_create_cycle", "fn(parent_of, dragged, target) -> bool", "Cycle-safe ancestor walk via Floyd detection."),
                 ],
             }
         }
@@ -93,16 +38,14 @@ pub fn ProjectFilesPage() -> Element {
 
 const SNIPPET: &str = r#"TreeNodeTarget::<u64> {
     node: NodeId(n.id),
-    row_height: 38.0,
+    row_height: 28.0,
     accepts: move |(dragged, intent): (u64, DropIntent)| {
         if intent == DropIntent::Into && !n.folder { return false; }
-        !would_create_cycle(parent_of, NodeId(dragged), NodeId(target))
+        !would_create_cycle(parent_of, NodeId(dragged), NodeId(n.id))
     },
-    on_drop: move |ev: TreeDropEvent<u64>| reparent(ev.payload, target, ev.intent),
-    Draggable::<u64> { payload: n.id, RowFace {} }
+    on_drop: move |ev: TreeDropEvent<u64>| reparent(ev.payload, ev.target, ev.intent),
+    Draggable::<u64> { payload: n.id, TreeRow { node: n, depth } }
 }"#;
-
-// --- 9. project files (real tree: reparenting + cycle guard) -----------------
 
 #[derive(Clone, Copy, PartialEq)]
 struct FsNode {
@@ -112,192 +55,346 @@ struct FsNode {
     folder: bool,
 }
 
-/// Depth-first flatten in display order. Sibling order is the storage order,
-/// so a reorder is just a `Vec` move and a reparent is one field write.
+fn initial_nodes() -> Vec<FsNode> {
+    vec![
+        FsNode {
+            id: 1,
+            parent: None,
+            name: "src",
+            folder: true,
+        },
+        FsNode {
+            id: 2,
+            parent: Some(1),
+            name: "components",
+            folder: true,
+        },
+        FsNode {
+            id: 3,
+            parent: Some(2),
+            name: "button.rs",
+            folder: false,
+        },
+        FsNode {
+            id: 4,
+            parent: Some(2),
+            name: "card.rs",
+            folder: false,
+        },
+        FsNode {
+            id: 5,
+            parent: Some(1),
+            name: "main.rs",
+            folder: false,
+        },
+        FsNode {
+            id: 6,
+            parent: None,
+            name: "assets",
+            folder: true,
+        },
+        FsNode {
+            id: 7,
+            parent: Some(6),
+            name: "logo.svg",
+            folder: false,
+        },
+        FsNode {
+            id: 8,
+            parent: None,
+            name: "README.md",
+            folder: false,
+        },
+    ]
+}
+
 fn flatten_tree(
     nodes: &[FsNode],
+    collapsed: &HashSet<u64>,
     parent: Option<u64>,
     depth: usize,
     out: &mut Vec<(usize, FsNode)>,
 ) {
     for n in nodes.iter().filter(|n| n.parent == parent) {
         out.push((depth, *n));
-        if n.folder {
-            flatten_tree(nodes, Some(n.id), depth + 1, out);
+        if n.folder && !collapsed.contains(&n.id) {
+            flatten_tree(nodes, collapsed, Some(n.id), depth + 1, out);
         }
     }
 }
 
-/// A chevron that swings open when the row is about to receive a drop
-/// *inside* - pure CSS off the row's `data-intent`, zero wiring.
+fn descendant_count(nodes: &[FsNode], folder_id: u64) -> usize {
+    let mut count = 0;
+    for n in nodes.iter().filter(|n| n.parent == Some(folder_id)) {
+        count += 1;
+        if n.folder {
+            count += descendant_count(nodes, n.id);
+        }
+    }
+    count
+}
+
 #[component]
-fn Chevron() -> Element {
+fn TreeChevron(expanded: bool) -> Element {
+    let rot = if expanded { "rotate-90" } else { "" };
     rsx! {
         svg {
-            class: "h-3 w-3 shrink-0 text-[#BBB8AE] transition-transform duration-150 in-data-[intent=into]:rotate-90 in-data-[intent=into]:text-[#1C4A38]",
+            class: "h-2.5 w-2.5 shrink-0 text-zinc-400 transition-transform duration-150 dark:text-zinc-500 {rot}",
             "viewBox": "0 0 12 12",
             fill: "none",
             stroke: "currentColor",
-            "stroke-width": "1.8",
+            "stroke-width": "1.6",
             "stroke-linecap": "round",
             "stroke-linejoin": "round",
             "aria-hidden": "true",
-            path { d: "M4.5 2.5 8 6l-3.5 3.5" }
+            path { d: "M4.25 2.5 7.75 6l-3.5 3.5" }
+        }
+    }
+}
+
+#[component]
+fn TreeFolderGlyph(open: bool) -> Element {
+    rsx! {
+        svg {
+            class: "h-3.5 w-3.5 shrink-0 text-zinc-500 transition-colors group-hover/row:text-zinc-700 dark:text-zinc-400 dark:group-hover/row:text-zinc-200",
+            "viewBox": "0 0 16 16",
+            fill: "none",
+            stroke: "currentColor",
+            "stroke-width": "1.4",
+            "stroke-linecap": "round",
+            "stroke-linejoin": "round",
+            "aria-hidden": "true",
+            if open {
+                path { d: "M1.75 4.25A1.25 1.25 0 0 1 3 3h2.4c.34 0 .66.14.9.38l.67.67c.23.23.55.37.88.37H13A1.25 1.25 0 0 1 14.25 5.67V6.5H3.6a1.25 1.25 0 0 0-1.2.9L1.75 9.6V4.25Z" }
+                path { d: "M2.4 7.4a1.25 1.25 0 0 1 1.2-.9h10.25a.9.9 0 0 1 .87 1.15l-.95 3.45a1.5 1.5 0 0 1-1.45 1.15H3a1.25 1.25 0 0 1-1.2-1.6l.6-3.25Z" }
+            } else {
+                path { d: "M1.75 4.25A1.25 1.25 0 0 1 3 3h2.4c.34 0 .66.14.9.38l.67.67c.23.23.55.37.88.37H13A1.25 1.25 0 0 1 14.25 5.67v5.58A1.25 1.25 0 0 1 13 12.5H3a1.25 1.25 0 0 1-1.25-1.25v-7Z" }
+            }
+        }
+    }
+}
+
+#[component]
+fn TreeFileGlyph() -> Element {
+    rsx! {
+        svg {
+            class: "h-3.5 w-3.5 shrink-0 text-zinc-400 transition-colors group-hover/row:text-zinc-600 dark:text-zinc-500 dark:group-hover/row:text-zinc-300",
+            "viewBox": "0 0 16 16",
+            fill: "none",
+            stroke: "currentColor",
+            "stroke-width": "1.35",
+            "stroke-linecap": "round",
+            "stroke-linejoin": "round",
+            "aria-hidden": "true",
+            path { d: "M4 2.25h4.75L12.5 6v7.75A1 1 0 0 1 11.5 14.75H4a1 1 0 0 1-1-1V3.25a1 1 0 0 1 1-1Z" }
+            path { d: "M8.5 2.25V6h4" }
         }
     }
 }
 
 #[component]
 fn FilesTreeDemo() -> Element {
-    let mut nodes = use_signal(|| {
-        vec![
-            FsNode {
-                id: 1,
-                parent: None,
-                name: "src",
-                folder: true,
-            },
-            FsNode {
-                id: 2,
-                parent: Some(1),
-                name: "components",
-                folder: true,
-            },
-            FsNode {
-                id: 3,
-                parent: Some(2),
-                name: "button.rs",
-                folder: false,
-            },
-            FsNode {
-                id: 4,
-                parent: Some(2),
-                name: "card.rs",
-                folder: false,
-            },
-            FsNode {
-                id: 5,
-                parent: Some(1),
-                name: "main.rs",
-                folder: false,
-            },
-            FsNode {
-                id: 6,
-                parent: None,
-                name: "assets",
-                folder: true,
-            },
-            FsNode {
-                id: 7,
-                parent: Some(6),
-                name: "logo.svg",
-                folder: false,
-            },
-            FsNode {
-                id: 8,
-                parent: None,
-                name: "README.md",
-                folder: false,
-            },
-        ]
-    });
+    let mut nodes = use_signal(initial_nodes);
+    let mut collapsed = use_signal(HashSet::<u64>::new);
     let mut msg = use_signal(String::new);
+
     let mut flat = Vec::new();
-    flatten_tree(&nodes.read(), None, 0, &mut flat);
+    {
+        let ns = nodes.read();
+        let col = collapsed.read();
+        flatten_tree(&ns, &col, None, 0, &mut flat);
+    }
+    let is_modified = !msg.read().is_empty();
 
     rsx! {
-        Section {
-            title: "Project files",
-            note: "A real tree: every row drags and every row is a target. Top edge places before, the middle drops inside a folder (files refuse it), the bottom places after. Try dropping src into its own components folder: the cycle guard keeps the tree a tree.",
-            tag: "would_create_cycle",
-            DndProvider::<u64> {
-                LiveRegion::<u64> {}
-                div { class: "overflow-hidden rounded-xl bg-[#EEEADF] ring-1 ring-[#E8E5D9]",
-                    for (depth, n) in flat {
-                        TreeNodeTarget::<u64> {
-                            key: "{n.id}",
-                            node: NodeId(n.id),
-                            row_height: 38.0,
-                            label: n.name,
-                            accepts: {
-                                let target = n.id;
-                                let folder = n.folder;
-                                move |(dragged, intent): (u64, DropIntent)| {
-                                    // Only folders can contain things.
-                                    if intent == DropIntent::Into && !folder {
-                                        return false;
-                                    }
-                                    // And nothing may land inside its own subtree.
-                                    let ns = nodes.read();
-                                    !would_create_cycle(
-                                        |id: NodeId| {
-                                            ns.iter().find(|x| x.id == id.0).and_then(|x| x.parent).map(NodeId)
+        DndProvider::<u64> {
+            LiveRegion::<u64> {}
+            div { class: "mx-auto w-full max-w-[300px]",
+                div { class: "overflow-hidden rounded-xl border border-zinc-200/80 bg-white shadow-[0_1px_2px_rgba(9,9,11,0.04)] dark:border-zinc-800/80 dark:bg-[#111113] dark:shadow-[0_12px_32px_-16px_rgba(0,0,0,0.75)]",
+                    div { class: "flex h-9 items-center justify-between border-b border-zinc-100 px-3 dark:border-zinc-800/70",
+                        div { class: "flex items-center gap-2 text-[12px] font-medium text-zinc-700 dark:text-zinc-300",
+                            svg {
+                                class: "h-3.5 w-3.5 text-zinc-400 dark:text-zinc-500",
+                                "viewBox": "0 0 16 16",
+                                fill: "none",
+                                stroke: "currentColor",
+                                "stroke-width": "1.4",
+                                "stroke-linecap": "round",
+                                "stroke-linejoin": "round",
+                                "aria-hidden": "true",
+                                rect { x: "2", y: "2.5", width: "12", height: "11", rx: "2" }
+                                path { d: "M6 2.5v11" }
+                            }
+                            span { "dioxus-dnd" }
+                        }
+                        if is_modified {
+                            button {
+                                r#type: "button",
+                                onclick: move |_| {
+                                    nodes.set(initial_nodes());
+                                    collapsed.write().clear();
+                                    msg.set(String::new());
+                                },
+                                class: "rounded px-1.5 py-0.5 text-[11px] font-medium text-zinc-400 transition hover:bg-zinc-100 hover:text-zinc-700 dark:text-zinc-500 dark:hover:bg-zinc-800 dark:hover:text-zinc-200",
+                                "Reset"
+                            }
+                        }
+                    }
+
+                    div { class: "p-1.5",
+                        for (depth, n) in flat {
+                            {
+                                let is_expanded = n.folder && !collapsed.read().contains(&n.id);
+                                let pad_left = depth * 16 + 6;
+                                let line_x = pad_left + 14;
+                                rsx! {
+                                    TreeNodeTarget::<u64> {
+                                        key: "{n.id}",
+                                        node: NodeId(n.id),
+                                        row_height: 28.0,
+                                        label: n.name,
+                                        style: format!("--tree-line-x: {line_x}px;"),
+                                        accepts: {
+                                            let target = n.id;
+                                            let folder = n.folder;
+                                            move |(dragged, intent): (u64, DropIntent)| {
+                                                if intent == DropIntent::Into && !folder {
+                                                    return false;
+                                                }
+                                                let ns = nodes.read();
+                                                !would_create_cycle(
+                                                    |id: NodeId| {
+                                                        ns.iter()
+                                                            .find(|x| x.id == id.0)
+                                                            .and_then(|x| x.parent)
+                                                            .map(NodeId)
+                                                    },
+                                                    NodeId(dragged),
+                                                    NodeId(target),
+                                                )
+                                            }
                                         },
-                                        NodeId(dragged),
-                                        NodeId(target),
-                                    )
-                                }
-                            },
-                            on_drop: {
-                                let target_id = n.id;
-                                let target_name = n.name;
-                                move |ev: TreeDropEvent<u64>| {
-                                    let mut ns = nodes.write();
-                                    let Some(drag_pos) = ns.iter().position(|x| x.id == ev.payload) else {
-                                        return;
-                                    };
-                                    let mut dragged = ns.remove(drag_pos);
-                                    let Some(tpos) = ns.iter().position(|x| x.id == target_id) else {
-                                        ns.insert(drag_pos, dragged);
-                                        return;
-                                    };
-                                    // Children keep pointing at the dragged node,
-                                    // so the whole subtree travels with one write.
-                                    let (new_parent, at) = match ev.intent {
-                                        DropIntent::Into => (Some(target_id), ns.len()),
-                                        DropIntent::Before => (ns[tpos].parent, tpos),
-                                        DropIntent::After => (ns[tpos].parent, tpos + 1),
-                                    };
-                                    dragged.parent = new_parent;
-                                    let name = dragged.name;
-                                    ns.insert(at, dragged);
-                                    drop(ns);
-                                    let verb = match ev.intent {
-                                        DropIntent::Before => "before",
-                                        DropIntent::Into => "into",
-                                        DropIntent::After => "after",
-                                    };
-                                    msg.set(format!("Moved {name} {verb} {target_name}"));
-                                }
-                            },
-                            class: "border-b border-[#E8E5D9] transition last:border-0
-                                    data-[intent=before]:shadow-[inset_0_2px_0_0_#1C4A38]
-                                    data-[intent=after]:shadow-[inset_0_-2px_0_0_#1C4A38]
-                                    data-[intent=into]:bg-[#6C9984]/18",
-                            Draggable::<u64> {
-                                payload: n.id,
-                                label: n.name,
-                                class: "block cursor-grab select-none transition hover:bg-[#E1DDCE]/50 active:cursor-grabbing data-dragging:opacity-40",
-                                div { class: "flex items-center gap-2 py-2.5 pl-3 pr-3.5 text-[13px] font-medium text-[#2C2A25]",
-                                    for _ in 0..depth {
-                                        span { class: "ml-1 h-5 w-3.5 shrink-0 border-l border-[#D7D4C9]" }
-                                    }
-                                    if n.folder {
-                                        Chevron {}
-                                        FolderIcon {}
-                                        span { class: "font-mono text-[12px]", "{n.name}/" }
-                                    } else {
-                                        span { class: "w-3 shrink-0" }
-                                        span { class: "text-[#B88B2F]", DocGlyph {} }
-                                        span { class: "font-mono text-[12px]", "{n.name}" }
+                                        on_drop: {
+                                            let target_id = n.id;
+                                            let target_name = n.name;
+                                            move |ev: TreeDropEvent<u64>| {
+                                                let mut ns = nodes.write();
+                                                let Some(drag_pos) = ns.iter().position(|x| x.id == ev.payload) else {
+                                                    return;
+                                                };
+                                                let mut dragged = ns.remove(drag_pos);
+                                                let Some(tpos) = ns.iter().position(|x| x.id == target_id) else {
+                                                    ns.insert(drag_pos, dragged);
+                                                    return;
+                                                };
+                                                let (new_parent, at) = match ev.intent {
+                                                    DropIntent::Into => (Some(target_id), ns.len()),
+                                                    DropIntent::Before => (ns[tpos].parent, tpos),
+                                                    DropIntent::After => (ns[tpos].parent, tpos + 1),
+                                                };
+                                                dragged.parent = new_parent;
+                                                let name = dragged.name;
+                                                ns.insert(at, dragged);
+                                                drop(ns);
+                                                if ev.intent == DropIntent::Into {
+                                                    collapsed.write().remove(&target_id);
+                                                }
+                                                let verb = match ev.intent {
+                                                    DropIntent::Before => "before",
+                                                    DropIntent::Into => "into",
+                                                    DropIntent::After => "after",
+                                                };
+                                                msg.set(format!("Moved {name} {verb} {target_name}"));
+                                            }
+                                        },
+                                        class: "dnd-tree-row rounded-md transition-colors data-[intent=into]:bg-zinc-900/[0.06] dark:data-[intent=into]:bg-white/[0.08]",
+                                        Draggable::<u64> {
+                                            payload: n.id,
+                                            label: n.name,
+                                            class: "group/row block cursor-grab select-none rounded-md transition-[opacity,background-color] duration-150 hover:bg-zinc-100/80 active:cursor-grabbing data-dragging:opacity-30 dark:hover:bg-white/[0.05]",
+                                            div {
+                                                class: "relative flex h-7 items-center gap-1.5 pr-2.5 text-[12.5px] tracking-[-0.005em]",
+                                                style: format!("padding-left: {pad_left}px;"),
+                                                for level in 0..depth {
+                                                    span {
+                                                        key: "{level}",
+                                                        class: "pointer-events-none absolute inset-y-0 w-px bg-zinc-200/70 dark:bg-zinc-800/80",
+                                                        style: format!("left: {}px;", level * 16 + 13),
+                                                    }
+                                                }
+                                                if n.folder {
+                                                    NoDrag {
+                                                        button {
+                                                            r#type: "button",
+                                                            aria_label: if is_expanded { "Collapse folder" } else { "Expand folder" },
+                                                            onclick: move |_| {
+                                                                let mut col = collapsed.write();
+                                                                if !col.remove(&n.id) {
+                                                                    col.insert(n.id);
+                                                                }
+                                                            },
+                                                            class: "grid h-3.5 w-3.5 shrink-0 place-items-center rounded text-zinc-400 transition hover:text-zinc-700 dark:hover:text-zinc-200",
+                                                            TreeChevron { expanded: is_expanded }
+                                                        }
+                                                    }
+                                                    TreeFolderGlyph { open: is_expanded }
+                                                    span { class: "min-w-0 flex-1 truncate font-medium text-zinc-800 group-hover/row:text-zinc-950 dark:text-zinc-200 dark:group-hover/row:text-zinc-50",
+                                                        "{n.name}"
+                                                    }
+                                                } else {
+                                                    span { class: "w-3.5 shrink-0" }
+                                                    TreeFileGlyph {}
+                                                    span { class: "min-w-0 flex-1 truncate text-zinc-600 group-hover/row:text-zinc-900 dark:text-zinc-400 dark:group-hover/row:text-zinc-100",
+                                                        "{n.name}"
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
-                if !msg.read().is_empty() {
-                    p { class: "mt-2 text-xs text-[#45423B]", "{msg}" }
+                if is_modified {
+                    p { class: "mt-2.5 text-center font-mono text-[11px] text-zinc-400 dark:text-zinc-500",
+                        "{msg}"
+                    }
+                }
+            }
+            DragOverlay::<u64> {
+                class: "pointer-events-none",
+                TreeRowGhost { nodes }
+            }
+        }
+    }
+}
+
+#[component]
+fn TreeRowGhost(nodes: Signal<Vec<FsNode>>) -> Element {
+    let dnd = use_dnd::<u64>();
+    let node = dnd
+        .payload()
+        .and_then(|id| nodes.read().iter().find(|n| n.id == id).copied());
+    rsx! {
+        if let Some(n) = node {
+            div { class: "inline-flex h-7 items-center gap-1.5 rounded-md border border-zinc-200/90 bg-white/95 px-2.5 text-[12.5px] font-medium tracking-[-0.005em] text-zinc-900 shadow-[0_10px_26px_-6px_rgba(9,9,11,0.18),0_2px_6px_rgba(9,9,11,0.06)] backdrop-blur-sm dark:border-zinc-700/80 dark:bg-zinc-900/95 dark:text-zinc-100 dark:shadow-[0_12px_28px_-6px_rgba(0,0,0,0.75)]",
+                if n.folder {
+                    TreeFolderGlyph { open: false }
+                    span { "{n.name}" }
+                    {
+                        let count = descendant_count(&nodes.read(), n.id);
+                        rsx! {
+                            if count > 0 {
+                                span { class: "ml-0.5 font-mono text-[10.5px] tabular-nums text-zinc-400 dark:text-zinc-500",
+                                    "+{count}"
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    TreeFileGlyph {}
+                    span { "{n.name}" }
                 }
             }
         }

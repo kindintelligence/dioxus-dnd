@@ -3,9 +3,29 @@
 use dioxus::prelude::*;
 
 use crate::core::DropEffect;
+#[cfg(feature = "serde")]
+use crate::external::TypedPayloadError;
+
+/// A single `(format, data)` entry written onto an outbound `DataTransfer`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct OutboundEntry {
+    pub format: String,
+    pub data: String,
+}
+
+impl OutboundEntry {
+    #[must_use]
+    pub fn new(format: impl Into<String>, data: impl Into<String>) -> Self {
+        Self {
+            format: format.into(),
+            data: data.into(),
+        }
+    }
+}
 
 /// What to place on the outbound `DataTransfer`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum OutboundContent {
     /// Plain text (`text/plain`).
     Text(String),
@@ -22,12 +42,25 @@ pub enum OutboundContent {
         /// Written as `text/plain` for targets that don't take HTML.
         fallback_text: String,
     },
-    /// Raw `(format, data)` pairs, written verbatim in order.
-    Custom(Vec<(String, String)>),
+    /// Raw [`OutboundEntry`] items, written verbatim in order.
+    Custom(Vec<OutboundEntry>),
+}
+
+impl From<String> for OutboundContent {
+    fn from(value: String) -> Self {
+        Self::Text(value)
+    }
+}
+
+impl From<&str> for OutboundContent {
+    fn from(value: &str) -> Self {
+        Self::Text(value.to_string())
+    }
 }
 
 impl OutboundContent {
     /// Convenience constructor for [`OutboundContent::Url`].
+    #[must_use]
     pub fn url(url: impl Into<String>, title: Option<&str>) -> Self {
         Self::Url {
             url: url.into(),
@@ -35,20 +68,15 @@ impl OutboundContent {
         }
     }
 
-    /// The `(format, data)` pairs this content writes, in order. Pure, for
-    /// testability.
-    pub fn entries(&self) -> Vec<(String, String)> {
+    /// The [`OutboundEntry`] list this content writes, in order.
+    #[must_use]
+    pub fn entries(&self) -> Vec<OutboundEntry> {
         match self {
-            OutboundContent::Text(t) => vec![("text/plain".into(), t.clone())],
+            OutboundContent::Text(t) => vec![OutboundEntry::new("text/plain", t.clone())],
             OutboundContent::Url { url, title } => {
-                // `text/uri-list` / `text/plain` are plain-text formats, so the
-                // raw url is written verbatim. Only the `text/html` anchor is an
-                // injection surface: escape both fields for their context, and
-                // omit the `href` for dangerous schemes (javascript:/data:/…)
-                // so a hostile url can't carry an active link into the target.
                 let mut out = vec![
-                    ("text/uri-list".into(), url.clone()),
-                    ("text/plain".into(), url.clone()),
+                    OutboundEntry::new("text/uri-list", sanitize_uri_list_entry(url)),
+                    OutboundEntry::new("text/plain", url.clone()),
                 ];
                 if let Some(title) = title {
                     let anchor = if is_safe_href(url) {
@@ -60,7 +88,7 @@ impl OutboundContent {
                     } else {
                         format!("<a>{}</a>", escape_html_text(title))
                     };
-                    out.push(("text/html".into(), anchor));
+                    out.push(OutboundEntry::new("text/html", anchor));
                 }
                 out
             }
@@ -68,15 +96,15 @@ impl OutboundContent {
                 html,
                 fallback_text,
             } => vec![
-                ("text/html".into(), html.clone()),
-                ("text/plain".into(), fallback_text.clone()),
+                OutboundEntry::new("text/html", html.clone()),
+                OutboundEntry::new("text/plain", fallback_text.clone()),
             ],
-            OutboundContent::Custom(pairs) => pairs.clone(),
+            OutboundContent::Custom(entries) => entries.clone(),
         }
     }
 }
 
-/// Escape a string for use inside a double-quoted HTML attribute value.
+#[must_use]
 fn escape_html_attr(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -85,24 +113,36 @@ fn escape_html_attr(s: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-/// Escape a string for use as HTML text content.
+#[must_use]
 fn escape_html_text(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
 }
 
-/// Is this url safe to place in an anchor `href`? Rejects the schemes that can
-/// execute script when the dragged HTML lands in another app
-/// (`javascript:`, `data:`, `vbscript:`), matching leniently: leading ASCII
-/// whitespace and control characters are ignored and the scheme is
-/// case-insensitive, mirroring how browsers resolve a url.
+/// Strip CR/LF so an untrusted URL cannot inject extra `text/uri-list` lines (RFC 2483).
+#[must_use]
+fn sanitize_uri_list_entry(url: &str) -> String {
+    url.chars().filter(|&c| c != '\r' && c != '\n').collect()
+}
+
+/// Mirrors WHATWG URL preprocessing by stripping control characters before
+/// scheme inspection, preventing bypassed schemes like `java\tscript:`.
+#[must_use]
 fn is_safe_href(url: &str) -> bool {
-    let trimmed = url.trim_start_matches(|c: char| c.is_ascii_whitespace() || c.is_control());
-    let lower = trimmed.to_ascii_lowercase();
-    !["javascript:", "data:", "vbscript:"]
-        .iter()
-        .any(|scheme| lower.starts_with(scheme))
+    let sanitized: String = url.chars().filter(|c| !c.is_control()).collect();
+    let trimmed = sanitized.trim_start();
+    if trimmed.is_empty() {
+        return false;
+    }
+    match trimmed.find([':', '/', '?', '#']) {
+        Some(ix) if trimmed.as_bytes()[ix] == b':' => {
+            let scheme = trimmed[..ix].to_ascii_lowercase();
+            matches!(scheme.as_str(), "http" | "https" | "mailto" | "tel")
+        }
+        // Relative URL (no scheme before `/`, `?`, `#`, or end of string).
+        _ => true,
+    }
 }
 
 /// Makes its children draggable *out of the app*, populating the native
@@ -110,9 +150,9 @@ fn is_safe_href(url: &str) -> bool {
 #[component]
 pub fn ExternalDragSource(
     /// The content written to the drag's `DataTransfer`.
+    #[props(into)]
     content: OutboundContent,
-    /// Effect advertised to the receiving application. Defaults to `Copy`,
-    /// which is what outbound drags almost always mean.
+    /// Effect advertised to the receiving application. Defaults to `Copy`.
     #[props(default = DropEffect::Copy)]
     effect: DropEffect,
     /// Disable without unmounting.
@@ -122,18 +162,24 @@ pub fn ExternalDragSource(
     children: Element,
 ) -> Element {
     let mut attributes = attributes;
-    crate::core::components::protect_attributes(&mut attributes, &["draggable", "ondragstart"]);
+    crate::core::components::protect_attributes(
+        &mut attributes,
+        &["draggable", "ondragstart", "data-disabled", "aria-disabled"],
+    );
     rsx! {
         div {
             draggable: !disabled,
+            "data-disabled": if disabled { "true" },
+            "aria-disabled": if disabled { "true" },
             ondragstart: move |evt: DragEvent| {
                 if disabled {
+                    evt.prevent_default();
                     return;
                 }
                 evt.stop_propagation();
                 let dt = evt.data_transfer();
-                for (format, data) in content.entries() {
-                    let _ = dt.set_data(&format, &data);
+                for entry in content.entries() {
+                    let _ = dt.set_data(&entry.format, &entry.data);
                 }
                 dt.set_effect_allowed(effect.as_str());
             },
@@ -143,19 +189,12 @@ pub fn ExternalDragSource(
     }
 }
 
-/// Makes its children draggable with a **typed** payload on the native
-/// `DataTransfer`: `payload` is serialized to JSON under
-/// [`crate::external::typed::MIME`] at drag start, always alongside a
-/// `text/plain` fallback so non-typed targets (text editors, other apps)
-/// still receive something legible. The receiving end is
-/// [`crate::external::TypedDropZone`] (yours, in another app) - or any
-/// consumer of dioxus-html's wire-compatible `retrieve`.
+/// Makes children draggable with a JSON-serialized payload under
+/// [`crate::external::typed::MIME`] plus a `text/plain` fallback for
+/// [`crate::external::TypedDropZone`] or external apps.
 ///
-/// For drags between windows of ONE app, prefer a
-/// [`crate::core::DndWorld`]: live Rust payloads, no serialization.
-///
-/// Serialization failures are contained: the drag degrades to carrying
-/// only the fallback text (and reports through `on_error` if wired).
+/// For same-app multi-window drags, prefer [`crate::core::DndWorld`].
+/// Serialization and `DataTransfer` write errors notify `on_error`.
 #[cfg(feature = "serde")]
 #[component]
 pub fn TypedDragSource<T: serde::Serialize + Clone + PartialEq + 'static>(
@@ -171,37 +210,51 @@ pub fn TypedDragSource<T: serde::Serialize + Clone + PartialEq + 'static>(
     /// Disable without unmounting.
     #[props(default)]
     disabled: bool,
-    /// Fired when the payload fails to serialize at drag start.
+    /// Fired when serialization or `DataTransfer` writes fail at drag start.
     #[props(default)]
-    on_error: Option<EventHandler<String>>,
+    on_error: Option<EventHandler<TypedPayloadError>>,
     #[props(extends = div, extends = GlobalAttributes)] attributes: Vec<Attribute>,
     children: Element,
 ) -> Element {
     let mut attributes = attributes;
-    crate::core::components::protect_attributes(&mut attributes, &["draggable", "ondragstart"]);
+    crate::core::components::protect_attributes(
+        &mut attributes,
+        &["draggable", "ondragstart", "data-disabled", "aria-disabled"],
+    );
     rsx! {
         div {
             draggable: !disabled,
+            "data-disabled": if disabled { "true" },
+            "aria-disabled": if disabled { "true" },
             ondragstart: move |evt: DragEvent| {
                 if disabled {
+                    evt.prevent_default();
                     return;
                 }
                 evt.stop_propagation();
                 let dt = evt.data_transfer();
                 let json = match serde_json::to_string(&payload) {
                     Ok(json) => {
-                        let _ = dt.set_data(crate::external::typed::MIME, &json);
+                        if let Err(err) = dt.set_data(crate::external::typed::MIME, &json) {
+                            if let Some(h) = &on_error {
+                                h.call(TypedPayloadError::DataTransfer(err));
+                            }
+                        }
                         Some(json)
                     }
                     Err(e) => {
                         if let Some(h) = &on_error {
-                            h.call(e.to_string());
+                            h.call(TypedPayloadError::Serialize(e.to_string()));
                         }
                         None
                     }
                 };
                 if let Some(text) = fallback_text.clone().or(json) {
-                    let _ = dt.set_data("text/plain", &text);
+                    if let Err(err) = dt.set_data("text/plain", &text) {
+                        if let Some(h) = &on_error {
+                            h.call(TypedPayloadError::DataTransfer(err));
+                        }
+                    }
                 }
                 dt.set_effect_allowed(effect.as_str());
             },
@@ -219,46 +272,114 @@ mod tests {
     fn url_content_covers_all_formats() {
         let c = OutboundContent::url("https://example.com", Some("Example"));
         let e = c.entries();
-        assert_eq!(e[0].0, "text/uri-list");
-        assert_eq!(e[1], ("text/plain".into(), "https://example.com".into()));
-        assert!(e[2].1.contains(r#"href="https://example.com""#));
+        assert_eq!(e[0].format, "text/uri-list");
+        assert_eq!(
+            e[1],
+            OutboundEntry::new("text/plain", "https://example.com")
+        );
+        assert!(e[2].data.contains(r#"href="https://example.com""#));
 
-        // no title → no html entry
         assert_eq!(OutboundContent::url("https://x.y", None).entries().len(), 2);
     }
 
     #[test]
     fn url_html_entry_escapes_attribute_and_text() {
-        // A url with a query string (`&`) and a title with markup must not
-        // break or inject into the generated anchor.
         let c = OutboundContent::url("https://x.y/?a=1&b=\"2\"", Some("A & B <img src=x>"));
-        let html = &c.entries()[2].1;
+        let html = &c.entries()[2].data;
         assert_eq!(
             html,
             r#"<a href="https://x.y/?a=1&amp;b=&quot;2&quot;">A &amp; B &lt;img src=x&gt;</a>"#
         );
-        // Plain-text formats still carry the raw url.
-        assert_eq!(c.entries()[1].1, "https://x.y/?a=1&b=\"2\"");
+        assert_eq!(c.entries()[1].data, "https://x.y/?a=1&b=\"2\"");
     }
 
     #[test]
-    fn url_html_entry_drops_href_for_dangerous_schemes() {
+    fn url_html_entry_drops_href_for_dangerous_schemes_including_control_chars() {
         for bad in [
             "javascript:alert(1)",
             "  JavaScript:alert(1)",
+            "java\tscript:alert(1)",
+            "java\nscript:alert(1)",
+            "java\rscript:alert(1)",
+            "\x00javascript:alert(1)",
+            "ja\x0bvascript:alert(1)",
             "data:text/html,<script>",
+            "data\r:text/html,<script>alert(1)</script>",
+            "da\tta:text/html,hi",
             "vbscript:msgbox",
+            "vb\nscript:msgbox(1)",
+            "file:///etc/passwd",
+            "",
+            "   \t\r\n",
         ] {
             let c = OutboundContent::url(bad, Some("click"));
-            let html = &c.entries()[2].1;
-            assert!(!html.contains("href="), "{bad} kept an href: {html}");
+            let html = &c.entries()[2].data;
+            assert!(!html.contains("href="), "{bad:?} kept an href: {html}");
             assert_eq!(html, "<a>click</a>");
         }
-        // Ordinary schemes keep the href.
+        for good in [
+            "https://example.com/a?b=1",
+            "http://example.com",
+            "mailto:a@b.c",
+            "tel:+15551234",
+            "/docs/guide",
+            "./page:1",
+            "#section:2",
+            "?q=a:b",
+            "relative/path.html",
+        ] {
+            let c = OutboundContent::url(good, Some("link"));
+            let html = &c.entries()[2].data;
+            assert!(html.contains("href="), "{good:?} lost its href: {html}");
+        }
+    }
+
+    #[test]
+    fn uri_list_strips_cr_and_lf_to_prevent_multi_uri_injection() {
+        let c = OutboundContent::url(
+            "https://good.example\r\nhttps://evil.example\n#comment",
+            Some("Good"),
+        );
+        let entries = c.entries();
+        assert_eq!(entries[0].format, "text/uri-list");
+        assert!(!entries[0].data.contains('\r'));
+        assert!(!entries[0].data.contains('\n'));
+        assert_eq!(
+            entries[0].data,
+            "https://good.examplehttps://evil.example#comment"
+        );
+    }
+
+    #[test]
+    fn external_drag_source_emits_disabled_state_attributes() {
+        fn app() -> Element {
+            rsx! {
+                ExternalDragSource {
+                    content: OutboundContent::from("hi"),
+                    "enabled"
+                }
+                ExternalDragSource {
+                    content: OutboundContent::from(String::from("no")),
+                    disabled: true,
+                    "disabled"
+                }
+            }
+        }
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
         assert!(
-            OutboundContent::url("mailto:a@b.c", Some("mail")).entries()[2]
-                .1
-                .contains("href=")
+            html.contains(r#"data-disabled="true""#),
+            "missing data-disabled: {html}"
+        );
+        assert!(
+            html.contains(r#"aria-disabled="true""#),
+            "missing aria-disabled: {html}"
+        );
+        assert_eq!(
+            html.matches(r#"data-disabled="true""#).count(),
+            1,
+            "enabled source must not carry data-disabled: {html}"
         );
     }
 }

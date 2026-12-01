@@ -1,4 +1,4 @@
-//! Itinerary: closest-edge insertion indicators on bare drop zones.
+//! Itinerary: closest-edge insertion indicators via DropZone::edge.
 
 use dioxus::prelude::*;
 use dioxus_dnd::prelude::*;
@@ -8,90 +8,42 @@ use crate::ui::*;
 #[component]
 pub fn ItineraryPage() -> Element {
     rsx! {
-        PageIntro {
-            kicker: "Structure",
+        ComponentHeader {
             title: "Itinerary",
-            lead: "Drop above a row to slot in before it, below to follow it. The zone's edge prop reads which edge the pointer is nearest - live, as data-edge - and delivers the answer with the drop, so a plain DropZone becomes a precise insertion target.",
+            primitive: "EdgeSet · data-edge",
+            summary: "Detect nearest top/bottom or left/right edges on any DropZone for insertion lines.",
         }
-        ItineraryDemo {}
-        DocBlock { title: "How it works",
-            Steps {
-                steps: vec![
-                    (
-                        "One prop turns on the signal.",
-                        "edge: EdgeSet::Vertical tells the zone its items stack vertically, so only the top and bottom edges compete. While an acceptable pointer drag hovers, the zone carries data-edge=\"top\" or \"bottom\", recomputed on every pointer move from the zone's measured rect.",
-                    ),
-                    (
-                        "Indicators are pure CSS.",
-                        "Style the two attribute values and you have insertion lines with zero state: a value selector like data-[edge=top]:shadow-[0_-3px_0_0_currentColor] draws a line above the row without shifting layout the way a border would.",
-                    ),
-                    (
-                        "The drop carries the answer.",
-                        "The delivered DropOutcome::edge records the edge held at release, so the handler maps Top to \"insert before this row\" and Bottom to \"after it\". No re-deriving geometry in your handler, no stale hover state.",
-                    ),
-                ],
-            }
+        DemoFrame {
+            code: SNIPPET,
+            hint: "Drag ideas onto the top or bottom edge of any stop, or reorder stops",
+            ItineraryDemo {}
         }
-        DocBlock { title: "Use it",
-            CodeBlock { code: SNIPPET }
-            Prose {
-                p {
-                    "Each row is an ordinary DropZone wrapping an ordinary Draggable, so rows are simultaneously targets and sources - reordering falls out for free. The edge only refines where the payload lands; acceptance, highlighting and keyboard reachability are unchanged."
-                }
-            }
-            DioxusNote {
-                p {
-                    "data-[edge=top]: is Tailwind's arbitrary-value variant: it matches the attribute value the zone renders. Plain CSS works the same way - a [data-edge=top] selector with a box-shadow."
-                }
-            }
-        }
-        DocBlock { title: "The API",
+        ApiSection {
             PropsTable {
-                title: "The closest-edge kit",
+                title: "Closest-edge API",
                 rows: vec![
-                    ("edge (DropZone prop)", "Option<EdgeSet>", "Opt-in. Vertical tracks top/bottom, Horizontal left/right, All every edge. Renders data-edge while an acceptable pointer drag hovers."),
-                    ("DropOutcome::edge", "Option<Edge>", "The edge held at release. None for keyboard drops (their release point is the zone center) and on zones that didn't opt in - treat None as your neutral intent."),
-                    ("edge_of(point, rect, edges)", "-> Edge", "The pure function behind both, public for custom zones: clamps the point into the rect and returns the nearest allowed edge."),
-                    ("Edge / EdgeSet", "enums", "Top, Right, Bottom, Left, with as_str() matching the attribute values; sets are named by stacking direction, like sortable's Axis."),
-                ],
-            }
-        }
-        DocBlock { title: "Good to know",
-            ApiNotes {
-                notes: vec![
-                    (
-                        "Edges are physical, not logical:",
-                        "data-edge=\"left\" always means the screen-left side, even under dir: Rtl, because the styling it drives targets a screen side. Map to logical before/after in your handler if your model needs it.",
-                    ),
-                    (
-                        "Restricting the set beats filtering in CSS.",
-                        "With All, a wide row reads left or right in its end strips and your top/bottom styles would silently show nothing there. Vertical keeps the whole row answering the question you're asking.",
-                    ),
-                    (
-                        "Keyboard drops carry None,",
-                        "so give it a sensible meaning - this demo inserts after the focused row. Ties at the exact center resolve toward top, then left.",
-                    ),
-                    (
-                        "Want the list to make room as you hover?",
-                        "That's the live-preview pattern - reach for SortableList. Closest-edge is the lightweight alternative: indicators only, any zone shape, your model.",
-                    ),
+                    ("edge", "Option<EdgeSet>", "Vertical (top/bottom), Horizontal (left/right), or All."),
+                    ("data-edge", "\"top\" | \"bottom\" | \"left\" | \"right\"", "Live attribute for CSS insertion indicators."),
+                    ("DropOutcome::edge", "Option<Edge>", "Nearest edge at release (None for keyboard drops)."),
+                    ("edge_of(point, rect, edges)", "-> Edge", "Pure edge classifier for custom zones."),
                 ],
             }
         }
     }
 }
 
-const SNIPPET: &str = r#"for (ix, stop) in plan.read().iter().enumerate() {
+const SNIPPET: &str = r#"for (ix, stop) in plan.read().clone().into_iter().enumerate() {
     DropZone::<Card> {
+        key: "{stop.id}",
         id: ZoneId(BASE + stop.id as u64),
         label: stop.title.clone(),
-        edge: EdgeSet::Vertical,   // a vertical stack: top/bottom compete
-        class: "data-[edge=top]:shadow-[0_-3px_0_0_#1C4A38] \
-                data-[edge=bottom]:shadow-[0_3px_0_0_#1C4A38]",
+        edge: EdgeSet::Vertical,
+        class: "data-[edge=top]:shadow-[0_-3px_0_0_#2563EB]
+                data-[edge=bottom]:shadow-[0_3px_0_0_#2563EB]",
         on_drop: move |o: DropOutcome<Card>| {
             let at = match o.edge {
-                Some(Edge::Top) => ix, // above this row
-                _ => ix + 1,           // below it (keyboard drops too)
+                Some(Edge::Top) => ix,
+                _ => ix + 1,
             };
             insert_stop(o.payload, at);
         },
@@ -99,10 +51,6 @@ const SNIPPET: &str = r#"for (ix, stop) in plan.read().iter().enumerate() {
     }
 }"#;
 
-// --- 16. itinerary (closest-edge insertion on bare zones) --------------------
-
-/// Row zones get stable ids derived from the stop's id, well clear of the
-/// other pages' explicit ids.
 const EDGE_BASE: u64 = 9200;
 const WRAP_UP: ZoneId = ZoneId(9299);
 
@@ -124,13 +72,13 @@ fn ItineraryDemo() -> Element {
         ]
     });
 
-    // One mutation for every landing: pull the payload out of wherever it
-    // lives, then insert at the requested slot (index math accounts for the
-    // removal shifting the list).
-    let mut land = move |payload: Card, mut at: usize| {
-        ideas.write().retain(|c| c.id != payload.id);
+    let mut landing = use_signal(|| None::<u32>);
+    let on_settled = use_callback(move |()| landing.set(None));
+    let mut land = move |payload: Card, mut at: usize, mode: DragMode| {
+        let id = payload.id;
+        ideas.write().retain(|c| c.id != id);
         let mut p = plan.write();
-        if let Some(old) = p.iter().position(|c| c.id == payload.id) {
+        if let Some(old) = p.iter().position(|c| c.id == id) {
             p.remove(old);
             if old < at {
                 at -= 1;
@@ -138,47 +86,50 @@ fn ItineraryDemo() -> Element {
         }
         let at = at.min(p.len());
         p.insert(at, payload);
+        drop(p);
+        if mode != DragMode::Keyboard {
+            landing.set(Some(id));
+        }
     };
 
+    let landing_id = landing();
+
     rsx! {
-        Section {
-            title: "Itinerary",
-            note: "Build the day: drag ideas into the plan, and drag stops around inside it. The line above or below a row shows exactly where the drop will land - drawn purely from data-edge.",
-            tag: "edge_of",
-            DndProvider::<Card> {
-                LiveRegion::<Card> {}
-                div { class: "grid grid-cols-1 gap-4 sm:grid-cols-2",
-                    // --- the plan: every row is zone + source ----------------
-                    div {
-                        p { class: "mb-2 text-[11px] font-semibold uppercase tracking-[0.12em] text-[#7A776C]",
-                            "The plan"
-                        }
-                        ol { class: "space-y-2",
-                            for (ix , stop) in plan.read().clone().into_iter().enumerate() {
-                                li { key: "{stop.id}",
-                                    DropZone::<Card> {
-                                        id: ZoneId(EDGE_BASE + stop.id as u64),
-                                        label: stop.title.clone(),
-                                        edge: EdgeSet::Vertical,
-                                        accepts: {
-                                            let self_id = stop.id;
-                                            move |c: Card| c.id != self_id
-                                        },
-                                        on_drop: move |o: DropOutcome<Card>| {
-                                            let at = match o.edge {
-                                                Some(Edge::Top) => ix,
-                                                _ => ix + 1,
-                                            };
-                                            land(o.payload, at);
-                                        },
-                                        class: "block rounded-xl transition-shadow data-[edge=top]:shadow-[0_-3px_0_0_#1C4A38] data-[edge=bottom]:shadow-[0_3px_0_0_#1C4A38]",
+        DndProvider::<Card> {
+            LiveRegion::<Card> {}
+            div { class: "grid grid-cols-1 gap-4 sm:grid-cols-2",
+                div {
+                    p { class: "mb-2 text-[11.5px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400",
+                        "The plan"
+                    }
+                    ol { class: "space-y-2",
+                        for (ix, stop) in plan.read().clone().into_iter().enumerate() {
+                            li { key: "{stop.id}",
+                                DropZone::<Card> {
+                                    id: ZoneId(EDGE_BASE + stop.id as u64),
+                                    label: stop.title.clone(),
+                                    edge: EdgeSet::Vertical,
+                                    accepts: {
+                                        let self_id = stop.id;
+                                        move |c: Card| c.id != self_id
+                                    },
+                                    on_drop: move |o: DropOutcome<Card>| {
+                                        let at = match o.edge {
+                                            Some(Edge::Top) => ix,
+                                            _ => ix + 1,
+                                        };
+                                        land(o.payload, at, o.mode);
+                                    },
+                                    class: "block rounded-lg transition-shadow data-[edge=top]:shadow-[0_-3px_0_0_#2563EB] data-[edge=bottom]:shadow-[0_3px_0_0_#2563EB]",
+                                    SettleSlot::<Card> {
+                                        active: landing_id == Some(stop.id),
                                         Draggable::<Card> {
                                             payload: stop.clone(),
                                             zone: ZoneId(EDGE_BASE + stop.id as u64),
                                             label: stop.title.clone(),
-                                            class: ITEM,
+                                            class: format!("{ITEM} data-dragging:!opacity-0"),
                                             div { class: ROW,
-                                                span { class: "w-5 text-right font-mono text-[11px] tabular-nums text-[#BBB8AE]",
+                                                span { class: "w-5 text-right font-mono text-[11px] tabular-nums text-zinc-400 dark:text-zinc-500",
                                                     {format!("{:02}", ix + 1)}
                                                 }
                                                 CardFace { card: stop.clone() }
@@ -188,42 +139,47 @@ fn ItineraryDemo() -> Element {
                                 }
                             }
                         }
-                        DropZone::<Card> {
-                            id: WRAP_UP,
-                            label: "End of the day",
-                            on_drop: move |o: DropOutcome<Card>| {
-                                let at = plan.read().len();
-                                land(o.payload, at);
-                            },
-                            class: "mt-2 grid min-h-10 place-items-center rounded-xl border border-dashed border-[#D7D4C9] text-[11.5px] font-medium text-[#9B988D] transition data-active:border-[#6C9984] data-active:text-[#45423B] data-over:border-solid data-over:border-[#1C4A38] data-over:bg-[#E4ECDD]",
-                            "End of the day"
-                        }
                     }
-                    // --- the tray: plain sources ------------------------------
-                    div { class: "rounded-xl bg-[#EEEADF] p-3 ring-1 ring-[#E8E5D9]",
-                        p { class: "mb-2 text-[11px] font-semibold uppercase tracking-[0.12em] text-[#7A776C]",
-                            "Ideas"
-                        }
-                        div { class: "space-y-2",
-                            for idea in ideas.read().clone() {
-                                Draggable::<Card> {
-                                    key: "{idea.id}",
-                                    payload: idea.clone(),
-                                    label: idea.title.clone(),
-                                    class: ITEM,
-                                    div { class: ROW,
-                                        CardFace { card: idea.clone() }
-                                    }
+                    DropZone::<Card> {
+                        id: WRAP_UP,
+                        label: "End of the day",
+                        on_drop: move |o: DropOutcome<Card>| {
+                            let at = plan.read().len();
+                            land(o.payload, at, o.mode);
+                        },
+                        class: "mt-2 grid min-h-10 place-items-center rounded-lg border border-dashed border-zinc-300 bg-white/80 text-[12px] font-medium text-zinc-400 transition data-active:border-blue-400 data-active:text-zinc-600 data-over:border-solid data-over:border-blue-600 data-over:bg-blue-50 data-over:text-blue-700 dark:border-zinc-700 dark:bg-zinc-900/60 dark:text-zinc-500 dark:data-active:border-blue-500/70 dark:data-active:text-zinc-300 dark:data-over:border-blue-500 dark:data-over:bg-blue-950/60 dark:data-over:text-blue-300",
+                        "End of the day"
+                    }
+                }
+                div { class: "{PANEL} p-3",
+                    p { class: "mb-2 text-[11.5px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400",
+                        "Ideas"
+                    }
+                    div { class: "space-y-2",
+                        for idea in ideas.read().clone() {
+                            Draggable::<Card> {
+                                key: "{idea.id}",
+                                payload: idea.clone(),
+                                label: idea.title.clone(),
+                                class: format!("{ITEM} data-dragging:!opacity-0"),
+                                div { class: ROW,
+                                    CardFace { card: idea.clone() }
                                 }
                             }
-                            if ideas.read().is_empty() {
-                                p { class: "py-2 text-center text-[12px] text-[#9B988D]",
-                                    "All scheduled."
-                                }
+                        }
+                        if ideas.read().is_empty() {
+                            p { class: "py-4 text-center text-[12px] text-zinc-400 dark:text-zinc-500",
+                                "All scheduled."
                             }
                         }
                     }
                 }
+            }
+            DragOverlay::<Card> {
+                match_source: true,
+                settle: gallery_settle().with_on_settled(on_settled),
+                class: GHOST,
+                CardGhost {}
             }
         }
     }

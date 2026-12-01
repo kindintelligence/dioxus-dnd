@@ -1,67 +1,66 @@
-//! The geometry feed: this window's placement, sampled from tao into the
-//! world's coordinate space.
+//! Tao window-geometry feed into [`WindowGeometry`].
 
 use dioxus::prelude::*;
 use dioxus_desktop::tao::event::{Event, WindowEvent};
-use dioxus_desktop::{use_wry_event_handler, window};
+use dioxus_desktop::{use_wry_event_handler, window, DesktopContext};
 
-use crate::core::{Point, WindowGeometry};
+use crate::core::{Point, ScaleFactor, Size, WindowGeometry};
 
 use super::platform::{self, GlobalCapability};
 
-/// Provide a [`WindowGeometry`] for this window and keep it fed from tao
-/// events (position/size/scale and visibility eligibility on
-/// move/resize/focus). [`super::MultiWindowProvider`] calls this in the
-/// correct scope for ordinary use. When wiring manually, call it ABOVE the
-/// `DndProvider`, which picks the geometry up from context when it joins the
-/// world. Returns the geometry handle (rarely needed directly).
-///
-/// On Wayland, where a window cannot learn its own screen position, the
-/// feed leaves geometry cleared and this window drags per-window only.
-pub fn use_window_geometry_feed() -> WindowGeometry {
-    let geometry = use_context_provider(|| {
-        let geometry = WindowGeometry::new();
-        // Linux must not expose plausible global placement before Tao's
-        // event-loop target identifies the backend actually in use.
+fn sample_window_geometry(
+    capability: Signal<GlobalCapability>,
+    desktop: &DesktopContext,
+    geometry: WindowGeometry,
+) {
+    if !capability.try_peek().is_ok_and(|c| c.available()) {
         geometry.set_eligible(false);
-        geometry
-    });
-    let capability = platform::use_global_capability();
-    let desktop = window();
-    let sample = use_callback(move |_: ()| {
-        if !capability.peek().available() {
+        geometry.clear();
+        return;
+    }
+    let eligible = desktop.is_visible() && !desktop.is_minimized();
+    geometry.set_eligible(eligible);
+    if !eligible {
+        // Keep last placement for restore; ineligibility blocks global hit-testing.
+        return;
+    }
+    let scale = ScaleFactor::new(desktop.scale_factor());
+    let raw_size = desktop.inner_size();
+    let size = Size::new(raw_size.width as f64, raw_size.height as f64);
+    match desktop.inner_position() {
+        Ok(pos) => {
+            let (origin, size, scale) = platform::normalize_window_geometry(
+                Point::new(pos.x as f64, pos.y as f64),
+                size,
+                scale,
+            );
+            geometry.set(origin, size, scale);
+        }
+        Err(_) => {
+            // Transient sample miss; does not reclassify the backend.
             geometry.set_eligible(false);
             geometry.clear();
-            return;
         }
-        let eligible = desktop.is_visible() && !desktop.is_minimized();
-        geometry.set_eligible(eligible);
-        if !eligible {
-            // Minimized/hidden windows retain their last placement for a
-            // later restore, but cannot win global hit-testing meanwhile.
-            return;
-        }
-        let scale = desktop.scale_factor();
-        let size = desktop.inner_size();
-        match desktop.inner_position() {
-            Ok(pos) => geometry.set(
-                Point::new(pos.x as f64, pos.y as f64),
-                (size.width as f64, size.height as f64),
-                scale,
-            ),
-            Err(_) => {
-                // A failed sample does not revise the backend decision. X11
-                // may recover on the next event; Wayland never reaches here.
-                geometry.set_eligible(false);
-                geometry.clear();
-            }
-        }
-    });
+    }
+}
+
+/// Provide and maintain a [`WindowGeometry`] from tao window events.
+///
+/// [`super::MultiWindowProvider`] calls this automatically; when wiring
+/// manually, call above `DndProvider`. Leaves geometry cleared on Wayland.
+pub fn use_window_geometry_feed() -> WindowGeometry {
+    // Start ineligible until Linux confirms X11 vs Wayland from Tao's event loop.
+    let geometry = use_context_provider(WindowGeometry::inert);
+    let capability = platform::use_global_capability();
+    let desktop = window();
+    let effect_desktop = desktop.clone();
     use_effect(move || match capability() {
         GlobalCapability::Available => {
-            // The detected capability owns the first geometry publication.
-            geometry.mark_focused();
-            sample.call(());
+            // Only stamp focus if actually focused so a background window cannot beat the foreground on overlap.
+            if effect_desktop.is_focused() {
+                geometry.mark_focused();
+            }
+            sample_window_geometry(capability, &effect_desktop, geometry);
         }
         GlobalCapability::Unknown | GlobalCapability::Unavailable => {
             geometry.set_eligible(false);
@@ -75,15 +74,19 @@ pub fn use_window_geometry_feed() -> WindowGeometry {
                 WindowEvent::Moved(_)
                 | WindowEvent::Resized(_)
                 | WindowEvent::ScaleFactorChanged { .. }
-                | WindowEvent::CursorEntered { .. } => sample.call(()),
+                | WindowEvent::CursorEntered { .. } => {
+                    sample_window_geometry(capability, &desktop, geometry);
+                }
                 WindowEvent::Focused(true) => {
-                    if capability.peek().available() {
+                    if capability.try_peek().is_ok_and(|c| c.available()) {
                         geometry.mark_focused();
                     }
-                    sample.call(());
+                    sample_window_geometry(capability, &desktop, geometry);
                 }
-                WindowEvent::Focused(false) => sample.call(()),
-                WindowEvent::CloseRequested | WindowEvent::Destroyed => {
+                WindowEvent::Focused(false) => {
+                    sample_window_geometry(capability, &desktop, geometry);
+                }
+                WindowEvent::Destroyed => {
                     geometry.set_eligible(false);
                     geometry.clear();
                 }

@@ -146,6 +146,16 @@ fn typed_drag_source_renders_draggable() {
         html.contains("draggable=false") || html.contains("draggable=\"false\""),
         "disabled source must not be draggable, got: {html}"
     );
+    assert_eq!(
+        html.matches(r#"data-disabled="true""#).count(),
+        1,
+        "only the disabled source should emit data-disabled, got: {html}"
+    );
+    assert_eq!(
+        html.matches(r#"aria-disabled="true""#).count(),
+        1,
+        "only the disabled source should emit aria-disabled, got: {html}"
+    );
 }
 
 #[test]
@@ -166,4 +176,86 @@ fn typed_drop_zone_renders_without_hover_state() {
         !html.contains("data-over"),
         "not hovered until a drag enters"
     );
+}
+
+struct FailingSerialize;
+
+impl Serialize for FailingSerialize {
+    fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+        Err(serde::ser::Error::custom("cannot serialize value"))
+    }
+}
+
+struct FailingTransfer;
+
+impl NativeDataTransfer for FailingTransfer {
+    fn get_data(&self, _format: &str) -> Option<String> {
+        None
+    }
+    fn set_data(&self, _format: &str, _data: &str) -> Result<(), String> {
+        Err("quota exceeded".into())
+    }
+    fn clear_data(&self, _format: Option<&str>) -> Result<(), String> {
+        Ok(())
+    }
+    fn effect_allowed(&self) -> String {
+        "uninitialized".into()
+    }
+    fn set_effect_allowed(&self, _effect: &str) {}
+    fn drop_effect(&self) -> String {
+        "none".into()
+    }
+    fn set_drop_effect(&self, _effect: &str) {}
+    fn files(&self) -> Vec<dioxus::html::FileData> {
+        Vec::new()
+    }
+}
+
+#[test]
+fn typed_payload_error_variants_and_display() {
+    let dt = DataTransfer::new(MemoryTransfer::default());
+
+    let ser_err = typed::store_in(&dt, &FailingSerialize).expect_err("serialize error");
+    assert!(
+        matches!(ser_err, TypedPayloadError::Serialize(ref msg) if msg.contains("cannot serialize value"))
+    );
+    let ser_display = ser_err.to_string();
+    assert!(
+        ser_display.contains("failed to serialize typed payload")
+            && ser_display.contains("cannot serialize value"),
+        "unexpected Display: {ser_display}"
+    );
+
+    let failing_dt = DataTransfer::new(FailingTransfer);
+    let card = Card {
+        id: 1,
+        name: "one".into(),
+    };
+    let dt_err = typed::store_in(&failing_dt, &card).expect_err("data transfer error");
+    assert_eq!(
+        dt_err,
+        TypedPayloadError::DataTransfer("quota exceeded".into())
+    );
+    assert_eq!(
+        dt_err.to_string(),
+        "DataTransfer operation failed: quota exceeded"
+    );
+
+    dt.set_data(typed::MIME, "{not json").unwrap();
+    let de_err = typed::retrieve_from::<Card>(&dt).expect_err("deserialize error");
+    assert!(matches!(de_err, TypedPayloadError::Deserialize(_)));
+    assert!(
+        de_err
+            .to_string()
+            .starts_with("failed to deserialize typed payload: "),
+        "unexpected Display: {de_err}"
+    );
+
+    let err_ref: &dyn std::error::Error = &de_err;
+    assert!(!err_ref.to_string().is_empty());
+
+    let drop = TypedDrop::new(card.clone(), Point::new(10.0, 20.0), Point::new(4.0, 6.0));
+    assert_eq!(drop.payload, card);
+    assert_eq!(drop.client, Point::new(10.0, 20.0));
+    assert_eq!(drop.element, Point::new(4.0, 6.0));
 }

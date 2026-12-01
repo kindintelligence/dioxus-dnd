@@ -2,30 +2,63 @@
 
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use dioxus::html::geometry::PixelsVector2D;
 use dioxus::html::{MountedData, ScrollBehavior};
 use dioxus::prelude::*;
 
-use crate::core::hooks::use_rect_refresh_provider;
-use crate::core::{Point, Rect};
+use crate::core::components::pointer_client;
+use crate::core::hooks::{use_rect_refresh_provider, use_rect_refresh_thunk};
+use crate::core::{client_point, platform, Point, PointerKind, Rect};
 
 static NEXT_SCROLL_CONTAINER: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct ScrollContainerId(pub u64);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sign {
+    Neg,
+    Pos,
+}
+
+#[must_use]
+fn delta_sign(delta: f64) -> Option<Sign> {
+    if delta < 0.0 {
+        Some(Sign::Neg)
+    } else if delta > 0.0 {
+        Some(Sign::Pos)
+    } else {
+        None
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct ScrollEntry {
     id: ScrollContainerId,
     rect: Rect,
     available: bool,
-    blocked: bool,
+    dir_x: Option<Sign>,
+    dir_y: Option<Sign>,
+    blocked_x: Option<Sign>,
+    blocked_y: Option<Sign>,
 }
 
-/// Coordinates nested auto-scroll surfaces. The smallest available
-/// containing rect owns movement; when it reaches a boundary it marks itself
-/// blocked and the next containing surface takes over.
+impl ScrollEntry {
+    #[must_use]
+    fn is_blocked(&self) -> bool {
+        if self.dir_x.is_none() && self.dir_y.is_none() {
+            self.blocked_x.is_some() || self.blocked_y.is_some()
+        } else {
+            (self.dir_x.is_none() || self.blocked_x == self.dir_x)
+                && (self.dir_y.is_none() || self.blocked_y == self.dir_y)
+        }
+    }
+}
+
+/// Coordinates nested auto-scroll surfaces: the smallest unblocked containing rect
+/// owns scrolling, handing off to outer surfaces when its requested axes hit a boundary.
 pub(crate) struct ScrollCoordinator {
     entries: Signal<Vec<ScrollEntry>>,
 }
@@ -49,32 +82,92 @@ impl ScrollCoordinator {
         }
     }
 
-    fn update(&mut self, id: ScrollContainerId, rect: Rect, available: bool) {
+    fn update(
+        &mut self,
+        id: ScrollContainerId,
+        rect: Rect,
+        available: bool,
+        dir_x: Option<Sign>,
+        dir_y: Option<Sign>,
+    ) {
         let mut entries = self.entries.write();
         if let Some(entry) = entries.iter_mut().find(|entry| entry.id == id) {
+            if entry.rect != rect {
+                entry.blocked_x = None;
+                entry.blocked_y = None;
+            }
             entry.rect = rect;
             entry.available = available;
+            entry.dir_x = dir_x;
+            entry.dir_y = dir_y;
         } else {
             entries.push(ScrollEntry {
                 id,
                 rect,
                 available,
-                blocked: false,
+                dir_x,
+                dir_y,
+                blocked_x: None,
+                blocked_y: None,
             });
         }
     }
 
-    fn set_blocked(&mut self, id: ScrollContainerId, blocked: bool) {
+    fn rect(&self, id: ScrollContainerId) -> Option<Rect> {
+        self.entries
+            .peek()
+            .iter()
+            .find(|entry| entry.id == id)
+            .map(|entry| entry.rect)
+    }
+
+    fn set_blocked_axes(
+        &mut self,
+        id: ScrollContainerId,
+        blocked_x: Option<Sign>,
+        blocked_y: Option<Sign>,
+    ) {
         if let Some(entry) = self.entries.write().iter_mut().find(|entry| entry.id == id) {
-            entry.blocked = blocked;
+            entry.blocked_x = blocked_x;
+            entry.blocked_y = blocked_y;
         }
+    }
+
+    fn clear_blocked(&mut self, id: ScrollContainerId) {
+        if let Ok(mut entries) = self.entries.try_write() {
+            if let Some(entry) = entries.iter_mut().find(|entry| entry.id == id) {
+                entry.blocked_x = None;
+                entry.blocked_y = None;
+            }
+        }
+    }
+
+    fn note_pointer_direction(
+        &mut self,
+        id: ScrollContainerId,
+        dir_x: Option<Sign>,
+        dir_y: Option<Sign>,
+    ) -> bool {
+        let mut entries = self.entries.write();
+        let Some(entry) = entries.iter_mut().find(|entry| entry.id == id) else {
+            return false;
+        };
+        if entry.blocked_x.is_some() && dir_x != entry.blocked_x {
+            entry.blocked_x = None;
+        }
+        if entry.blocked_y.is_some() && dir_y != entry.blocked_y {
+            entry.blocked_y = None;
+        }
+        entry.dir_x = dir_x;
+        entry.dir_y = dir_y;
+        entry.is_blocked()
     }
 
     fn owner(&self, point: Point) -> Option<ScrollContainerId> {
         self.entries
             .peek()
             .iter()
-            .filter(|entry| entry.available && !entry.blocked && entry.rect.contains(point))
+            .filter(|entry| entry.available && !entry.is_blocked() && entry.rect.contains(point))
             .min_by(|a, b| {
                 let aa = a.rect.width.max(0.0) * a.rect.height.max(0.0);
                 let ba = b.rect.width.max(0.0) * b.rect.height.max(0.0);
@@ -91,7 +184,7 @@ impl ScrollCoordinator {
 }
 
 /// Which axes to auto-scroll.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ScrollAxis {
     /// Vertical only (the common case for lists).
     #[default]
@@ -102,32 +195,66 @@ pub enum ScrollAxis {
     Both,
 }
 
-/// Per-axis scroll delta for a pointer at `pos` inside `rect`.
-/// Returns `(dx, dy)`, each in `-speed..=speed`, scaled by how deep into the
-/// edge band the pointer is. Pure, for testability.
-pub fn edge_delta(
-    pos: Point,
-    rect: Rect,
-    threshold: f64,
-    speed: f64,
-    axis: ScrollAxis,
-) -> (f64, f64) {
-    // Only scroll while the pointer is within the container. Under pointer
-    // capture the container keeps receiving (bubbled) pointermove events even
-    // when the cursor is far outside it; without this gate the delta pins to
-    // full `speed` and the container scrolls forever. A pointer right at the
-    // edge still scrolls - `contains` is edge-inclusive.
-    if !rect.contains(pos) {
-        return (0.0, 0.0);
+/// How [`AutoScroll`] decides whether an active drag should drive edge scrolling.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub enum AutoScrollTrigger {
+    /// Built-in pointer contact heuristic (held mouse button or touch/pen pressure).
+    #[default]
+    Auto,
+    /// Suppress pointer and external auto-scrolling.
+    Disabled,
+    /// Always scroll on pointer movement inside the edge bands.
+    Active,
+    /// Drive scrolling from an external client-coordinate pointer feed.
+    External(Point),
+}
+
+/// Maximum auto-scroll velocity specification.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum ScrollSpeed {
+    /// Maximum scroll velocity in CSS pixels per second.
+    PxPerSecond(f64),
+}
+
+impl Default for ScrollSpeed {
+    fn default() -> Self {
+        Self::PxPerSecond(900.0)
     }
-    let threshold = threshold.max(1.0);
-    let speed = speed.max(0.0);
+}
+
+impl ScrollSpeed {
+    /// Construct a speed in CSS pixels per second.
+    #[must_use]
+    pub const fn px_per_second(px_per_second: f64) -> Self {
+        Self::PxPerSecond(px_per_second)
+    }
+
+    #[must_use]
+    pub fn as_px_per_second(self) -> f64 {
+        match self {
+            Self::PxPerSecond(value) if value.is_finite() => value.max(0.0),
+            Self::PxPerSecond(_) => 0.0,
+        }
+    }
+}
+
+/// Per-axis scroll delta in `-speed..=speed` for `pos` inside `rect`,
+/// ramped across the `threshold` edge band.
+#[must_use]
+pub fn edge_delta(pos: Point, rect: Rect, threshold: f64, speed: f64, axis: ScrollAxis) -> Point {
+    // Gate to rect (edge-inclusive) so captured pointermove outside the container does not scroll forever.
+    if !rect.contains(pos) || !speed.is_finite() || speed <= 0.0 {
+        return Point::default();
+    }
+    let threshold = if threshold.is_finite() {
+        threshold.max(1.0)
+    } else {
+        1.0
+    };
     let ramp = |dist_into_band: f64| (dist_into_band / threshold).clamp(0.0, 1.0) * speed;
-    // Scroll toward whichever edge is nearer on this axis. Choosing the nearer
-    // edge (rather than a plain `if left else if right`) means a container
-    // narrower than `2 * threshold` - where the pointer is within the band of
-    // both edges at once - still scrolls both ways instead of the near edge
-    // always winning.
+    // Pick the nearer edge so containers narrower than 2 * threshold still scroll both ways.
     let edge = |lo: f64, hi: f64| -> f64 {
         if lo <= hi {
             if lo < threshold {
@@ -149,52 +276,43 @@ pub fn edge_delta(
     if matches!(axis, ScrollAxis::Y | ScrollAxis::Both) {
         dy = edge(pos.y - rect.y, rect.y + rect.height - pos.y);
     }
-    (dx, dy)
+    Point::new(dx, dy)
 }
 
 /// Convert a pixels-per-second velocity into one frame's movement.
-pub fn frame_delta(velocity: (f64, f64), elapsed_seconds: f64) -> (f64, f64) {
-    let elapsed = if elapsed_seconds.is_finite() {
-        elapsed_seconds.clamp(0.0, 0.1)
-    } else {
-        0.0
-    };
-    (velocity.0 * elapsed, velocity.1 * elapsed)
+#[must_use]
+pub fn frame_delta(velocity: Point, elapsed: Duration) -> Point {
+    let elapsed = elapsed.as_secs_f64().clamp(0.0, 0.1);
+    Point::new(velocity.x * elapsed, velocity.y * elapsed)
 }
 
-fn animation_elapsed_seconds(elapsed_seconds: f32) -> f64 {
+#[must_use]
+fn animation_elapsed(elapsed_seconds: f32) -> Duration {
     let elapsed_seconds = f64::from(elapsed_seconds);
     if elapsed_seconds.is_finite() && elapsed_seconds > 0.0 {
-        elapsed_seconds
+        Duration::from_secs_f64(elapsed_seconds.min(1.0))
     } else {
-        // The clock animation is 16 ms. A renderer that omits its elapsed
-        // duration still advances at the declared cadence.
-        0.016
+        // Fallback to the 16 ms clock cadence when the renderer omits elapsed_time.
+        Duration::from_millis(16)
     }
 }
 
-/// Whether a pointer move should drive auto-scroll.
-///
-/// Mouse pointer drags report contact through held buttons. Touch and pen
-/// paths commonly report pressure during contact, and some platforms also
-/// expose held buttons for them.
+/// Mouse drags report held buttons; touch/pen commonly report pressure > 0.
+#[must_use]
 fn pointer_move_should_scroll(
     pointer_type: &str,
     pressure: f32,
     has_held_button: bool,
-    active: Option<bool>,
+    trigger: AutoScrollTrigger,
 ) -> bool {
-    match active {
-        Some(active) => active,
-        None => has_held_button || (pointer_type != "mouse" && pressure > 0.0),
+    match trigger {
+        AutoScrollTrigger::Auto => {
+            let kind = PointerKind::from_pointer_type(pointer_type);
+            has_held_button || (kind != PointerKind::Mouse && pressure > 0.0)
+        }
+        AutoScrollTrigger::Active => true,
+        AutoScrollTrigger::Disabled | AutoScrollTrigger::External(_) => false,
     }
-}
-
-/// Select a host-driven pointer sample only when the caller explicitly
-/// confirms that its drag is active. An externally retained coordinate must
-/// never keep scrolling idle or settling content.
-fn external_pointer_sample(active: Option<bool>, drag_pointer: Option<Point>) -> Option<Point> {
-    (active == Some(true)).then_some(drag_pointer).flatten()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -210,100 +328,133 @@ struct ClockToken {
     epoch: u64,
 }
 
-fn resolved_velocity(speed: f64, speed_px_per_second: Option<f64>) -> f64 {
-    speed_px_per_second.unwrap_or(speed * 60.0)
+#[derive(Clone, Copy)]
+struct ScrollParams {
+    threshold: f64,
+    max_velocity: f64,
+    axis: ScrollAxis,
 }
 
-/// A scrollable container that scrolls itself while a drag hovers near its
-/// edges. Give it the `overflow` CSS yourself (via `style`/`class`) - and
-/// consider `overscroll-behavior: contain` alongside it, so a wheel or
-/// touch scroll that hits the container's end mid-drag doesn't chain into
-/// scrolling the page. (The edge-scrolling itself is programmatic, clamps
-/// at the container's bounds, and never chains.)
+struct ResetFlag(CopyValue<bool>);
+
+impl Drop for ResetFlag {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
+}
+
+/// Leaf animation clock isolated from `AutoScroll` so 60Hz ticks do not re-render `{children}`.
+#[component]
+fn ScrollClockSentinel(
+    active_clock: Signal<Option<ClockToken>>,
+    latest_pointer: Signal<Option<Point>>,
+    on_tick: Callback<(Point, Duration, ClockToken)>,
+) -> Element {
+    let mut clock_generation = use_signal(|| 0u64);
+    let Some(token) = active_clock() else {
+        return rsx! {};
+    };
+    let tick = (token.epoch, clock_generation());
+    rsx! {
+        // Single-item keyed `for` forces DOM replacement on each tick so the CSS animation restarts.
+        for (epoch, generation) in [tick] {
+            div {
+                key: "{epoch}-{generation}",
+                style: "position: absolute; width: 0; height: 0; overflow: hidden; \
+                        animation: dnd-scroll-clock 16ms linear forwards;",
+                aria_hidden: true,
+                onanimationend: move |event: AnimationEvent| {
+                    let elapsed = animation_elapsed(event.data().elapsed_time());
+                    if let Some(point) = *latest_pointer.peek() {
+                        on_tick.call((point, elapsed, token));
+                    }
+                    if *active_clock.peek() == Some(token) {
+                        clock_generation += 1;
+                    }
+                },
+            }
+        }
+    }
+}
+
+/// Scrollable container that auto-scrolls while a drag hovers near its edges.
+/// Supply `overflow` CSS via `style`/`class` (and optionally
+/// `overscroll-behavior: contain` to prevent wheel/touch scroll chaining).
 #[component]
 pub fn AutoScroll(
     /// Edge band size in px.
     #[props(default = 48.0)]
     threshold: f64,
-    /// Legacy maximum movement per nominal 60 Hz frame. Kept for 3.x source
-    /// and behavior compatibility; new code should prefer
-    /// `speed_px_per_second`.
-    #[props(default = 24.0)]
-    speed: f64,
-    /// Exact maximum scroll velocity in CSS pixels per second. When set, this
-    /// takes precedence over the legacy `speed` prop.
+    /// Maximum scroll velocity (defaults to `900 px/s`).
     #[props(default)]
-    speed_px_per_second: Option<f64>,
+    speed: ScrollSpeed,
     /// Axes to scroll.
     #[props(default)]
     axis: ScrollAxis,
-    /// Optional external drag-state gate. `Some(true)` scrolls on pointer
-    /// movement, `Some(false)` suppresses it, and `None` uses the built-in
-    /// pointer contact heuristic.
+    /// Controls how drags activate edge scrolling (built-in heuristic,
+    /// disabled, always active on pointer move, or driven by an external point).
     #[props(default)]
-    active: Option<bool>,
-    /// Optional pointer supplied by a host that tracks movement outside this
-    /// element's DOM event stream, expressed in this window's client
-    /// coordinates. The sample is used only with `active: Some(true)`; pass
-    /// the matching drag's live active state so a retained coordinate cannot
-    /// scroll idle or settling content.
-    #[props(default)]
-    drag_pointer: Option<Point>,
-    /// Fired with the container's scroll offset when a sample sees it
-    /// changed - after the auto-scroll's own scrolling, a wheel/trackpad
-    /// scroll, or pointer movement over the container - following the
-    /// rect-refresh ping. Drive a windowed (virtualized) list from
-    /// `offset.y`. See the module docs for how observation works and its
-    /// one blind spot.
+    trigger: AutoScrollTrigger,
+    /// Fired with the scroll offset when it changes (after auto-scroll, wheel,
+    /// or pointer moves), following the rect-refresh ping. Suitable for driving
+    /// windowed lists.
     #[props(default)]
     on_scroll: Option<EventHandler<Point>>,
     #[props(extends = div, extends = GlobalAttributes)] attributes: Vec<Attribute>,
     children: Element,
 ) -> Element {
-    let max_velocity = resolved_velocity(speed, speed_px_per_second);
+    let mut params = use_hook(|| {
+        CopyValue::new(ScrollParams {
+            threshold,
+            max_velocity: speed.as_px_per_second(),
+            axis,
+        })
+    });
+    params.set(ScrollParams {
+        threshold,
+        max_velocity: speed.as_px_per_second(),
+        axis,
+    });
     let mut mounted = use_signal(|| None::<Rc<MountedData>>);
-    // In-flight guard so a burst of dragover events doesn't queue a pile of
-    // overlapping async scrolls.
+    // Prevents overlapping async scroll steps from rapid ticks.
     let busy = use_signal(|| false);
     let mut latest_pointer = use_signal(|| None::<Point>);
-    let mut clock_running = use_signal(|| false);
-    let mut clock_generation = use_signal(|| 0u64);
-    let mut clock_owner = use_signal(|| None::<ClockOwner>);
-    let mut clock_epoch = use_signal(|| 0u64);
+    let mut active_clock = use_signal(|| None::<ClockToken>);
+    let mut last_owner = use_hook(|| CopyValue::new(None::<ClockOwner>));
+    let mut rect_fresh = use_hook(|| CopyValue::new(false));
+    let mut next_clock_epoch = use_signal(|| 0u64);
     let mut native_drag_depth = use_signal(|| 0u32);
     let scroll_id =
         use_hook(|| ScrollContainerId(NEXT_SCROLL_CONTAINER.fetch_add(1, Ordering::Relaxed)));
-    let coordinator = use_hook(|| {
-        try_consume_context::<ScrollCoordinator>().unwrap_or_else(ScrollCoordinator::new)
+    let (coordinator, is_root) = use_hook(|| match try_consume_context::<ScrollCoordinator>() {
+        Some(existing) => (existing, false),
+        None => (ScrollCoordinator::new(), true),
     });
     use_context_provider(|| coordinator);
     use_drop(move || {
         let mut coordinator = coordinator;
         coordinator.unregister(scroll_id);
     });
-    // Scrolling this container moves everything inside it, so cached
-    // hit-test rects go stale the moment we scroll. Create-or-inherit the
-    // tree's rect-refresh channel: with a DndProvider above we join its
-    // channel; without one (self-contained sortables, native pages) we
-    // anchor a channel ourselves so the components inside can register.
+    // Join an ancestor rect-refresh channel or anchor one here so scrolling invalidates child rects.
     let refresh = use_rect_refresh_provider();
-    // Last offset `sample` saw, deduplicating pings and on_scroll reports.
+    let self_refreshing = use_hook(|| CopyValue::new(false));
+    use_rect_refresh_thunk(move |_| {
+        if !*self_refreshing.read() {
+            rect_fresh.set(false);
+        }
+    });
+    let notify_refresh = move || {
+        let mut self_refreshing = self_refreshing;
+        self_refreshing.set(true);
+        let _reset = ResetFlag(self_refreshing);
+        refresh.refresh_all();
+    };
     let last_offset = use_signal(Point::default);
-    // Coalescing for `sample`: one offset read in flight at a time. Pointer
-    // moves arrive at input rate (120+ per second from a hovering trackpad)
-    // and each read is a renderer round-trip on desktop, so without this
-    // the eval channel carried one request per move. A ping that lands
-    // mid-read re-arms the loop exactly once, so the final offset after a
-    // burst is still observed; the read rate is bounded by round-trip
-    // latency rather than by input rate. Same shape as the sortable list's
-    // `reanchor_rects`.
+    // Coalesce async scroll-offset reads to one in-flight round-trip (re-arming
+    // once if another ping arrives mid-read; mirrors sortable's reanchor_rects).
     let sample_busy = use_signal(|| false);
     let sample_pending = use_signal(|| false);
 
-    // The observer: read the offset, and when it moved, ping the
-    // rect-refresh channel and report to on_scroll. Called from every
-    // event that can cause or accompany scrolling; the dedup makes the
-    // common nothing-changed case one cheap async read.
     let sample = move || {
         let Some(m) = mounted.peek().clone() else {
             return;
@@ -316,16 +467,15 @@ pub fn AutoScroll(
         }
         sample_busy.set(true);
         let mut last_offset = last_offset;
+        let mut coordinator = coordinator;
         spawn(async move {
             loop {
                 if let Ok(o) = m.get_scroll_offset().await {
                     let now = Point::new(o.x, o.y);
                     if *last_offset.peek() != now {
                         last_offset.set(now);
-                        // The zones inside just moved: re-measure (free
-                        // while no drag is in flight), then let the app
-                        // re-slice its window.
-                        refresh.refresh_all();
+                        coordinator.clear_blocked(scroll_id);
+                        notify_refresh();
                         if let Some(h) = &on_scroll {
                             h.call(now);
                         }
@@ -341,50 +491,81 @@ pub fn AutoScroll(
         });
     };
 
-    let scroll_for = move |point: Point, elapsed_seconds: f64, token: ClockToken| {
-        let Some(m) = mounted.peek().clone() else {
-            return;
-        };
-        let still_owned = move || {
-            *clock_running.peek()
-                && *clock_owner.peek() == Some(token.owner)
-                && *clock_epoch.peek() == token.epoch
-        };
-        if !still_owned() {
-            return;
-        }
-        if *busy.peek() {
-            return;
-        }
-        let mut busy = busy;
-        let mut clock_running = clock_running;
-        let mut coordinator = coordinator;
-        busy.set(true);
-        spawn(async move {
-            if let Ok(r) = m.get_client_rect().await {
-                if !still_owned() {
-                    busy.set(false);
-                    return;
-                }
-                let rect = Rect::new(r.origin.x, r.origin.y, r.size.width, r.size.height);
-                let velocity = edge_delta(point, rect, threshold, max_velocity, axis);
-                let (dx, dy) = frame_delta(velocity, elapsed_seconds);
-                let available = dx != 0.0 || dy != 0.0;
-                coordinator.update(scroll_id, rect, available);
+    let on_tick = use_callback(
+        move |(point, elapsed, token): (Point, Duration, ClockToken)| {
+            let Some(m) = mounted.peek().clone() else {
+                return;
+            };
+            let still_owned = move || *active_clock.peek() == Some(token);
+            if !still_owned() {
+                return;
+            }
+            if *busy.peek() {
+                return;
+            }
+            let mut busy = busy;
+            let mut active_clock = active_clock;
+            let mut coordinator = coordinator;
+
+            let evaluate = move |rect: Rect| -> Option<(Point, Option<Sign>, Option<Sign>)> {
+                let mut coordinator = coordinator;
+                let mut rect_fresh = rect_fresh;
+                let mut active_clock = active_clock;
+                let current = *params.read();
+                let velocity = edge_delta(
+                    point,
+                    rect,
+                    current.threshold,
+                    current.max_velocity,
+                    current.axis,
+                );
+                let delta = frame_delta(velocity, elapsed);
+                let available = delta.x != 0.0 || delta.y != 0.0;
+                let dir_x = delta_sign(delta.x);
+                let dir_y = delta_sign(delta.y);
+                coordinator.update(scroll_id, rect, available, dir_x, dir_y);
+                rect_fresh.set(true);
                 if !available {
                     if still_owned() {
-                        clock_running.set(false);
-                        clock_owner.set(None);
-                        clock_epoch += 1;
+                        active_clock.set(None);
                     }
-                    busy.set(false);
-                    return;
+                    return None;
                 }
                 if coordinator.owner(point) != Some(scroll_id) {
-                    busy.set(false);
-                    return;
+                    return None;
                 }
-                if dx != 0.0 || dy != 0.0 {
+                Some((delta, dir_x, dir_y))
+            };
+
+            let cached_or_sync = if *rect_fresh.read() {
+                coordinator
+                    .rect(scroll_id)
+                    .or_else(|| platform::client_rect(&m))
+            } else {
+                platform::client_rect(&m)
+            };
+            let initial_step = match cached_or_sync {
+                Some(rect) => match evaluate(rect) {
+                    Some(step) => Some(step),
+                    None => return,
+                },
+                None => None,
+            };
+
+            busy.set(true);
+            spawn(async move {
+                let step = match initial_step {
+                    Some(step) => Some(step),
+                    None => match m.get_client_rect().await {
+                        Ok(r) if still_owned() => {
+                            let rect =
+                                Rect::new(r.origin.x, r.origin.y, r.size.width, r.size.height);
+                            evaluate(rect)
+                        }
+                        _ => None,
+                    },
+                };
+                if let Some((delta, dir_x, dir_y)) = step {
                     if let Ok(offset) = m.get_scroll_offset().await {
                         if !still_owned() {
                             busy.set(false);
@@ -392,7 +573,7 @@ pub fn AutoScroll(
                         }
                         let _ = m
                             .scroll(
-                                PixelsVector2D::new(offset.x + dx, offset.y + dy),
+                                PixelsVector2D::new(offset.x + delta.x, offset.y + delta.y),
                                 ScrollBehavior::Instant,
                             )
                             .await;
@@ -400,61 +581,121 @@ pub fn AutoScroll(
                             busy.set(false);
                             return;
                         }
-                        let moved = m
-                            .get_scroll_offset()
-                            .await
-                            .map(|after| after.x != offset.x || after.y != offset.y)
-                            .unwrap_or(true);
-                        coordinator.set_blocked(scroll_id, !moved);
-                        if !moved {
-                            clock_running.set(false);
-                            clock_owner.set(None);
-                            clock_epoch += 1;
+                        let after = m.get_scroll_offset().await.ok();
+                        if !still_owned() {
+                            busy.set(false);
+                            return;
                         }
-                        // Everything just moved under the drag: re-measure
-                        // so hover and the eventual drop hit what the user
-                        // sees, not where things sat at pickup - and report
-                        // the new offset so a windowed list re-slices.
-                        refresh.refresh_all();
-                        sample();
+                        let (moved_x, moved_y, moved) = match after {
+                            Some(after) => {
+                                let mx = after.x != offset.x;
+                                let my = after.y != offset.y;
+                                (mx, my, mx || my)
+                            }
+                            None => (delta.x != 0.0, delta.y != 0.0, true),
+                        };
+                        // Require >= 1 CSS px delta before marking a boundary: sub-pixel
+                        // steps truncate to 0 on 1x DPR displays and must not lock the axis.
+                        let hit_boundary_x = delta.x.abs() >= 1.0 && !moved_x;
+                        let hit_boundary_y = delta.y.abs() >= 1.0 && !moved_y;
+                        let blocked_x = if hit_boundary_x { dir_x } else { None };
+                        let blocked_y = if hit_boundary_y { dir_y } else { None };
+                        coordinator.set_blocked_axes(scroll_id, blocked_x, blocked_y);
+                        if !moved && (hit_boundary_x || hit_boundary_y) {
+                            active_clock.set(None);
+                        } else if moved {
+                            if let Some(after) = after {
+                                // Reuse the already-read offset instead of triggering an extra IPC read via sample().
+                                let now = Point::new(after.x, after.y);
+                                let mut last_offset = last_offset;
+                                if *last_offset.peek() != now {
+                                    last_offset.set(now);
+                                    notify_refresh();
+                                    if let Some(h) = &on_scroll {
+                                        h.call(now);
+                                    }
+                                }
+                            } else {
+                                notify_refresh();
+                                sample();
+                            }
+                        }
                     }
                 }
-            }
-            busy.set(false);
-        });
-    };
+                busy.set(false);
+            });
+        },
+    );
 
     let mut start_clock = move |point: Point, owner: ClockOwner| {
         latest_pointer.set(Some(point));
-        // A fresh pointer sample is a new opportunity for a container that
-        // previously hit a boundary. Geometry updates during an existing
-        // clock must not clear this bit, or the blocked inner container would
-        // repeatedly reclaim ownership before the outer surface can move.
+        // Keep a maxed-out inner container blocked under pointer jitter so outer containers are not starved.
         let mut coordinator = coordinator;
-        coordinator.set_blocked(scroll_id, false);
-        if !*clock_running.peek() || *clock_owner.peek() != Some(owner) {
-            clock_owner.set(Some(owner));
-            clock_epoch += 1;
-            clock_running.set(true);
-            clock_generation += 1;
+        if let Some(rect) = coordinator.rect(scroll_id) {
+            let current = *params.read();
+            let delta = edge_delta(
+                point,
+                rect,
+                current.threshold,
+                current.max_velocity,
+                current.axis,
+            );
+            let still_blocked = coordinator.note_pointer_direction(
+                scroll_id,
+                delta_sign(delta.x),
+                delta_sign(delta.y),
+            );
+            if still_blocked {
+                return;
+            }
+            if *rect_fresh.read() && delta.x == 0.0 && delta.y == 0.0 {
+                if (*active_clock.peek()).map(|token| token.owner) == Some(owner) {
+                    active_clock.set(None);
+                }
+                return;
+            }
+        }
+        if (*active_clock.peek()).map(|token| token.owner) != Some(owner) {
+            let epoch = next_clock_epoch.peek().wrapping_add(1);
+            next_clock_epoch.set(epoch);
+            last_owner.set(Some(owner));
+            active_clock.set(Some(ClockToken { owner, epoch }));
         }
     };
-    let mut stop_clock = move |owner: ClockOwner| {
-        if *clock_owner.peek() == Some(owner) {
-            clock_running.set(false);
-            clock_owner.set(None);
-            clock_epoch += 1;
+    let mut stop_clock = move |owner: ClockOwner| -> bool {
+        if (*active_clock.peek()).map(|token| token.owner) == Some(owner) {
+            active_clock.set(None);
+            last_owner.set(None);
+            let mut coordinator = coordinator;
+            coordinator.clear_blocked(scroll_id);
+            true
+        } else {
+            false
+        }
+    };
+    let mut end_gesture = move |owner: ClockOwner| {
+        if stop_clock(owner) {
+            rect_fresh.set(false);
+        } else if active_clock.peek().is_none() && *last_owner.read() == Some(owner) {
+            last_owner.set(None);
+            rect_fresh.set(false);
+            let mut coordinator = coordinator;
+            coordinator.clear_blocked(scroll_id);
         }
     };
 
-    // A host-driven receiver may be event-blind while another surface owns
-    // the pointer. React to its client-space feed through the same scroll
-    // path as DOM pointer movement, with the explicit active gate above.
-    use_effect(use_reactive!(|(active, drag_pointer)| {
-        if let Some(point) = external_pointer_sample(active, drag_pointer) {
-            start_clock(point, ClockOwner::External);
-        } else {
-            stop_clock(ClockOwner::External);
+    use_effect(use_reactive!(|trigger| {
+        match trigger {
+            AutoScrollTrigger::External(point) => {
+                start_clock(point, ClockOwner::External);
+            }
+            AutoScrollTrigger::Disabled => {
+                end_gesture(ClockOwner::External);
+                end_gesture(ClockOwner::Pointer);
+            }
+            AutoScrollTrigger::Auto | AutoScrollTrigger::Active => {
+                end_gesture(ClockOwner::External);
+            }
         }
     }));
     let mut attributes = attributes;
@@ -474,90 +715,65 @@ pub fn AutoScroll(
     );
 
     rsx! {
-        style { style: "display: none;",
-            "@keyframes dnd-scroll-clock {{ from {{ opacity: 0.99; }} to {{ opacity: 1; }} }}"
+        if is_root {
+            style { style: "display: none;",
+                "@keyframes dnd-scroll-clock {{ from {{ opacity: 0.99; }} to {{ opacity: 1; }} }}"
+            }
         }
         div {
             onmounted: move |evt: Event<MountedData>| {
                 mounted.set(Some(evt.data()));
-                // Report the initial offset (restored scroll positions
-                // exist) so windowing starts aligned.
+                // Report any restored initial scroll offset so windowed lists start aligned.
                 sample();
             },
-            // Wheel and trackpad scrolling, idle or mid-drag. Wheel events
-            // go to the element under the cursor regardless of pointer
-            // capture, and the sample's async offset read resolves after
-            // the browser applied the scroll this event causes.
+            // Async offset read resolves after the browser applies the wheel scroll.
             onwheel: move |_| sample(),
-            // Native boundary drags: dragover fires continuously while
-            // hovering. The enter/leave depth prevents movement between
-            // descendants from looking like departure from this container.
-            // Note: no prevent_default here - drop permission stays the
-            // business of the zones inside.
+            // Omit prevent_default so child drop zones control native drop acceptance.
             ondragenter: move |_| native_drag_depth += 1,
             ondragover: move |evt: DragEvent| {
                 if *native_drag_depth.peek() == 0 {
                     native_drag_depth.set(1);
                 }
-                let c = evt.client_coordinates();
-                start_clock(Point::new(c.x, c.y), ClockOwner::NativeDrag);
+                start_clock(client_point(&evt), ClockOwner::NativeDrag);
             },
             ondragleave: move |_| {
                 let next = native_drag_depth.peek().saturating_sub(1);
                 native_drag_depth.set(next);
                 if next == 0 {
-                    stop_clock(ClockOwner::NativeDrag);
+                    end_gesture(ClockOwner::NativeDrag);
                 }
             },
             ondrop: move |_| {
                 native_drag_depth.set(0);
-                stop_clock(ClockOwner::NativeDrag);
+                end_gesture(ClockOwner::NativeDrag);
             },
-            // Pointer-driven drags: mouse uses held buttons, while touch and
-            // pen commonly report pressure during contact.
             onpointermove: move |evt: PointerEvent| {
                 if pointer_move_should_scroll(
                     &evt.pointer_type(),
                     evt.pressure(),
                     !evt.held_buttons().is_empty(),
-                    active,
+                    trigger,
                 ) {
-                    let c = evt.client_coordinates();
-                    start_clock(Point::new(c.x, c.y), ClockOwner::Pointer);
+                    start_clock(pointer_client(&evt), ClockOwner::Pointer);
+                } else if !matches!(trigger, AutoScrollTrigger::External(_)) {
+                    end_gesture(ClockOwner::Pointer);
+                } else {
+                    stop_clock(ClockOwner::Pointer);
                 }
-                // Sample on every move, contact or hover: it trues up the
-                // window after scrollbar drags and programmatic scrolls
-                // the moment the pointer stirs.
-                sample();
+                // Only poll scroll offset on hover when `on_scroll` is wired and no auto-scroll tick owns it.
+                if on_scroll.is_some() && active_clock.peek().is_none() {
+                    sample();
+                }
             },
-            onpointerup: move |_| stop_clock(ClockOwner::Pointer),
-            onpointercancel: move |_| stop_clock(ClockOwner::Pointer),
+            onpointerup: move |_| end_gesture(ClockOwner::Pointer),
+            onpointercancel: move |_| end_gesture(ClockOwner::Pointer),
             ..attributes,
-            if let Some(owner) = clock_running().then_some(clock_owner()).flatten() {
-                div {
-                    key: "{clock_generation}",
-                    style: "position: absolute; width: 0; height: 0; overflow: hidden; \
-                            animation: dnd-scroll-clock 16ms linear forwards;",
-                    aria_hidden: true,
-                    onanimationend: move |event: AnimationEvent| {
-                        let token = ClockToken {
-                            owner,
-                            epoch: *clock_epoch.peek(),
-                        };
-                        let elapsed = animation_elapsed_seconds(event.data().elapsed_time());
-                        if let Some(point) = *latest_pointer.peek() {
-                            scroll_for(point, elapsed, token);
-                        }
-                        if *clock_running.peek()
-                            && *clock_owner.peek() == Some(token.owner)
-                            && *clock_epoch.peek() == token.epoch
-                        {
-                            clock_generation += 1;
-                        }
-                    },
-                }
-            }
             {children}
+            ScrollClockSentinel {
+                active_clock,
+                latest_pointer,
+                on_tick,
+            }
         }
     }
 }
@@ -568,26 +784,9 @@ mod tests {
 
     use super::*;
 
-    fn external_pointer_app() -> Element {
-        rsx! {
-            AutoScroll {
-                active: true,
-                drag_pointer: Point::new(5.0, 5.0),
-                "receiver"
-            }
-        }
-    }
-
-    #[test]
-    fn external_pointer_feed_is_available_without_dom_pointer_events() {
-        let mut dom = VirtualDom::new(external_pointer_app);
-        dom.rebuild_in_place();
-        assert!(dioxus_ssr::render(&dom).contains("receiver"));
-    }
-
     #[derive(Clone, Props)]
     struct DynamicPointerProps {
-        state: Rc<Cell<(Option<bool>, Option<Point>)>>,
+        state: Rc<Cell<AutoScrollTrigger>>,
     }
 
     impl PartialEq for DynamicPointerProps {
@@ -597,9 +796,9 @@ mod tests {
     }
 
     fn dynamic_pointer_app(props: DynamicPointerProps) -> Element {
-        let (active, drag_pointer) = props.state.get();
+        let trigger = props.state.get();
         rsx! {
-            AutoScroll { active, drag_pointer, "receiver" }
+            AutoScroll { trigger, "receiver" }
         }
     }
 
@@ -612,7 +811,7 @@ mod tests {
 
     #[test]
     fn external_pointer_prop_changes_start_and_stop_the_clock() {
-        let state = Rc::new(Cell::new((Some(false), None)));
+        let state = Rc::new(Cell::new(AutoScrollTrigger::Disabled));
         let mut dom = VirtualDom::new_with_props(
             dynamic_pointer_app,
             DynamicPointerProps {
@@ -623,72 +822,62 @@ mod tests {
         flush_effects(&mut dom);
         assert!(!dioxus_ssr::render(&dom).contains("position: absolute; width: 0"));
 
-        state.set((Some(true), Some(Point::new(5.0, 5.0))));
+        state.set(AutoScrollTrigger::External(Point::new(5.0, 5.0)));
         dom.mark_dirty(ScopeId::APP);
         flush_effects(&mut dom);
         assert!(dioxus_ssr::render(&dom).contains("position: absolute; width: 0"));
 
-        state.set((None, Some(Point::new(5.0, 5.0))));
+        state.set(AutoScrollTrigger::Auto);
         dom.mark_dirty(ScopeId::APP);
         flush_effects(&mut dom);
         assert!(!dioxus_ssr::render(&dom).contains("position: absolute; width: 0"));
 
-        state.set((Some(true), Some(Point::new(5.0, 5.0))));
+        state.set(AutoScrollTrigger::External(Point::new(5.0, 5.0)));
         dom.mark_dirty(ScopeId::APP);
         flush_effects(&mut dom);
         assert!(dioxus_ssr::render(&dom).contains("position: absolute; width: 0"));
 
-        state.set((Some(true), None));
+        state.set(AutoScrollTrigger::Active);
         dom.mark_dirty(ScopeId::APP);
         flush_effects(&mut dom);
         assert!(!dioxus_ssr::render(&dom).contains("position: absolute; width: 0"));
     }
 
     #[test]
-    fn external_pointer_requires_an_explicit_active_gate() {
-        let point = Point::new(5.0, 5.0);
-        assert_eq!(
-            external_pointer_sample(Some(true), Some(point)),
-            Some(point)
-        );
-        assert_eq!(external_pointer_sample(Some(false), Some(point)), None);
-        assert_eq!(external_pointer_sample(None, Some(point)), None);
-        assert_eq!(external_pointer_sample(Some(true), None), None);
-    }
-
-    #[test]
-    fn legacy_speed_keeps_its_nominal_sixty_hertz_behavior() {
-        assert_eq!(resolved_velocity(24.0, None), 1440.0);
-        assert_eq!(resolved_velocity(24.0, Some(720.0)), 720.0);
+    fn scroll_speed_defaults_and_sanitizes_invalid_values() {
+        assert_eq!(ScrollSpeed::default().as_px_per_second(), 900.0);
+        assert_eq!(ScrollSpeed::px_per_second(720.0).as_px_per_second(), 720.0);
+        assert_eq!(ScrollSpeed::px_per_second(-10.0).as_px_per_second(), 0.0);
+        assert_eq!(ScrollSpeed::px_per_second(f64::NAN).as_px_per_second(), 0.0);
     }
 
     #[test]
     fn deltas_ramp_toward_edges() {
         let rect = Rect::new(0.0, 0.0, 200.0, 400.0);
-        // dead center: no scroll
         assert_eq!(
             edge_delta(Point::new(100.0, 200.0), rect, 48.0, 24.0, ScrollAxis::Both),
-            (0.0, 0.0)
+            Point::new(0.0, 0.0)
         );
-        // near top: negative dy, magnitude below max
-        let (_, dy) = edge_delta(Point::new(100.0, 10.0), rect, 48.0, 24.0, ScrollAxis::Y);
-        assert!((-24.0..0.0).contains(&dy));
-        // at the very bottom edge: full speed down
-        let (_, dy) = edge_delta(Point::new(100.0, 400.0), rect, 48.0, 24.0, ScrollAxis::Y);
-        assert_eq!(dy, 24.0);
-        // axis filtering: Y-only ignores horizontal proximity
-        let (dx, _) = edge_delta(Point::new(1.0, 200.0), rect, 48.0, 24.0, ScrollAxis::Y);
-        assert_eq!(dx, 0.0);
+        let delta = edge_delta(Point::new(100.0, 10.0), rect, 48.0, 24.0, ScrollAxis::Y);
+        assert!((-24.0..0.0).contains(&delta.y));
+        let delta = edge_delta(Point::new(100.0, 400.0), rect, 48.0, 24.0, ScrollAxis::Y);
+        assert_eq!(delta.y, 24.0);
+        let delta = edge_delta(Point::new(1.0, 200.0), rect, 48.0, 24.0, ScrollAxis::Y);
+        assert_eq!(delta.x, 0.0);
     }
 
     #[test]
     fn velocity_is_scaled_by_elapsed_time() {
-        assert_eq!(frame_delta((600.0, -300.0), 0.02), (12.0, -6.0));
-        // A suspended tab cannot produce a giant catch-up jump.
-        assert_eq!(frame_delta((100.0, 100.0), 5.0), (10.0, 10.0));
-        assert_eq!(frame_delta((100.0, 100.0), f64::NAN), (0.0, 0.0));
-        assert_eq!(animation_elapsed_seconds(0.0), 0.016);
-        assert_eq!(animation_elapsed_seconds(f32::NAN), 0.016);
+        assert_eq!(
+            frame_delta(Point::new(600.0, -300.0), Duration::from_millis(20)),
+            Point::new(12.0, -6.0)
+        );
+        assert_eq!(
+            frame_delta(Point::new(100.0, 100.0), Duration::from_secs(5)),
+            Point::new(10.0, 10.0)
+        );
+        assert_eq!(animation_elapsed(0.0), Duration::from_millis(16));
+        assert_eq!(animation_elapsed(f32::NAN), Duration::from_millis(16));
     }
 
     fn coordinator_probe() -> Element {
@@ -696,11 +885,50 @@ mod tests {
         let outer = ScrollContainerId(1);
         let inner = ScrollContainerId(2);
         let point = Point::new(50.0, 50.0);
-        coordinator.update(outer, Rect::new(0.0, 0.0, 200.0, 200.0), true);
-        coordinator.update(inner, Rect::new(25.0, 25.0, 50.0, 50.0), true);
+        coordinator.update(
+            outer,
+            Rect::new(0.0, 0.0, 200.0, 200.0),
+            true,
+            None,
+            Some(Sign::Pos),
+        );
+        coordinator.update(
+            inner,
+            Rect::new(25.0, 25.0, 50.0, 50.0),
+            true,
+            None,
+            Some(Sign::Pos),
+        );
         assert_eq!(coordinator.owner(point), Some(inner));
-        coordinator.set_blocked(inner, true);
+        coordinator.set_blocked_axes(inner, None, Some(Sign::Pos));
         assert_eq!(coordinator.owner(point), Some(outer));
+
+        assert!(coordinator.note_pointer_direction(inner, None, Some(Sign::Pos)));
+        assert_eq!(coordinator.owner(point), Some(outer));
+
+        assert!(!coordinator.note_pointer_direction(inner, None, Some(Sign::Neg)));
+        assert_eq!(coordinator.owner(point), Some(inner));
+
+        coordinator.update(
+            inner,
+            Rect::new(25.0, 25.0, 50.0, 50.0),
+            true,
+            Some(Sign::Pos),
+            Some(Sign::Pos),
+        );
+        coordinator.set_blocked_axes(inner, None, Some(Sign::Pos));
+        assert_eq!(coordinator.owner(point), Some(inner));
+        coordinator.set_blocked_axes(inner, Some(Sign::Pos), Some(Sign::Pos));
+        assert_eq!(coordinator.owner(point), Some(outer));
+
+        coordinator.update(
+            inner,
+            Rect::new(25.0, 15.0, 50.0, 50.0),
+            true,
+            Some(Sign::Pos),
+            Some(Sign::Pos),
+        );
+        assert_eq!(coordinator.owner(point), Some(inner));
         rsx! {}
     }
 
@@ -711,60 +939,126 @@ mod tests {
     }
 
     #[test]
+    fn clock_sentinel_renders_after_children_to_preserve_nth_child() {
+        let state = Rc::new(Cell::new(AutoScrollTrigger::External(Point::new(5.0, 5.0))));
+        let mut dom =
+            VirtualDom::new_with_props(dynamic_pointer_app, DynamicPointerProps { state });
+        dom.rebuild_in_place();
+        flush_effects(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        let child_pos = html.find("receiver").expect("child rendered");
+        let sentinel_pos = html
+            .find("position: absolute; width: 0")
+            .expect("clock sentinel rendered");
+        assert!(
+            sentinel_pos > child_pos,
+            "clock sentinel must follow children so :first-child/:nth-child stay stable: {html}"
+        );
+    }
+
+    #[test]
     fn no_scroll_when_pointer_leaves_the_container() {
-        // Under pointer capture a bubbled move can report a cursor far outside
-        // the container; that must not scroll (previously it pinned to full
-        // speed forever).
         let rect = Rect::new(0.0, 0.0, 200.0, 400.0);
         assert_eq!(
             edge_delta(Point::new(100.0, 900.0), rect, 48.0, 24.0, ScrollAxis::Both),
-            (0.0, 0.0)
+            Point::new(0.0, 0.0)
         );
         assert_eq!(
             edge_delta(Point::new(-50.0, 200.0), rect, 48.0, 24.0, ScrollAxis::Both),
-            (0.0, 0.0)
+            Point::new(0.0, 0.0)
         );
     }
 
     #[test]
     fn narrow_container_scrolls_toward_the_nearer_edge() {
-        // 40px wide, band 48: the pointer is within both edges' bands, so the
-        // nearer edge must win rather than the left always winning.
         let rect = Rect::new(0.0, 0.0, 40.0, 400.0);
-        let (dx, _) = edge_delta(Point::new(35.0, 200.0), rect, 48.0, 24.0, ScrollAxis::X);
+        let delta = edge_delta(Point::new(35.0, 200.0), rect, 48.0, 24.0, ScrollAxis::X);
         assert!(
-            dx > 0.0,
-            "near the right edge should scroll right, got {dx}"
+            delta.x > 0.0,
+            "near the right edge should scroll right, got {}",
+            delta.x
         );
-        let (dx, _) = edge_delta(Point::new(5.0, 200.0), rect, 48.0, 24.0, ScrollAxis::X);
-        assert!(dx < 0.0, "near the left edge should scroll left, got {dx}");
+        let delta = edge_delta(Point::new(5.0, 200.0), rect, 48.0, 24.0, ScrollAxis::X);
+        assert!(
+            delta.x < 0.0,
+            "near the left edge should scroll left, got {}",
+            delta.x
+        );
     }
 
     #[test]
     fn pointer_scroll_predicate_matches_active_pointer_drags() {
         assert!(
-            pointer_move_should_scroll("mouse", 0.0, true, None),
+            pointer_move_should_scroll("mouse", 0.0, true, AutoScrollTrigger::Auto),
             "default mouse pointer drags keep a held button during movement"
         );
         assert!(
-            !pointer_move_should_scroll("mouse", 0.0, false, None),
+            !pointer_move_should_scroll("mouse", 0.0, false, AutoScrollTrigger::Auto),
             "passive mouse hover must not scroll"
         );
         assert!(
-            pointer_move_should_scroll("touch", 0.5, false, None),
+            pointer_move_should_scroll("touch", 0.5, false, AutoScrollTrigger::Auto),
             "touch contact can report pressure instead of held buttons"
         );
         assert!(
-            pointer_move_should_scroll("pen", 0.0, true, None),
+            pointer_move_should_scroll("pen", 0.0, true, AutoScrollTrigger::Auto),
             "pen contact can also surface as held buttons"
         );
         assert!(
-            !pointer_move_should_scroll("touch", 0.5, false, Some(false)),
+            !pointer_move_should_scroll("touch", 0.5, false, AutoScrollTrigger::Disabled),
             "callers that track drag state can explicitly gate scrolling off"
         );
         assert!(
-            pointer_move_should_scroll("mouse", 0.0, false, Some(true)),
+            pointer_move_should_scroll("mouse", 0.0, false, AutoScrollTrigger::Active),
             "callers that track drag state can explicitly gate scrolling on"
+        );
+        assert!(
+            !pointer_move_should_scroll(
+                "mouse",
+                0.0,
+                true,
+                AutoScrollTrigger::External(Point::new(10.0, 10.0)),
+            ),
+            "external trigger suppresses DOM pointermove auto-scrolling"
+        );
+    }
+
+    #[test]
+    fn edge_delta_guards_non_finite_and_non_positive_speed() {
+        let rect = Rect::new(0.0, 0.0, 200.0, 400.0);
+        for bad_speed in [0.0, -50.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(
+                edge_delta(
+                    Point::new(100.0, 5.0),
+                    rect,
+                    48.0,
+                    bad_speed,
+                    ScrollAxis::Both,
+                ),
+                Point::default(),
+                "speed {bad_speed} must yield zero delta"
+            );
+        }
+    }
+
+    #[test]
+    fn nested_autoscroll_emits_keyframes_style_only_once() {
+        fn app() -> Element {
+            rsx! {
+                AutoScroll {
+                    AutoScroll {
+                        "nested"
+                    }
+                }
+            }
+        }
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert_eq!(
+            html.matches("@keyframes dnd-scroll-clock").count(),
+            1,
+            "nested AutoScroll must emit keyframes stylesheet only at the coordinator root: {html}"
         );
     }
 }

@@ -1,59 +1,58 @@
-//! Settle-glide presentation routing: which window's overlay presents a
-//! cross-window drop's settle.
+//! Settle-glide presentation routing across joined windows.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use dioxus::prelude::*;
 
-use super::geometry::WindowKey;
-use super::state::DndWorld;
+use crate::core::types::SettleGeneration;
 
-// Identity freshness only: Relaxed is sufficient because the counter carries
-// no synchronization. Correctness assumes this process-lifetime u64 never
-// wraps; do not narrow it.
+use super::geometry::WindowKey;
+use super::state::{try_peek_copy, DndWorld};
+
+// Identity only (no synchronization); Relaxed suffices. Must stay u64 so it never wraps.
 static NEXT_SETTLE_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct SettleClaim {
     presenter: WindowKey,
-    generation: u64,
+    generation: SettleGeneration,
 }
 
 impl<T: Clone + 'static> DndWorld<T> {
-    /// Elect `key` to present the next world settle. Custom world delivery
-    /// calls this before [`crate::core::DndContext::take_settling`]; built-in
-    /// delivery claims automatically.
-    ///
-    /// The claim is required, not advisory: in a joined world, only the
-    /// elected window's overlay presents and finishes a settle. A custom
-    /// source that calls `take_settling` without claiming gets no glide
-    /// anywhere; that claimless settle is only cleaned up when its origin
-    /// window closes or the next drag begins.
+    /// Elect `key` to present the next world settle. Built-in delivery claims
+    /// automatically; custom delivery must call this before
+    /// [`crate::core::DndContext::take_settling`] or no overlay will present the glide.
     pub fn claim_settle(&self, key: WindowKey) {
+        let generation =
+            SettleGeneration::from_raw(NEXT_SETTLE_GENERATION.fetch_add(1, Ordering::Relaxed));
         let mut claim = self.settle_claim;
-        claim.set(Some(SettleClaim {
-            presenter: key,
-            generation: NEXT_SETTLE_GENERATION.fetch_add(1, Ordering::Relaxed),
-        }));
+        let _ = claim.try_write().map(|mut w| {
+            *w = Some(SettleClaim {
+                presenter: key,
+                generation,
+            });
+        });
     }
 
-    // Both token reads intersect the claim with the context's actual settle
-    // state (like `settling_in` does): custom code may cancel or reset the
-    // shared context mid-settle without world cleanup, and a lingering claim
-    // must not keep a `SettleSlot` hidden or an overlay in its settle state.
+    // Gate on `ctx.settling` so a direct context cancel/reset immediately
+    // invalidates a lingering claim and never leaves a `SettleSlot` hidden.
 
-    pub(crate) fn settle_token(&self, key: WindowKey) -> Option<u64> {
+    pub(crate) fn settle_token(&self, key: WindowKey) -> Option<SettleGeneration> {
         self.ctx.settling()?;
-        (*self.settle_claim.read())
+        self.settle_claim
+            .try_read()
+            .ok()
+            .and_then(|claim| *claim)
             .filter(|claim| claim.presenter == key)
             .map(|claim| claim.generation)
     }
 
-    pub(crate) fn peek_settle_token(&self, key: WindowKey) -> Option<u64> {
+    pub(crate) fn peek_settle_token(&self, key: WindowKey) -> Option<SettleGeneration> {
         if !self.ctx.settling_peek() {
             return None;
         }
-        (*self.settle_claim.peek())
+        try_peek_copy(self.settle_claim)
+            .flatten()
             .filter(|claim| claim.presenter == key)
             .map(|claim| claim.generation)
     }
@@ -63,15 +62,14 @@ impl<T: Clone + 'static> DndWorld<T> {
     }
 
     pub(super) fn settle_presenter(&self) -> Option<WindowKey> {
-        self.settle_claim
-            .peek()
-            .as_ref()
+        try_peek_copy(self.settle_claim)
+            .flatten()
             .map(|claim| claim.presenter)
     }
 
-    /// Finish a custom or built-in settle from its elected window. Custom
-    /// world overlays should use this rather than finishing the shared
-    /// context directly, so world metadata is cleared with it.
+    /// Finish the active settle from its elected window and clear world metadata.
+    /// Prefer this over `DndContext::finish_settle` in custom world overlays.
+    #[must_use]
     pub fn finish_settle_from(&self, key: WindowKey) -> bool {
         let Some(generation) = self.peek_settle_token(key) else {
             return false;
@@ -79,13 +77,17 @@ impl<T: Clone + 'static> DndWorld<T> {
         self.finish_settle_generation(key, generation)
     }
 
-    pub(crate) fn finish_settle_generation(&self, key: WindowKey, generation: u64) -> bool {
-        if *self.settle_claim.peek()
+    pub(crate) fn finish_settle_generation(
+        &self,
+        key: WindowKey,
+        generation: SettleGeneration,
+    ) -> bool {
+        if try_peek_copy(self.settle_claim).flatten()
             != Some(SettleClaim {
                 presenter: key,
                 generation,
             })
-            || self.ctx.settling().is_none()
+            || !self.ctx.settling_peek()
         {
             return false;
         }
@@ -96,10 +98,15 @@ impl<T: Clone + 'static> DndWorld<T> {
     }
 
     /// The window elected to present the current settle glide.
+    #[must_use]
     pub fn settling_in(&self) -> Option<WindowKey> {
-        self.ctx
-            .settling()
-            .and_then(|_| (*self.settle_claim.read()).map(|claim| claim.presenter))
+        self.ctx.settling().and_then(|_| {
+            self.settle_claim
+                .try_read()
+                .ok()
+                .and_then(|claim| *claim)
+                .map(|claim| claim.presenter)
+        })
     }
 }
 
@@ -135,15 +142,13 @@ mod tests {
                 Point::new(10.0, 10.0),
                 Point::default(),
                 DropEffect::Move,
-                DragMode::Pointer,
+                DragMode::default(),
             );
             world.begin_from(origin);
             world.claim_settle(presenter);
             assert!(ctx.take_settling(Rect::new(0.0, 0.0, 10.0, 10.0)).is_some());
             let stale = world.settle_token(presenter).unwrap();
 
-            // A successor may elect the same presenter. Only its fresh
-            // generation may finish the shared context.
             world.claim_settle(presenter);
             let successor = world.settle_token(presenter).unwrap();
             assert_ne!(stale, successor);
@@ -169,17 +174,13 @@ mod tests {
                 Point::new(10.0, 10.0),
                 Point::default(),
                 DropEffect::Move,
-                DragMode::Pointer,
+                DragMode::default(),
             );
             world.begin_from(origin);
             world.claim_settle(presenter);
             assert!(ctx.take_settling(Rect::new(0.0, 0.0, 10.0, 10.0)).is_some());
             assert!(world.settle_token(presenter).is_some());
 
-            // Custom code may reset the shared context mid-settle without
-            // world cleanup. The claim must stop presenting immediately, so
-            // a `SettleSlot` cannot stay hidden on a settle that no longer
-            // exists.
             ctx.cancel();
             assert_eq!(world.settle_token(presenter), None);
             assert_eq!(world.peek_settle_token(presenter), None);

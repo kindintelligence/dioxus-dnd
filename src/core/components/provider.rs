@@ -1,7 +1,6 @@
-//! The [`DndProvider`] component: provides a `DndContext<T>` to a subtree.
-
 use dioxus::prelude::*;
 
+use crate::a11y::use_reduced_motion_css;
 use crate::core::collision::ReleasePolicy;
 use crate::core::hooks::{use_dnd_provider, use_zone_registry};
 use crate::core::types::Direction;
@@ -25,8 +24,7 @@ pub fn DndProvider<T: Clone + PartialEq + 'static>(
     let _ = phantom;
     use_dnd_provider::<T>();
     let mut registry = use_zone_registry::<T>();
-    // Seed the provider policy before children register or a headless VDOM
-    // can drive a drag. The effect below keeps later prop changes reactive.
+    // Seed synchronously before children register or a headless VDOM drives a drag.
     use_hook(move || {
         registry.set_direction(dir);
         registry.set_release_policy(release);
@@ -35,7 +33,9 @@ pub fn DndProvider<T: Clone + PartialEq + 'static>(
         registry.set_direction(dir);
         registry.set_release_policy(release);
     }));
+    let reduced_motion_css = use_reduced_motion_css();
     rsx! {
+        {reduced_motion_css}
         {children}
     }
 }

@@ -1,10 +1,7 @@
-//! Pure pan/zoom geometry for canvas-like coordinate planes.
-//!
-//! This module intentionally has no event handling or component state. Apps
-//! decide how zoom and pan are controlled; the helpers only convert points and
-//! deltas between screen/local space and world space.
+//! Pure pan/zoom coordinate transforms between screen/local space and world
+//! space (no event handling or component state).
 
-use super::types::Point;
+use super::types::{clamp_axis, Point};
 
 /// Pan/zoom transform for a coordinate plane.
 ///
@@ -26,10 +23,28 @@ impl Default for CanvasViewport {
 }
 
 impl CanvasViewport {
-    pub fn new(pan: Point, zoom: f64) -> Self {
+    #[must_use]
+    pub const fn new(pan: Point, zoom: f64) -> Self {
         Self { pan, zoom }
     }
 
+    /// This viewport zoomed to `zoom` about `at`, a screen/canvas-local point
+    /// (the cursor or a pinch center): the world point under `at` stays fixed.
+    /// The zoom is clamped within `min..=max` first via [`Self::clamped_zoom`]
+    /// so zooming past a limit does not shift the pan.
+    #[must_use]
+    pub fn zoom_at(self, at: Point, zoom: f64, min: f64, max: f64) -> Self {
+        let zoom = Self { zoom, ..self }.clamped_zoom(min, max).zoom;
+        let anchor = screen_to_world(at, self);
+        Self {
+            pan: Point::new(at.x - anchor.x * zoom, at.y - anchor.y * zoom),
+            zoom,
+        }
+    }
+
+    /// The zoom clamped within `min..=max`, with pan unchanged. To keep the
+    /// point under the cursor fixed, use [`Self::zoom_at`].
+    #[must_use]
     pub fn clamped_zoom(self, min: f64, max: f64) -> Self {
         let zoom = effective_zoom(self.zoom);
         let min = if min.is_finite() && min > 0.0 {
@@ -37,7 +52,7 @@ impl CanvasViewport {
         } else {
             0.0
         };
-        let max = if max.is_finite() && max >= min {
+        let max = if max.is_finite() && max > 0.0 && max >= min {
             max
         } else {
             zoom.max(min)
@@ -51,6 +66,7 @@ impl CanvasViewport {
 }
 
 /// Convert a screen/canvas-local point into world coordinates.
+#[must_use]
 pub fn screen_to_world(point: Point, viewport: CanvasViewport) -> Point {
     let zoom = effective_zoom(viewport.zoom);
     Point::new(
@@ -60,6 +76,7 @@ pub fn screen_to_world(point: Point, viewport: CanvasViewport) -> Point {
 }
 
 /// Convert a world point into screen/canvas-local coordinates.
+#[must_use]
 pub fn world_to_screen(point: Point, viewport: CanvasViewport) -> Point {
     let zoom = effective_zoom(viewport.zoom);
     Point::new(
@@ -69,23 +86,17 @@ pub fn world_to_screen(point: Point, viewport: CanvasViewport) -> Point {
 }
 
 /// Convert a screen-space movement/offset into world-space units.
+#[must_use]
 pub fn screen_delta_to_world(delta: Point, viewport: CanvasViewport) -> Point {
     let zoom = effective_zoom(viewport.zoom);
     Point::new(delta.x / zoom, delta.y / zoom)
 }
 
 /// Convert a world-space movement/offset into screen-space units.
+#[must_use]
 pub fn world_delta_to_screen(delta: Point, viewport: CanvasViewport) -> Point {
     let zoom = effective_zoom(viewport.zoom);
     Point::new(delta.x * zoom, delta.y * zoom)
-}
-
-fn clamp_axis(v: f64, min: f64, max: f64) -> f64 {
-    if min > max {
-        min
-    } else {
-        v.clamp(min, max)
-    }
 }
 
 fn effective_zoom(zoom: f64) -> f64 {
@@ -155,6 +166,19 @@ mod tests {
     }
 
     #[test]
+    fn zoom_at_keeps_the_point_under_the_cursor_still_within_the_limits() {
+        let viewport = CanvasViewport::new(Point::new(100.0, 50.0), 1.0);
+        let cursor = Point::new(200.0, 150.0);
+        let under = screen_to_world(cursor, viewport);
+
+        let zoomed = viewport.zoom_at(cursor, 4.0, 0.5, 2.0);
+
+        assert_eq!(zoomed.zoom, 2.0);
+        assert_eq!(world_to_screen(under, zoomed), cursor);
+        assert_eq!(zoomed.pan, Point::new(0.0, -50.0));
+    }
+
+    #[test]
     fn viewport_zoom_clamp_ignores_invalid_bounds() {
         assert_eq!(
             CanvasViewport::new(Point::default(), 1.2)
@@ -167,6 +191,18 @@ mod tests {
                 .clamped_zoom(0.5, f64::NAN)
                 .zoom,
             1.0
+        );
+        assert_eq!(
+            CanvasViewport::new(Point::default(), 1.5)
+                .clamped_zoom(0.0, 0.0)
+                .zoom,
+            1.5
+        );
+        assert_eq!(
+            CanvasViewport::new(Point::default(), 1.5)
+                .clamped_zoom(f64::NAN, 0.0)
+                .zoom,
+            1.5
         );
     }
 }

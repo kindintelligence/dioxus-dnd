@@ -1,433 +1,521 @@
-//! The pointer-pinned ghost: [`DragOverlay`] (with the drop-settle glide)
-//! and [`SettleSlot`], the wrapper that makes a settling drop read as one
-//! object.
+use std::borrow::Cow;
+use std::rc::Rc;
+use std::time::Duration;
 
 use dioxus::html::MountedData;
 use dioxus::prelude::*;
 
-use std::{cell::Cell, rc::Rc};
-
-use crate::core::hooks::{use_dnd, SettleFlag};
-use crate::core::types::{DragId, DragMode, Point, Rect};
-use crate::core::world::WorldMembership;
+use crate::core::hooks::{use_dnd, SettleCapability, SettleFlag};
+use crate::core::state::DndContext;
+use crate::core::types::{DragMode, Easing, Point, Rect, SettleGeneration};
+use crate::core::world::{JoinedWindow, OverlayPhase, OverlayScaling, WorldMembership};
 
 use super::merge_style_invariant_last;
 
-/// The functional inline style for a pointer-pinned "ghost": fixed to `pos`
-/// (a viewport-space top-left), out of flow, click-through, above the page.
-/// Kept as a single `fn` so this exact rule has one definition, shared by
-/// every overlay in the crate.
+/// Z-index used by floating drag overlays (above capture shields).
+pub(crate) const OVERLAY_Z_INDEX: u32 = 9999;
+
+const BASE_OVERLAY_PROPS: &[&str] = &[
+    "position",
+    "left",
+    "top",
+    "pointer-events",
+    "z-index",
+    "will-change",
+];
+const SIZED_OVERLAY_PROPS: &[&str] = &[
+    "position",
+    "left",
+    "top",
+    "pointer-events",
+    "z-index",
+    "will-change",
+    "width",
+    "height",
+    "box-sizing",
+];
+const SETTLING_OVERLAY_PROPS: &[&str] = &[
+    "position",
+    "left",
+    "top",
+    "pointer-events",
+    "z-index",
+    "will-change",
+    "transform",
+    "transition",
+];
+const SIZED_SETTLING_OVERLAY_PROPS: &[&str] = &[
+    "position",
+    "left",
+    "top",
+    "pointer-events",
+    "z-index",
+    "will-change",
+    "width",
+    "height",
+    "box-sizing",
+    "transform",
+    "transition",
+];
+
+/// Shared inline positioning style for all crate overlays (`pos` is viewport top-left).
 pub(crate) fn overlay_style(pos: Point) -> String {
     format!(
-        "position: fixed; left: {}px; top: {}px; pointer-events: none; z-index: 9999;",
+        "position: fixed; left: {}px; top: {}px; pointer-events: none; z-index: {OVERLAY_Z_INDEX}; will-change: transform;",
         pos.x, pos.y
     )
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct SettleGlide {
-    generation: u64,
-    delta: Point,
+/// Configuration for drop-settle glide animations on [`DragOverlay`].
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct SettleConfig {
+    /// Settle transition duration (defaults to `200ms`). A zero duration settles immediately.
+    pub duration: Duration,
+    /// CSS easing function for the settle glide (defaults to [`Easing::Ease`]).
+    pub easing: Easing,
+    /// Fired when drop-settle completes (including degenerate no-glide cases).
+    /// Never fires on cancelled drags or if the overlay unmounts mid-glide.
+    pub on_settled: Option<EventHandler<()>>,
 }
 
-fn glide_for_generation(
-    glide: Option<SettleGlide>,
-    generation: Option<u64>,
-) -> Option<SettleGlide> {
-    glide.filter(|glide| Some(glide.generation) == generation)
-}
-
-fn overlay_generation_key(generation: Option<u64>) -> String {
-    generation.map_or_else(
-        || "drag".to_string(),
-        |generation| format!("settle-{generation}"),
-    )
-}
-
-fn cleanup_generation(still_armed: bool, owned: Option<u64>, live: Option<u64>) -> Option<u64> {
-    if still_armed {
-        live.or(owned)
-    } else {
-        owned
+impl Default for SettleConfig {
+    fn default() -> Self {
+        Self {
+            duration: Duration::from_millis(200),
+            easing: Easing::Ease,
+            on_settled: None,
+        }
     }
 }
 
-/// Renders its children pinned to the pointer while a drag is in flight -
-/// a custom "ghost" that follows the cursor.
+impl SettleConfig {
+    #[must_use]
+    pub fn new(duration: Duration) -> Self {
+        Self {
+            duration,
+            ..Self::default()
+        }
+    }
+
+    #[must_use]
+    pub fn with_duration(mut self, duration: Duration) -> Self {
+        self.duration = duration;
+        self
+    }
+
+    #[must_use]
+    pub fn with_easing(mut self, easing: impl Into<Easing>) -> Self {
+        self.easing = easing.into();
+        self
+    }
+
+    #[must_use]
+    pub fn with_on_settled(mut self, on_settled: EventHandler<()>) -> Self {
+        self.on_settled = Some(on_settled);
+        self
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum SettlePhase {
+    Idle,
+    Measuring(SettleGeneration),
+    Measured {
+        generation: SettleGeneration,
+        from: Rect,
+        glide: Option<Point>,
+    },
+}
+
+impl SettlePhase {
+    fn glide_for(self, generation: Option<SettleGeneration>) -> Option<(SettleGeneration, Point)> {
+        match (self, generation) {
+            (
+                Self::Measured {
+                    generation: phase_gen,
+                    glide: Some(delta),
+                    ..
+                },
+                Some(target_gen),
+            ) if phase_gen == target_gen => Some((phase_gen, delta)),
+            _ => None,
+        }
+    }
+}
+
+fn overlay_generation_key(generation: Option<SettleGeneration>) -> Cow<'static, str> {
+    generation.map_or(Cow::Borrowed("drag"), |generation| {
+        Cow::Owned(format!("settle-{generation}"))
+    })
+}
+
+fn cleanup_generation(
+    owned: Option<SettleGeneration>,
+    live: Option<SettleGeneration>,
+) -> Option<SettleGeneration> {
+    live.or(owned)
+}
+
+fn current_settle_token<T: Clone + 'static>(
+    dnd: &DndContext<T>,
+    membership: Option<JoinedWindow<T>>,
+) -> Option<SettleGeneration> {
+    match membership {
+        Some(joined) => joined.world.settle_token(joined.key),
+        None => dnd.settle_generation(),
+    }
+}
+
+fn peek_settle_token<T: Clone + 'static>(
+    dnd: &DndContext<T>,
+    membership: Option<JoinedWindow<T>>,
+) -> Option<SettleGeneration> {
+    match membership {
+        Some(joined) => joined.world.peek_settle_token(joined.key),
+        None => dnd.settle_generation_peek(),
+    }
+}
+
+fn finish_settle_token<T: Clone + 'static>(
+    dnd: &mut DndContext<T>,
+    membership: Option<JoinedWindow<T>>,
+    generation: SettleGeneration,
+) -> bool {
+    match membership {
+        Some(joined) => joined
+            .world
+            .finish_settle_generation(joined.key, generation),
+        None => dnd.finish_settle_generation(generation),
+    }
+}
+
+fn finish_owned_settle<T: Clone + 'static>(
+    dnd: &mut DndContext<T>,
+    membership: Option<JoinedWindow<T>>,
+    owned: Option<SettleGeneration>,
+) {
+    if let Some(generation) = cleanup_generation(owned, peek_settle_token(dnd, membership)) {
+        let _ = finish_settle_token(dnd, membership, generation);
+    }
+}
+
+pub(crate) fn is_transform_transition(evt: &TransitionEvent) -> bool {
+    if let Some(property) = crate::core::platform::transition_property_name(evt) {
+        return property == "transform";
+    }
+    // Non-web / headless fallback: Dioxus 0.8.0-alpha.1 lacks `HasTransitionData`
+    // on `TransitionData`, and `Debug` delegates to `inner.property_name()`.
+    let debug = format!("{:?}", evt.data());
+    debug.starts_with(r#"TransitionData { property_name: "transform","#)
+}
+
+/// Renders its children pinned to the pointer while a pointer drag is in
+/// flight (skips rendering during `DragMode::Keyboard`).
 ///
-/// Extra attributes (`class`, …) are forwarded to the wrapper div, so the
-/// ghost styles directly - e.g. Tailwind
-/// `class: "rotate-3 scale-105 shadow-xl"`. A forwarded `style` is merged
-/// after the functional positioning rather than replacing it.
+/// Forwarded attributes apply to the wrapper div; forwarded `style` is
+/// preserved, with positioning and settle properties (`position`, `left`,
+/// `top`, `pointer-events`, `z-index`, and during settle
+/// `transform`/`transition`) taking precedence.
 ///
-/// With `settle: true`, a successful pointer drop doesn't vanish the ghost:
-/// it glides from the release point until its center meets the receiving
-/// zone's center, then unmounts - the drop-settle animation. During the
-/// glide the drag context is *settling*: `dragging()` is already false
-/// (zones have unlit), but `payload()` stays readable so the ghost keeps
-/// its content. The glide honors `prefers-reduced-motion` via
-/// `data-dnd-motion` (it snaps near-instantly, and cleanup still runs
-/// because `transitionend` still fires). Cancelled drags and keyboard
-/// drops never settle.
-///
-/// Note: the ghost follows the shared context's pointer position, which
-/// pointer drags update on every move. Keyboard drags carry no pointer, so
-/// during one the ghost sits at the viewport origin - check `dnd.mode()`
-/// and skip rendering it if that matters to you.
+/// Pass `settle: SettleConfig::default()` (or a custom [`SettleConfig`]) to
+/// glide the ghost into the receiving zone on drop instead of vanishing
+/// (`dragging()` is false while `payload()` remains readable, honoring
+/// `prefers-reduced-motion` via `data-dnd-motion`). Cancelled drags and
+/// keyboard drops never settle.
 #[component]
 pub fn DragOverlay<T: Clone + PartialEq + 'static>(
     /// Internal marker; never set this.
     #[props(default)]
     phantom: std::marker::PhantomData<T>,
-    /// Glide the ghost into the receiving zone on drop instead of
-    /// vanishing. Off by default.
-    #[props(default)]
-    settle: bool,
-    /// Settle transition duration in milliseconds.
-    #[props(default = 200.0)]
-    duration: f64,
-    /// CSS easing function for the settle glide.
-    #[props(default = "ease".to_string())]
-    easing: String,
-    /// Size the ghost to the grabbed element's measured rect. With it, the
-    /// `pointer - grab` anchoring is exact by construction: the ghost
-    /// appears precisely over what was picked up, whatever your ghost rsx
-    /// renders inside. The ghost waits for the pickup measurement (at most
-    /// a frame behind `Draggable`; custom sources must call
-    /// `set_source_rect` or it stays hidden). Off by default (the ghost
-    /// sizes to its content).
+    /// Optional drop-settle glide configuration. Disabled (`None`) by default.
+    #[props(default, into)]
+    settle: Option<SettleConfig>,
+    /// Size the ghost to the grabbed element's measured rect. Stays hidden
+    /// until `source_rect` is available (custom sources must call
+    /// `set_source_rect`). Off by default.
     #[props(default)]
     match_source: bool,
-    /// Fired when the drop-settle finishes (including the degenerate
-    /// no-glide cases), so completion effects can start as the ghost lands
-    /// instead of racing it. Never fires for cancelled drags, and not when
-    /// the overlay unmounts mid-glide.
-    #[props(default)]
-    on_settled: Option<EventHandler<()>>,
     #[props(extends = div, extends = GlobalAttributes)] attributes: Vec<Attribute>,
     children: Element,
 ) -> Element {
     let _ = phantom;
     let mut dnd = use_dnd::<T>();
-    // Multi-window: when the provider joined a `DndWorld`, exactly one
-    // joined window presents the ghost each frame (the one under the
-    // global pointer; the receiving one during a settle).
     let membership = try_use_context::<WorldMembership<T>>().and_then(|m| m.0);
-    let settle_token = move || match membership {
-        Some(joined) => joined.world.settle_token(joined.key),
-        None => dnd.settling().map(|_| 0),
-    };
-    // `use_drop` keeps its initial closure, so carry the latest generation
-    // owned by this component scope in stable, nonreactive storage. An old
-    // scope must never look up and finish a same-window successor's token.
-    let owned_settle_generation = use_hook(|| Rc::new(Cell::new(None::<u64>)));
-    let render_settle_generation = settle_token();
-    owned_settle_generation.set(render_settle_generation);
-    let settle_capability = use_hook(|| DragId::auto().0);
+    let settle_enabled = settle.is_some();
+    let settle_duration = settle
+        .as_ref()
+        .map(|c| c.duration)
+        .unwrap_or(Duration::ZERO);
+    let settle_easing = settle
+        .as_ref()
+        .map(|c| c.easing.clone())
+        .unwrap_or_default();
+    let on_settled = settle.as_ref().and_then(|c| c.on_settled);
 
-    // Keep settle ownership synchronized with the live prop. Hook
-    // initializers are mount-only, so doing this in a reactive effect is
-    // required for both false -> true and true -> false transitions.
+    // `use_drop` captures its initial closure; keep this scope's generation in
+    // a `CopyValue` so an old scope never finishes a successor's settle token.
+    let mut owned_settle_generation = use_hook(|| CopyValue::new(None::<SettleGeneration>));
+    let render_settle_generation = current_settle_token(&dnd, membership);
+    owned_settle_generation.set(render_settle_generation);
+    let mut latest_duration = use_hook(|| CopyValue::new(settle_duration));
+    latest_duration.set(settle_duration);
+    let settle_capability = use_hook(SettleCapability::next);
+
     let flag = try_use_context::<SettleFlag<T>>();
-    // Arm the initial value synchronously so a drag driven immediately after
-    // `rebuild_in_place` observes the overlay. The effect handles updates.
+    // Arm synchronously before effects run so immediate drags after mount see it.
     use_hook(move || {
-        if settle {
+        if settle_enabled {
             if let Some(flag) = flag {
                 flag.arm(settle_capability);
             }
         }
     });
-    let effect_owned_settle_generation = Rc::clone(&owned_settle_generation);
-    use_effect(use_reactive!(|settle| {
-        if settle {
+    use_effect(use_reactive!(|settle_enabled| {
+        if settle_enabled {
             if let Some(f) = flag {
                 f.arm(settle_capability);
             }
         } else if flag.is_some_and(|flag| flag.release(settle_capability)) && dnd.alive() {
-            match membership {
-                Some(joined) => {
-                    if let Some(generation) = cleanup_generation(
-                        true,
-                        effect_owned_settle_generation.get(),
-                        joined.world.peek_settle_token(joined.key),
-                    ) {
-                        joined
-                            .world
-                            .finish_settle_generation(joined.key, generation);
-                    }
-                }
-                None => dnd.finish_settle(),
-            }
+            let owned = owned_settle_generation.try_read().ok().and_then(|g| *g);
+            finish_owned_settle(&mut dnd, membership, owned);
         }
     }));
     use_drop(move || {
-        // A replacement overlay supersedes this capability before the old
-        // scope drops. Only the still-armed scope may adopt a claim that
-        // arrived before its first settling render.
+        // A replacement overlay mounts and supersedes this capability before the
+        // old scope drops; only the still-armed scope may clear a pending settle.
         let still_armed = flag.is_some_and(|flag| flag.release(settle_capability));
-        // Unmounting mid-glide: nobody is left to hear transitionend, so
-        // reset now. The aliveness gate covers app shutdown in multi-window
-        // use, where shared state can die before this scope's cleanup.
+        // Unmounting mid-glide loses `transitionend`; `alive()` guards against
+        // shared state dying first during multi-window shutdown.
         if still_armed && dnd.alive() {
-            match membership {
-                Some(joined) => {
-                    let generation = cleanup_generation(
-                        true,
-                        owned_settle_generation.get(),
-                        joined.world.peek_settle_token(joined.key),
-                    );
-                    if let Some(generation) = generation {
-                        joined
-                            .world
-                            .finish_settle_generation(joined.key, generation);
-                    }
-                }
-                None => dnd.finish_settle(),
-            }
+            let owned = owned_settle_generation.try_read().ok().and_then(|g| *g);
+            finish_owned_settle(&mut dnd, membership, owned);
         }
     });
 
-    // Tag mounted data with the generation of the keyed DOM node that owns
-    // it. A successor must never measure its predecessor's detached node.
-    let mut node = use_signal(|| None::<(Option<u64>, Rc<MountedData>)>);
-    // The played glide: `Some(delta)` once the ghost has been measured and
-    // the transform released toward the target.
-    let mut glide = use_signal(|| None::<SettleGlide>);
-    // The settle transition is inline; honor prefers-reduced-motion. The
-    // sheet is safe to anchor unconditionally because it only targets
-    // elements carrying `data-dnd-motion`; that marker remains live below.
+    // Tagged with node generation so a successor never measures a detached predecessor.
+    let mut node = use_signal(|| None::<(Option<SettleGeneration>, Rc<MountedData>)>);
+    let mut settle_phase = use_signal(|| SettlePhase::Idle);
+    // Anchored unconditionally; rules only match elements with `data-dnd-motion`.
     let reduced_motion_css = crate::a11y::use_reduced_motion_css();
 
-    // Every way a settle can complete funnels through here, so `on_settled`
-    // fires exactly once per landed drop - glide or no glide.
-    let mut settled = move |generation: u64| {
-        let finished = match membership {
-            Some(joined) => joined
-                .world
-                .finish_settle_generation(joined.key, generation),
-            None => {
-                let was_settling = dnd.settling().is_some();
-                dnd.finish_settle();
-                was_settling
-            }
-        };
-        if finished {
+    // `use_callback` keeps the handle `Copy` while refreshing `on_settled` across renders.
+    let settled = use_callback(move |generation: SettleGeneration| {
+        let mut dnd = dnd;
+        if finish_settle_token(&mut dnd, membership, generation) {
             if let Some(h) = &on_settled {
                 h.call(());
             }
         }
-    };
+    });
 
-    // The ghost's own rect, measured once per settle; retargets reuse it
-    // (the layout rect never moves - the glide is pure transform).
-    let mut from = use_signal(|| None::<Rect>);
-    // The generation whose measurement is in flight. Tagging this state is
-    // load-bearing: an older task must neither block nor clear its successor.
-    let mut measuring = use_signal(|| None::<u64>);
-    let mut measured_generation = use_signal(|| None::<u64>);
-
-    // Measure & play (FLIP, like FlipItem): the settled frame commits at
-    // the release position with the transition armed; this effect then
-    // measures the ghost and releases the transform toward the settle rect.
-    // The effect subscribes to `settling()`, so a `retarget_settle` (the
-    // landed element announcing its real position, see `SettleSlot`) reruns
-    // it and re-aims the transform - CSS transitions continue smoothly from
-    // wherever the ghost currently is, mid-glide included.
-    use_effect(move || {
-        let token = settle_token();
+    use_effect(use_reactive!(|settle_enabled| {
+        let token = current_settle_token(&dnd, membership);
         match (dnd.settling(), token) {
-            (Some(to), Some(generation)) if settle => {
-                if *measured_generation.peek() != Some(generation) {
-                    measured_generation.set(Some(generation));
-                    from.set(None);
-                    glide.set(None);
+            (Some(to), Some(generation)) if settle_enabled => {
+                // Keyboard drags render no ghost, so finish before checking any stale `node`.
+                if dnd.mode() == DragMode::Keyboard {
+                    settled(generation);
+                    return;
                 }
-                if let Some(f) = *from.peek() {
-                    let d = to.center() - f.center();
-                    // A sub-pixel glide would produce no transition (and
-                    // thus no transitionend) - but only when none is
-                    // already running; a retarget of a live glide always
-                    // ends in a transitionend.
-                    let playing = glide_for_generation(*glide.peek(), Some(generation)).is_some();
-                    if d.x.abs() < 1.0 && d.y.abs() < 1.0 && !playing {
-                        settled(generation);
-                    } else {
-                        glide.set(Some(SettleGlide {
-                            generation,
-                            delta: d,
-                        }));
+                if latest_duration.read().is_zero() {
+                    settled(generation);
+                    return;
+                }
+                let current_phase = *settle_phase.peek();
+                match current_phase {
+                    SettlePhase::Measured {
+                        generation: phase_gen,
+                        from,
+                        glide,
+                    } if phase_gen == generation => {
+                        let d = to.center() - from.center();
+                        // Sub-pixel or non-finite deltas fire no `transitionend` unless a glide
+                        // is already in flight (retargeting a running transition still fires it).
+                        if !d.is_finite() || (d.x.abs() < 1.0 && d.y.abs() < 1.0 && glide.is_none())
+                        {
+                            settled(generation);
+                        } else {
+                            settle_phase.set(SettlePhase::Measured {
+                                generation,
+                                from,
+                                glide: Some(d),
+                            });
+                        }
+                        return;
                     }
-                    return;
+                    SettlePhase::Measuring(phase_gen) if phase_gen == generation => {
+                        // Pending measure will read the latest `settling()` rect on completion.
+                        return;
+                    }
+                    _ => {}
                 }
-                if *measuring.peek() == Some(generation) {
-                    // A retarget landed mid-measure; the pending measurement
-                    // reads the latest settle rect when it completes.
-                    return;
-                }
-                // Subscribe here: a generation key remount replaces the old
-                // MountedData asynchronously, and its onmounted write must
-                // wake this measurement effect.
+                // Subscribe via `.read()` so the keyed remount's `onmounted` wakes this effect.
                 let mounted_node = node.read().clone();
                 let Some((node_generation, m)) = mounted_node else {
-                    // The pointer ghost mounts in this render and will wake
-                    // the effect. A keyboard-only custom settle has no ghost
-                    // to animate, so it can finish immediately.
-                    if dnd.mode() == DragMode::Keyboard {
-                        settled(generation);
-                    }
                     return;
                 };
                 if node_generation != Some(generation) {
-                    // A generation key change has retired this mounted node;
-                    // wait for the successor's onmounted handle.
                     return;
                 }
-                measuring.set(Some(generation));
+                settle_phase.set(SettlePhase::Measuring(generation));
                 spawn(async move {
                     let r = m.get_client_rect().await;
-                    // Clear only this task's tag. A successor may already
-                    // have installed its own measurement generation.
-                    if *measuring.peek() == Some(generation) {
-                        measuring.set(None);
+                    if peek_settle_token(&dnd, membership) != Some(generation) {
+                        return;
                     }
-                    if settle_token() != Some(generation) {
+                    if latest_duration.try_read().is_ok_and(|d| d.is_zero()) {
+                        settled(generation);
                         return;
                     }
                     let Ok(r) = r else {
                         settled(generation);
                         return;
                     };
-                    let f = Rect::new(r.origin.x, r.origin.y, r.size.width, r.size.height);
-                    from.set(Some(f));
-                    // Aim at the *current* settle rect - a retarget may
-                    // have arrived while the measurement was in flight.
-                    let Some(to) = dnd.settling() else {
+                    let from = Rect::new(r.origin.x, r.origin.y, r.size.width, r.size.height);
+                    // Re-read the settle target in case a retarget arrived during measurement.
+                    let Some(to) = dnd.settling_rect_peek() else {
                         settled(generation);
                         return;
                     };
-                    let d = to.center() - f.center();
-                    if d.x.abs() < 1.0 && d.y.abs() < 1.0 {
+                    let d = to.center() - from.center();
+                    if !d.is_finite() || (d.x.abs() < 1.0 && d.y.abs() < 1.0) {
+                        if let Ok(mut phase) = settle_phase.try_write() {
+                            *phase = SettlePhase::Measured {
+                                generation,
+                                from,
+                                glide: None,
+                            };
+                        }
                         settled(generation);
-                    } else {
-                        glide.set(Some(SettleGlide {
+                    } else if let Ok(mut phase) = settle_phase.try_write() {
+                        *phase = SettlePhase::Measured {
                             generation,
-                            delta: d,
-                        }));
+                            from,
+                            glide: Some(d),
+                        };
                     }
                 });
             }
             _ => {
-                if glide.peek().is_some() {
-                    glide.set(None);
+                if *settle_phase.peek() != SettlePhase::Idle {
+                    settle_phase.set(SettlePhase::Idle);
                 }
-                if from.peek().is_some() {
-                    from.set(None);
-                }
-                if measured_generation.peek().is_some() {
-                    measured_generation.set(None);
-                }
-                if measuring.peek().is_some() {
-                    measuring.set(None);
+                if node.peek().is_some() {
+                    node.set(None);
                 }
             }
         }
-    });
+    }));
 
     let settle_generation = render_settle_generation;
-    let settling = settle && settle_generation.is_some();
+    let settling = settle_enabled && settle_generation.is_some();
     if !dnd.dragging() && !settling {
         return rsx! {};
     }
-    // A keyboard drag has no meaningful pointer - rendering would pin the
-    // ghost to the viewport corner. Zones already highlight via data-over,
-    // and the LiveRegion narrates; the ghost is pointer furniture.
     if dnd.mode() == DragMode::Keyboard {
         return rsx! {};
     }
-    // A size-matched ghost waits for the pickup measurement (at most a
-    // frame behind `Draggable`): rendering content-sized first would
-    // visibly pop to the matched size when the rect lands. Custom drag
-    // sources must call `set_source_rect`, or the ghost stays hidden.
+    // Wait for `source_rect` to avoid a content-sized pop-in frame.
     if match_source && dnd.dragging() && dnd.source_rect().is_none() {
         return rsx! {};
     }
-    // Multi-window presentation: the world elects one window's overlay per
-    // frame and hands it the anchor in ITS client px, plus the
-    // origin-to-here scale ratio so a size-matched ghost keeps its physical
-    // size across differently-scaled windows. Without a world this is the
-    // classic raw anchor.
     let (anchor, scale_ratio) = match membership {
-        Some(j) => match j.present_overlay(dnd.pointer(), dnd.grab(), settling) {
-            Some(placed) => placed,
-            None => return rsx! {},
-        },
+        Some(j) => {
+            let phase = if settling {
+                OverlayPhase::Settling
+            } else {
+                OverlayPhase::Dragging
+            };
+            let scaling = if match_source {
+                OverlayScaling::MatchSource
+            } else {
+                OverlayScaling::Unscaled
+            };
+            match j.present_overlay(dnd.pointer(), dnd.grab(), phase, scaling) {
+                Some(placed) => (placed.top_left, placed.scale),
+                None => return rsx! {},
+            }
+        }
         None => (dnd.pointer() - dnd.grab(), 1.0),
     };
 
-    // Size-matched ghost: the grabbed element's measured rect, border-box
-    // so the ghost's own padding/border stay inside it.
-    let size = match_source
-        .then(|| dnd.source_rect())
-        .flatten()
-        .map(|r| {
-            format!(
+    let mut functional = String::with_capacity(if settling { 192 } else { 128 });
+    let _ = std::fmt::Write::write_fmt(
+        &mut functional,
+        format_args!(
+            "position: fixed; left: {}px; top: {}px; pointer-events: none; z-index: {OVERLAY_Z_INDEX}; will-change: transform;",
+            anchor.x, anchor.y
+        ),
+    );
+    if let Some(r) = match_source.then(|| dnd.source_rect()).flatten() {
+        let _ = std::fmt::Write::write_fmt(
+            &mut functional,
+            format_args!(
                 " width: {}px; height: {}px; box-sizing: border-box;",
                 r.width * scale_ratio,
                 r.height * scale_ratio
-            )
-        })
-        .unwrap_or_default();
-    let played_glide = glide_for_generation(glide(), settle_generation);
-    let functional = if settling {
-        let transform = match played_glide {
-            Some(glide) => format!("translate({}px, {}px)", glide.delta.x, glide.delta.y),
-            None => "none".to_string(),
-        };
-        format!(
-            "{}{size} transform: {transform}; transition: transform {duration}ms {easing};",
-            overlay_style(anchor),
-        )
-    } else {
-        format!("{}{size}", overlay_style(anchor))
-    };
+            ),
+        );
+    }
+    let played_glide = settle_phase().glide_for(settle_generation);
+    if settling {
+        let duration_ms = settle_duration.as_secs_f64() * 1000.0;
+        match played_glide {
+            Some((_, delta)) => {
+                let _ = std::fmt::Write::write_fmt(
+                    &mut functional,
+                    format_args!(
+                        " transform: translate({}px, {}px); transition: transform {duration_ms}ms {settle_easing};",
+                        delta.x, delta.y
+                    ),
+                );
+            }
+            None => {
+                let _ = std::fmt::Write::write_fmt(
+                    &mut functional,
+                    format_args!(
+                        " transform: none; transition: transform {duration_ms}ms {settle_easing};"
+                    ),
+                );
+            }
+        }
+    }
     let overlay_key = overlay_generation_key(settle_generation);
     let mut attributes = attributes;
     super::protect_attributes(
         &mut attributes,
         &["data-dnd-motion", "onmounted", "ontransitionend"],
     );
-    let mut invariant_properties = vec!["position", "left", "top", "pointer-events", "z-index"];
-    if match_source {
-        invariant_properties.extend(["width", "height", "box-sizing"]);
-    }
-    if settling {
-        invariant_properties.extend(["transform", "transition"]);
-    }
-    let style = merge_style_invariant_last(&mut attributes, &functional, &invariant_properties);
+    let invariant_properties = match (match_source, settling) {
+        (false, false) => BASE_OVERLAY_PROPS,
+        (true, false) => SIZED_OVERLAY_PROPS,
+        (false, true) => SETTLING_OVERLAY_PROPS,
+        (true, true) => SIZED_SETTLING_OVERLAY_PROPS,
+    };
+    let style = merge_style_invariant_last(&mut attributes, &functional, invariant_properties);
     rsx! {
-        // A one-item keyed list forces an actual DOM-node replacement when
-        // the settle generation changes. A key on a fixed single child is
-        // only an identity hint and may be reused by the renderer.
+        // Single-item keyed `for` forces DOM-node replacement on generation change
+        // (a `key` on a static child can be reused in place).
         for node_key in [overlay_key] {
             div {
                 key: "{node_key}",
                 style: style.clone(),
-                "data-dnd-motion": if settle { "true" },
+                "data-dnd-motion": if settle_enabled { "true" },
                 onmounted: move |evt: Event<MountedData>| {
-                    // A retired keyed node may report onmounted after its
-                    // successor. Never let it overwrite the current handle.
-                    if settle_token() == settle_generation {
+                    // Guard against a retired keyed node's `onmounted` arriving after its successor.
+                    if peek_settle_token(&dnd, membership) == settle_generation {
                         node.set(Some((settle_generation, evt.data())));
                     }
                 },
-                ontransitionend: move |_| {
-                    // The node key preserves this handler's generation if an old
-                    // transition event was already queued while a successor
-                    // rendered. The live token check covers the inverse ordering.
-                    if let Some(glide) = played_glide {
-                        if settle_token() == Some(glide.generation) {
-                            settled(glide.generation);
+                ontransitionend: move |evt: TransitionEvent| {
+                    if !is_transform_transition(&evt) {
+                        return;
+                    }
+                    // Keyed remount isolates queued old events; live token check covers the inverse order.
+                    if let Some((generation, _)) = played_glide {
+                        if peek_settle_token(&dnd, membership) == Some(generation) {
+                            settled(generation);
                         }
                     }
                 },
@@ -441,6 +529,8 @@ pub fn DragOverlay<T: Clone + PartialEq + 'static>(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use super::*;
 
     #[derive(Clone, Props)]
@@ -466,18 +556,18 @@ mod tests {
                 Point::new(10.0, 10.0),
                 Point::default(),
                 crate::core::DropEffect::Move,
-                DragMode::Pointer,
+                DragMode::default(),
             );
         });
         rsx! {}
     }
 
     fn dynamic_settle_app(props: DynamicSettleProps) -> Element {
-        let enabled = props.enabled.get();
+        let settle = props.enabled.get().then(SettleConfig::default);
         rsx! {
             crate::core::DndProvider::<u8> {
                 SettleFlagProbe { enabled: props.enabled, captured: props.captured }
-                DragOverlay::<u8> { settle: enabled, "ghost" }
+                DragOverlay::<u8> { settle, "ghost" }
             }
         }
     }
@@ -526,33 +616,143 @@ mod tests {
 
     #[test]
     fn stale_glide_is_not_relabelled_as_its_successor() {
-        let stale = SettleGlide {
-            generation: 7,
-            delta: Point::new(10.0, 20.0),
+        let g7 = SettleGeneration::from_raw(7);
+        let g8 = SettleGeneration::from_raw(8);
+        let stale = SettlePhase::Measured {
+            generation: g7,
+            from: Rect::default(),
+            glide: Some(Point::new(10.0, 20.0)),
         };
-        assert_eq!(glide_for_generation(Some(stale), Some(7)), Some(stale));
-        assert_eq!(glide_for_generation(Some(stale), Some(8)), None);
-        assert_ne!(
-            overlay_generation_key(Some(7)),
-            overlay_generation_key(Some(8))
+        assert_eq!(
+            stale.glide_for(Some(g7)),
+            Some((g7, Point::new(10.0, 20.0)))
         );
-        assert_eq!(cleanup_generation(false, Some(7), Some(8)), Some(7));
-        assert_eq!(cleanup_generation(true, None, Some(8)), Some(8));
-        assert_eq!(cleanup_generation(true, Some(7), Some(8)), Some(8));
+        assert_eq!(stale.glide_for(Some(g8)), None);
+        assert_ne!(
+            overlay_generation_key(Some(g7)),
+            overlay_generation_key(Some(g8))
+        );
+        assert_eq!(cleanup_generation(None, Some(g8)), Some(g8));
+        assert_eq!(cleanup_generation(Some(g7), Some(g8)), Some(g8));
+        assert_eq!(cleanup_generation(Some(g7), None), Some(g7));
+    }
+
+    #[derive(Clone, Props)]
+    struct ZeroDurationSettleProps {
+        settled_count: Rc<Cell<usize>>,
+        dnd_slot: Rc<Cell<Option<crate::core::DndContext<u8>>>>,
+    }
+
+    impl PartialEq for ZeroDurationSettleProps {
+        fn eq(&self, other: &Self) -> bool {
+            Rc::ptr_eq(&self.settled_count, &other.settled_count)
+                && Rc::ptr_eq(&self.dnd_slot, &other.dnd_slot)
+        }
+    }
+
+    #[allow(non_snake_case)]
+    fn ZeroDurationSettleScene(props: ZeroDurationSettleProps) -> Element {
+        let mut dnd = use_dnd::<u8>();
+        props.dnd_slot.set(Some(dnd));
+        use_hook(move || {
+            dnd.start(
+                1,
+                None,
+                Point::new(10.0, 10.0),
+                Point::default(),
+                crate::core::DropEffect::Move,
+                DragMode::default(),
+            );
+            let _ = dnd.take_settling(Rect::new(100.0, 100.0, 40.0, 40.0));
+        });
+        let settled_count = props.settled_count.clone();
+        let config =
+            SettleConfig::new(Duration::ZERO).with_on_settled(EventHandler::new(move |_| {
+                settled_count.set(settled_count.get() + 1);
+            }));
+        rsx! {
+            DragOverlay::<u8> {
+                settle: config,
+                "ghost"
+            }
+        }
+    }
+
+    fn zero_duration_settle_app(props: ZeroDurationSettleProps) -> Element {
+        rsx! {
+            crate::core::DndProvider::<u8> {
+                ZeroDurationSettleScene {
+                    settled_count: props.settled_count,
+                    dnd_slot: props.dnd_slot,
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn zero_duration_settles_immediately() {
+        let settled_count = Rc::new(Cell::new(0));
+        let dnd_slot = Rc::new(Cell::new(None));
+        let mut dom = VirtualDom::new_with_props(
+            zero_duration_settle_app,
+            ZeroDurationSettleProps {
+                settled_count: settled_count.clone(),
+                dnd_slot: dnd_slot.clone(),
+            },
+        );
+        dom.rebuild_in_place();
+        flush_effects(&mut dom);
+        assert_eq!(settled_count.get(), 1);
+        let dnd = dnd_slot.get().unwrap();
+        assert!(dom.in_runtime(|| dnd.settling().is_none()));
+    }
+
+    struct StubTransition(&'static str);
+
+    impl dioxus::html::HasTransitionData for StubTransition {
+        fn property_name(&self) -> String {
+            self.0.to_string()
+        }
+        fn pseudo_element(&self) -> String {
+            String::new()
+        }
+        fn elapsed_time(&self) -> f32 {
+            0.2
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    #[test]
+    fn is_transform_transition_filters_non_transform_properties() {
+        let opacity = Event::new(
+            Rc::new(dioxus::html::TransitionData::new(StubTransition("opacity"))),
+            true,
+        );
+        let transform_origin = Event::new(
+            Rc::new(dioxus::html::TransitionData::new(StubTransition(
+                "transform-origin",
+            ))),
+            true,
+        );
+        let transform = Event::new(
+            Rc::new(dioxus::html::TransitionData::new(StubTransition(
+                "transform",
+            ))),
+            true,
+        );
+        assert!(!is_transform_transition(&opacity));
+        assert!(!is_transform_transition(&transform_origin));
+        assert!(is_transform_transition(&transform));
     }
 }
 
-/// Wraps the element a drop just created so the drop-settle reads as ONE
-/// object: while the ghost glides, the wrapper holds the element's space
-/// but keeps it invisible (no "second copy" next to the ghost), re-aims the
-/// glide at its own measured rect (the ghost lands exactly where the
-/// element is, not at the zone's center), and reveals the element the
-/// instant the ghost unmounts.
+/// Hides a newly landed element in place while [`DragOverlay`] glides to its
+/// measured rect, then reveals it as the ghost unmounts.
 ///
-/// Set `active: true` only on the just-landed element - typically by
-/// remembering the dropped payload's id in your `on_drop` handler and
-/// comparing. Inert while nothing is settling (keyboard drops, cancelled
-/// drags, overlays without `settle`), so it is always safe to render.
+/// Set `active: true` only on the just-landed element (e.g. matching the id
+/// recorded in `on_drop`). Inert when nothing is settling.
 ///
 /// ```text
 /// on_drop: move |o: DropOutcome<Card>| { landed.set(Some(o.payload.id)); /* model */ },
@@ -574,17 +774,20 @@ pub fn SettleSlot<T: Clone + PartialEq + 'static>(
     let _ = phantom;
     let mut dnd = use_dnd::<T>();
     let membership = try_use_context::<WorldMembership<T>>().and_then(|m| m.0);
-    let mut node = use_signal(|| None::<Rc<MountedData>>);
+    let mut node = use_hook(|| CopyValue::new(None::<Rc<MountedData>>));
 
-    let settle_token = move || match membership {
-        Some(joined) => joined.world.settle_token(joined.key),
-        None => dnd.settling().map(|_| 0),
-    };
-
-    let retarget = move |m: Rc<MountedData>, generation: u64| {
+    let retarget = move |m: Rc<MountedData>, generation: SettleGeneration| {
+        // Sync path on web avoids a frame-0 glide toward zone center before retargeting.
+        if let Some(rect) = crate::core::platform::client_rect(&m) {
+            if peek_settle_token(&dnd, membership) == Some(generation) {
+                let mut dnd = dnd;
+                dnd.retarget_settle(rect);
+            }
+            return;
+        }
         spawn(async move {
             if let Ok(r) = m.get_client_rect().await {
-                if settle_token() == Some(generation) {
+                if peek_settle_token(&dnd, membership) == Some(generation) {
                     dnd.retarget_settle(Rect::new(
                         r.origin.x,
                         r.origin.y,
@@ -595,22 +798,19 @@ pub fn SettleSlot<T: Clone + PartialEq + 'static>(
             }
         });
     };
-    // The landed element usually mounts fresh (the drop re-rendered the
-    // model), so onmounted below re-aims. This effect covers the other
-    // order - `active` turning true on an already-mounted element.
+    // Handles `active` flipping true on an already-mounted element (`onmounted` covers fresh mounts).
     use_effect(use_reactive!(|active| {
         if active {
-            if let (Some(m), Some(generation)) = (node.peek().clone(), settle_token()) {
+            if let (Some(m), Some(generation)) =
+                (node.read().clone(), current_settle_token(&dnd, membership))
+            {
                 retarget(m, generation);
             }
         }
     }));
 
-    // Reading `settling()` here subscribes the reveal: the moment
-    // finish_settle resets the state, the wrapper re-renders visible. Both
-    // states write an explicit value - updating a style string to "" can
-    // leave the old declaration standing.
-    let hidden = active && settle_token().is_some();
+    // Write explicit `visibility: inherit` when revealed; clearing `style` to "" can leave `hidden` standing.
+    let hidden = active && current_settle_token(&dnd, membership).is_some();
     let mut attributes = attributes;
     super::protect_attributes(&mut attributes, &["data-settling", "onmounted"]);
     let style = merge_style_invariant_last(
@@ -618,7 +818,7 @@ pub fn SettleSlot<T: Clone + PartialEq + 'static>(
         if hidden {
             "visibility: hidden;"
         } else {
-            "visibility: visible;"
+            "visibility: inherit;"
         },
         &["visibility"],
     );
@@ -630,7 +830,7 @@ pub fn SettleSlot<T: Clone + PartialEq + 'static>(
                 let m: Rc<MountedData> = evt.data();
                 node.set(Some(m.clone()));
                 if active {
-                    if let Some(generation) = settle_token() {
+                    if let Some(generation) = peek_settle_token(&dnd, membership) {
                         retarget(m, generation);
                     }
                 }

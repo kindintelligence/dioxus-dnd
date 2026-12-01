@@ -1,107 +1,61 @@
-//! Host-neutral drive operations: entry points for glue that sees the
-//! pointer where webviews cannot. No windowing-toolkit types, no OS
-//! branches - custom (non-Tao) hosts call these too.
+//! Host-neutral pointer drive operations (no OS or windowing-toolkit types).
 
 use dioxus::prelude::*;
 
 use crate::core::components::{drop_query, DropCompletion, SettleRoute};
 use crate::core::monitor::CancelReason;
 use crate::core::session::DragCompletion;
-use crate::core::types::{effective_effect, DragMode, Point, ZoneId};
+use crate::core::types::{effective_effect, DropEffect, GlobalPoint};
 
+use super::drag::WorldPhase;
 use super::geometry::WindowKey;
-use super::state::{DndWorld, ZoneLocation};
+use super::state::{set_if_changed, try_peek_copy, DndWorld, ZoneLocation};
 
-/// Host-side drive: entry points for desktop glue that sees the pointer
-/// where webviews cannot. Webview pointer events stop at the viewport
-/// edge (and under a pointer grab, every non-origin window is fully
-/// event-blind on all platforms), so cross-window pointer data must come
-/// from the windowing layer: poll the global cursor while a drag is in
-/// flight and feed it here.
 impl<T: Clone + 'static> DndWorld<T> {
-    /// Modifiers currently associated with host delivery. Returns an empty
-    /// set outside an active world drag.
+    /// Active drag modifiers, or empty when no world drag is in flight.
+    #[must_use]
     pub fn modifiers(&self) -> Modifiers {
-        self.active
-            .read()
-            .as_ref()
-            .map_or_else(Modifiers::empty, |active| active.modifiers)
-    }
-
-    /// Update the live modifiers for the active world drag. Late host events
-    /// after completion are ignored once the context stops dragging.
-    pub fn update_modifiers(&self, modifiers: Modifiers) {
         if !self.ctx.dragging() {
-            return;
+            return Modifiers::empty();
         }
-        let mut active = self.active;
-        let Some(mut current) = *active.peek() else {
-            return;
-        };
-        if current.modifiers != modifiers {
-            current.modifiers = modifiers;
-            active.set(Some(current));
-        }
+        self.modifiers
+            .try_read()
+            .map(|m| *m)
+            .unwrap_or_else(|_| Modifiers::empty())
     }
 
-    /// Track an in-flight pointer drag from a host-reported cursor
-    /// position (global physical px): updates the shared pointer (in the
-    /// origin window's client px, the coordinate anchor everything else
-    /// expects) and enters/leaves zones across every joined window. No-op
-    /// when nothing is dragging or the origin window is unknown.
-    ///
-    /// Every host leg converges here, so overlapping legs are safe by
-    /// construction rather than by leg exclusivity:
-    /// - Two legs reporting the same tick are idempotent: every write below
-    ///   is guarded by an equality check, and re-entering the current zone
-    ///   is a no-op.
-    /// - Legs run on one event-loop thread, so ticks serialize; a staler
-    ///   position arriving after a fresher one moves the hover briefly and
-    ///   the next tick corrects it - visual, transient, never structural.
-    /// - A tick landing after a drop cannot resurrect the drag: the
-    ///   `dragging()` gate below is dead after completion, and each leg
-    ///   additionally re-validates its captured `BridgeGeneration`
-    ///   immediately before calling in, so drag N's sleeper cannot feed
-    ///   replacement drag N+1 even during the same event burst.
-    pub fn track_global(&self, global: Point) {
-        // The kill switch gates the world entry point, not just the tao
-        // legs, so a custom host cannot keep cross-window drive alive on a
-        // world whose app disabled bridging (see `set_bridging`).
-        if !self.bridging_enabled() {
-            return;
-        }
+    /// Update live modifiers for the active world drag, immediately
+    /// re-evaluating proposed effect and hover at the last global pointer.
+    pub fn update_modifiers(&self, modifiers: Modifiers) {
         let mut ctx = self.ctx;
-        if !ctx.dragging() || ctx.mode() != DragMode::Pointer {
+        if !ctx.dragging_peek() {
             return;
         }
-        let Some(origin) = self.active_record() else {
+        if !matches!(self.active_phase(), Some(WorldPhase::Dragging { .. })) {
+            return;
+        }
+        if try_peek_copy(self.modifiers).unwrap_or_else(Modifiers::empty) == modifiers {
+            return;
+        }
+        set_if_changed(self.modifiers, modifiers);
+        if !ctx.mode_peek().is_pointer() || !self.bridging_enabled() {
+            return;
+        }
+        let Some(global) = try_peek_copy(self.global_pointer).flatten() else {
             return;
         };
-        let Some((generation, session)) = self.drag_generation_peek() else {
-            return;
-        };
-        let mut global_pointer = self.global_pointer;
-        if *global_pointer.peek() != Some(global) {
-            global_pointer.set(Some(global));
-        }
-        if let Some(local) = origin.geometry.to_client(global) {
-            ctx.update_pointer(local);
-        }
-        if !self.is_drag_generation(generation, session) {
-            return;
-        }
-        let modifiers = self
-            .active
-            .peek()
-            .as_ref()
-            .map_or_else(Modifiers::empty, |active| active.modifiers);
-        let effect = effective_effect(ctx.effect(), modifiers);
+        let effect = effective_effect(ctx.effect_peek(), modifiers);
         ctx.set_proposed_effect(effect);
+        self.refresh_hover_at_global(global, effect);
+    }
+
+    fn refresh_hover_at_global(&self, global: GlobalPoint, effect: DropEffect) {
+        let ctx = self.ctx;
         let location = self.resolve_global(global).and_then(|(rec, local)| {
-            let payload = ctx.payload()?;
+            let payload = ctx.payload_peek()?;
             let query = drop_query(&ctx, payload, effect);
             let current = self
-                .over_location()
+                .over_location_peek()
                 .filter(|location| location.window == rec.key)
                 .map(|location| location.zone);
             rec.registry
@@ -117,124 +71,143 @@ impl<T: Clone + 'static> DndWorld<T> {
         }
     }
 
-    /// Complete an in-flight pointer drag at a host-reported cursor
-    /// position (global physical px), using the receiving registry's full
-    /// acceptance, collision, effect, and recovery policy. Returns the
-    /// receiving zone. Used by glue that
-    /// detects a release the webviews never saw - e.g. a non-origin
-    /// window receiving its first pointer event mid-"drag", which proves
-    /// the button is up. A no-op returning `None` when nothing is
-    /// dragging, so double delivery (webview pointerup plus host echo)
-    /// is harmless.
-    pub fn drop_at_global(&self, global: Point) -> Option<ZoneId>
+    /// Update an in-flight pointer drag from a host-reported cursor position
+    /// (`global`, in global desktop coordinates: physical px on Windows/X11,
+    /// AppKit logical points on macOS), syncing the origin-local pointer and
+    /// cross-window hover. Idempotent; no-op when idle, bridging is disabled,
+    /// or origin is unknown.
+    pub fn track_global(&self, global: GlobalPoint) {
+        if !global.is_finite() || !self.bridging_enabled() {
+            return;
+        }
+        let mut ctx = self.ctx;
+        if !ctx.dragging_peek() || !ctx.mode_peek().is_pointer() {
+            return;
+        }
+        let Some(origin) = self.active_record() else {
+            return;
+        };
+        let Some(token) = self.drag_generation_peek() else {
+            return;
+        };
+        set_if_changed(self.global_pointer, Some(global));
+        if let Some(local) = origin.geometry.to_client(global) {
+            ctx.update_pointer(local);
+        }
+        if !self.is_drag_generation(token) {
+            return;
+        }
+        let modifiers = try_peek_copy(self.modifiers).unwrap_or_else(Modifiers::empty);
+        let effect = effective_effect(ctx.effect_peek(), modifiers);
+        ctx.set_proposed_effect(effect);
+        self.refresh_hover_at_global(global, effect);
+    }
+
+    /// Complete an in-flight pointer drag at `global` (global desktop
+    /// coordinates: physical px on Windows/X11, AppKit logical points on macOS)
+    /// using the receiving window's drop policy, returning the receiving
+    /// window-qualified zone. Idempotent no-op returning `None` when idle or
+    /// bridging is disabled.
+    #[must_use]
+    pub fn drop_at_global(&self, global: GlobalPoint) -> Option<ZoneLocation>
     where
         T: PartialEq,
     {
-        // Same kill-switch gate as `track_global`. An in-flight drag is not
-        // stranded: the origin webview still completes in-viewport releases
-        // itself, and out-of-viewport ones reconcile through the same
-        // held-button paths a Wayland session uses.
         if !self.bridging_enabled() {
             return None;
         }
         let mut ctx = self.ctx;
-        if !ctx.dragging() || ctx.mode() != DragMode::Pointer {
+        if !ctx.dragging_peek() || !ctx.mode_peek().is_pointer() {
             return None;
         }
-        let (generation, captured_session) = self.drag_generation_peek()?;
+        let token = self.drag_generation_peek()?;
         // The release is authoritative even when no final tracking tick ran.
         self.track_global(global);
-        if !self.is_drag_generation(generation, captured_session) {
+        if !self.is_drag_generation(token) {
             return None;
         }
         let session = self.drag_session();
         let Some((rec, local)) = self.resolve_global(global) else {
-            match session {
-                Some(session) => {
-                    self.finish_session(session, DragCompletion::Cancelled(CancelReason::NoTarget));
-                }
-                None => self.finish_untracked(DragCompletion::Cancelled(CancelReason::NoTarget)),
-            }
+            self.finish_active(session, DragCompletion::Cancelled(CancelReason::NoTarget));
             return None;
         };
-        // Imperative host delivery peeks the active snapshot rather than
-        // subscribing the bridge runtime to modifier updates.
-        let modifiers = self
-            .active
-            .peek()
-            .as_ref()
-            .map_or_else(Modifiers::empty, |active| active.modifiers);
-        let effect = effective_effect(ctx.effect(), modifiers);
-        // Release selection is acceptance-aware even for an exact overlap:
-        // a rejecting later registry record must not mask an accepting one.
-        let target = ctx.payload().and_then(|payload| {
+        // Peek so imperative drop delivery does not subscribe the caller.
+        let modifiers = try_peek_copy(self.modifiers).unwrap_or_else(Modifiers::empty);
+        let effect = effective_effect(ctx.effect_peek(), modifiers);
+        let target = ctx.payload_peek().and_then(|payload| {
             let query = drop_query(&ctx, payload, effect);
             let radius = rec.registry.release_policy().recovery_radius;
             rec.registry
                 .resolve(&query, local, self.active_rect_in(rec, local), radius)
                 .map(|(zone, _)| zone)
         });
-        let delivered = target.filter(|t| {
+        let delivered = target.filter(|zone| {
             crate::core::components::deliver_drop(
                 rec.registry,
                 &mut ctx,
-                SettleRoute {
-                    flag: Some(rec.settle),
-                    owner: Some((self, rec.key)),
-                },
+                SettleRoute::world(Some(rec.settle), self, rec.key),
                 DropCompletion::World {
                     world: self,
                     session,
                 },
-                *t,
+                *zone,
                 local,
                 effect,
             )
+            .is_delivered()
         });
         match delivered {
-            Some(zone) => Some(zone),
+            Some(zone) => Some(ZoneLocation {
+                window: rec.key,
+                zone,
+            }),
             None => {
-                match session {
-                    Some(session) => {
-                        self.finish_session(
-                            session,
-                            DragCompletion::Cancelled(CancelReason::NoTarget),
-                        );
-                    }
-                    None => {
-                        self.finish_untracked(DragCompletion::Cancelled(CancelReason::NoTarget));
-                    }
+                // Re-check generation: an `accepts` or `on_drop` callback may have
+                // synchronously started a replacement drag.
+                if self.is_drag_generation(token) {
+                    self.finish_active(session, DragCompletion::Cancelled(CancelReason::NoTarget));
                 }
                 None
             }
         }
     }
 
-    /// Abort an in-flight drag from the host side (a window manager
-    /// signal, an escape hatch). If delivery already succeeded and only its
-    /// visual settle is still running, this finishes that settle without
-    /// turning the committed drop into a cancellation. No-op when neither a
-    /// drag nor a settle is active.
+    /// Abort an active world drag from the host, bypassing the bridging kill switch.
+    /// If a committed drop is only settling, finishes the settle instead of
+    /// cancelling. No-op when idle.
     pub fn cancel_drag(&self) {
-        if self.ctx.settling().is_some() {
+        if self.ctx.settling_peek() {
             let mut ctx = self.ctx;
             ctx.finish_settle();
             self.clear_world_state();
             return;
         }
         if let Some(session) = self.drag_session() {
-            self.finish_session(session, DragCompletion::Cancelled(CancelReason::User));
-        } else if self.ctx.dragging() {
+            if self.finish_session(session, DragCompletion::Cancelled(CancelReason::User)) {
+                return;
+            }
+        }
+        if self.ctx.dragging_peek() {
             self.finish_untracked(DragCompletion::Cancelled(CancelReason::User));
         }
     }
 
-    /// The key of the window the in-flight drag started in, if any - glue
-    /// uses it to tell "origin window, webview owns the events" from
-    /// "foreign window, I am the drag's eyes".
+    /// Origin window of the active drag or settle, if any (subscribing read).
+    #[must_use]
     pub fn origin_window(&self) -> Option<WindowKey> {
-        (self.ctx.dragging() || self.ctx.settling().is_some())
-            .then(|| self.active.peek().as_ref().map(|active| active.origin))
-            .flatten()
+        if !self.ctx.dragging() && self.ctx.settling().is_none() {
+            return None;
+        }
+        self.active
+            .try_read()
+            .ok()
+            .and_then(|phase| (*phase).map(WorldPhase::origin))
+    }
+
+    pub(crate) fn origin_window_peek(&self) -> Option<WindowKey> {
+        if !self.ctx.dragging_peek() && !self.ctx.settling_peek() {
+            return None;
+        }
+        self.active_phase().map(WorldPhase::origin)
     }
 }

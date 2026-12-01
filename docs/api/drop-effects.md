@@ -1,182 +1,174 @@
 # Drop effects API reference
 
-The move/copy/link vocabulary of a drop, its modifier-key resolution, and
-the model helpers that apply a completed drop to app-owned state.
+Move/copy/link drop vocabulary (`DropEffect`, `DropEffects`, `DropQuery`), modifier-key resolution
+(`effective_effect`), and app-model apply helpers.
 
-Concept guide: [docs/concepts/drop-effects.md](../concepts/drop-effects.md).
+Concept guide: [docs/concepts/drop-effects.md](../concepts/drop-effects.md). All items here are
+re-exported in the prelude; the model helpers impose no `Clone` or `PartialEq` bounds on `T`.
 
-The crate never touches your data: drops arrive as `DropOutcome` values and
-you decide what they mean. The two helpers here cover the most common
-meaning, the remove-from-source, append-to-target dance, without imposing
-bounds on your item type: no `Clone` (the payload arrives owned), no
-`PartialEq` (matching is by the key you extract). `DropEffect` and
-`effective_effect`, `DropEffects`, and `DropQuery` are re-exported from the
-prelude alongside the helpers.
+```rust,no_run
+use std::collections::HashMap;
+use dioxus::prelude::*;
+use dioxus_dnd::prelude::*;
 
-```rust,ignore
-DropZone::<Card> {
-    on_drop: move |o: DropOutcome<Card>| {
-        try_apply_clone_or_move(
-            &mut zones.write(),
-            o,
-            |c| c.id,                       // identity function
-            |mut c| { c.id = fresh_id(); c },  // clone hook, runs only on Copy
-        ).expect("target accepts only move or copy");
-    },
-    "Drop here"
+#[derive(Clone, PartialEq)]
+struct Card {
+    id: u32,
+}
+
+#[component]
+fn BoardZone() -> Element {
+    let mut zones = use_signal(HashMap::<ZoneId, Vec<Card>>::new);
+    let mut next_id = use_signal(|| 100u32);
+    rsx! {
+        DropZone::<Card> {
+            on_drop: move |o: DropOutcome<Card>| {
+                try_apply_clone_or_move(
+                    &mut zones.write(),
+                    o,
+                    |c| c.id,
+                    |mut c| {
+                        let id = *next_id.peek();
+                        next_id.set(id + 1);
+                        c.id = id;
+                        c
+                    },
+                )
+                .expect("target accepts only move or copy");
+            },
+            "Drop here"
+        }
+    }
 }
 ```
 
 ## `DropEffect`
 
-The visual and semantic effect of a drop, mirroring the HTML5
-`dropEffect`/`effectAllowed` vocabulary.
+| Variant | `as_str()` | Meaning |
+|---|---|---|
+| `Move` | `"move"` | Default; item moves from source to target. |
+| `Copy` | `"copy"` | Target receives a copy; source keeps original (Ctrl/Cmd at release). |
+| `Link` | `"link"` | Reference drop (Alt at release). |
+| `None` | `"none"` | Disabled effect; never overridden by modifiers and rejected before callbacks, hover, collision, or delivery. |
 
-| Variant | Meaning |
-|---|---|
-| `Move` | The item leaves its source and lands in the target. The default, and what most drags mean. |
-| `Copy` | The target receives a duplicate; the source keeps the original. Forced by Ctrl or Cmd held at release. |
-| `Link` | A reference-style drop, forced by Alt. Rare, but the vocabulary matches the platform convention. |
-| `None` | Advertises that the drag carries no data effect. Modifier keys never override it; the crate still delivers the outcome, so interpretation stays with your handler. |
-
-`as_str` returns the string the native `DataTransfer` API expects:
-`"move"`, `"copy"`, `"link"`, `"none"`. The drag-out sources pass it to
-`effectAllowed` when advertising a drag to other applications
-([drag-out.md](drag-out.md)).
-
-Where it appears:
-
-- The `Draggable` `effect` prop (default `Move`) sets the drag's base
-  effect ([drag-and-drop.md](drag-and-drop.md)).
-- `DropOutcome::effect` carries the resolved value to `on_drop`.
+Set base effect via `Draggable::effect` (default `Move`), read resolved effect on
+`DropOutcome::effect` ([drag-and-drop.md](drag-and-drop.md)), and advertise externally via
+`effectAllowed` ([drag-out.md](drag-out.md)).
 
 ## Target effect negotiation
 
-`DropEffects` is a compact set with `MOVE`, `COPY`, `LINK`, `STANDARD`,
-`ALL`, and `EMPTY` constants. Combine flags with `|`, intersect with `&`,
-take the complement within `STANDARD` with `!` (`!DropEffects::COPY` is
-`MOVE | LINK`), convert one `DropEffect` with `From`, or `collect()` an
-iterator of `DropEffect` values. Declare the set on a target:
+`DropEffects` is a flag set (`MOVE`, `COPY`, `LINK`, `STANDARD`, `ALL`, `EMPTY`) supporting `|`,
+`&`, `!` (complement within `STANDARD`, e.g. `!DropEffects::COPY == MOVE | LINK`),
+`From<DropEffect>`, and `collect()`.
 
-```rust,ignore
-DropZone::<Card> {
-    allowed_effects: DropEffects::MOVE | DropEffects::COPY,
-    accepts_query: move |query: DropQuery<Card>| {
-        query.source != Some(ARCHIVE) && query.pointer_kind != PointerKind::Pen
-    },
-    on_drop: move |outcome| { /* ... */ },
+```rust,no_run
+use dioxus::prelude::*;
+use dioxus_dnd::prelude::*;
+
+const ARCHIVE: ZoneId = ZoneId::new(99);
+
+#[derive(Clone, PartialEq)]
+struct Card(u32);
+
+#[component]
+fn FilteredZone() -> Element {
+    rsx! {
+        DropZone::<Card> {
+            allowed_effects: DropEffects::MOVE | DropEffects::COPY,
+            accepts_query: move |q: DropQuery<Card>| {
+                q.source != Some(ARCHIVE) && q.mode.pointer_kind() != Some(PointerKind::Pen)
+            },
+            on_drop: move |_o: DropOutcome<Card>| {},
+            "Drop here"
+        }
+    }
 }
 ```
 
-If the proposed effect is supported, it is preserved. Otherwise the target
-selects the first supported fallback in Move, Copy, Link order. `EMPTY`
-rejects the drag. `DropEffect::None` is a disabled proposal, not a selectable
-effect: it is rejected before legacy or rich acceptance callbacks, hover,
-collision, or delivery. The complete `DropQuery<T>` contains `payload`, `source`,
-`proposed_effect`, `mode`, `pointer_kind`, and `drag_id`. Highlighting,
-pointer collision, keyboard navigation, cross-window resolution, and final
-delivery all evaluate the same query.
+Supported proposed effects are preserved; unsupported ones fall back deterministically in
+`Move -> Copy -> Link` order. `EMPTY` rejects the drag; `DropEffect::None` is rejected before
+acceptance callbacks, hover, collision, or delivery. `DropQuery<T>` carries `payload`, `source`,
+`proposed_effect`, `mode` (embedding `PointerKind`), and `drag_id`, evaluated identically across
+highlights, collision, keyboard navigation, cross-window hits, and delivery.
 
 ## `effective_effect`
 
-```rust,ignore
-pub fn effective_effect(base: DropEffect, modifiers: dioxus::prelude::Modifiers) -> DropEffect
-```
+Signature: `effective_effect(base: DropEffect, modifiers: dioxus::prelude::Modifiers) -> DropEffect`
 
-Resolves the effect a drag should use given the currently held modifier
-keys, the file-manager convention:
+```rust
+use dioxus::prelude::Modifiers;
+use dioxus_dnd::prelude::*;
+
+assert_eq!(effective_effect(DropEffect::Move, Modifiers::CONTROL), DropEffect::Copy);
+assert_eq!(effective_effect(DropEffect::Move, Modifiers::ALT), DropEffect::Link);
+assert_eq!(effective_effect(DropEffect::None, Modifiers::CONTROL), DropEffect::None);
+```
 
 | Held at release | Result |
 |---|---|
 | Ctrl or Cmd (Meta) | `Copy` |
 | Alt | `Link` |
-| Ctrl and Alt together | `Copy` (Ctrl wins) |
+| Ctrl + Alt | `Copy` (Ctrl wins) |
 | Neither | `base` |
-| Anything, when `base` is `DropEffect::None` | `None` (a base of `None` is never overridden) |
+| Anything, when `base == DropEffect::None` | `None` |
 
-The library applies this for you. Pointer drags sample the held modifiers
-on every pointer event and resolve them against the `Draggable`'s base
-effect at release, just before delivery, so the state held at release wins,
-not the state at pickup. Host-side multi-window deliveries resolve the same
-function against the drag world's modifier snapshot, so a release in
-another window behaves identically. Keyboard drops skip resolution and
-deliver the base effect unchanged. The function is public for custom drag
-sources and handlers that need the same answer.
+Applied automatically at release for pointer drags (including host-side multi-window deliveries
+using the world's modifier snapshot). Keyboard drops deliver `base` unchanged.
 
-## `apply_clone_or_move` and `try_apply_clone_or_move`
+## Model helpers
 
-```rust,ignore
-pub fn apply_clone_or_move<T, K>(
-    zones: &mut HashMap<ZoneId, Vec<T>>,
-    outcome: DropOutcome<T>,
-    key: impl Fn(&T) -> K,
-    clone_item: impl FnMut(T) -> T,
-) where
-    K: PartialEq,
+- `apply_clone_or_move<T, K: PartialEq, S: BuildHasher>(zones, outcome, key, clone_item)`
+- `try_apply_clone_or_move<T, K: PartialEq, S: BuildHasher>(zones, outcome, key, clone_item)`
+  returning `Result<(), ApplyDropError>`
+- `apply_list_clone_or_move<T, K: PartialEq>(source, target, outcome, key, clone_item)`
+- `try_apply_list_clone_or_move<T, K: PartialEq>(source, target, outcome, key, clone_item)`
+  returning `Result<(), ApplyDropError>`
+
+```rust
+use std::collections::HashMap;
+use dioxus_dnd::prelude::*;
+
+#[derive(Clone, Debug, PartialEq)]
+struct Card {
+    id: u32,
+}
+
+let from = ZoneId::new(1);
+let to = ZoneId::new(2);
+let mut zones = HashMap::from([
+    (from, vec![Card { id: 1 }]),
+    (to, vec![]),
+]);
+
+let copy_drop = DropOutcome::new(Card { id: 1 }, to)
+    .with_from(Some(from))
+    .with_effect(DropEffect::Copy);
+try_apply_clone_or_move(&mut zones, copy_drop, |c| c.id, |_| Card { id: 2 }).unwrap();
+assert_eq!(zones[&from], vec![Card { id: 1 }]);
+assert_eq!(zones[&to], vec![Card { id: 2 }]);
+
+let mut src = vec![Card { id: 10 }];
+let mut dst = vec![];
+let move_drop = DropOutcome::new(Card { id: 10 }, to);
+apply_list_clone_or_move(Some(&mut src), &mut dst, move_drop, |c| c.id, |c| c);
+assert!(src.is_empty());
+assert_eq!(dst, vec![Card { id: 10 }]);
 ```
 
-Applies a drop to a `HashMap<ZoneId, Vec<T>>` model: one `Vec` per zone,
-keyed by the ids your `DropZone`s declare.
+`try_apply_list_clone_or_move` takes the same arguments as `apply_list_clone_or_move` and returns
+`Result<(), ApplyDropError>`; both `try_*` helpers reject `Link` and `None` without mutating state
+(prefer them when `allowed_effects` is not restricted to Move/Copy).
 
-| Argument | Type | What it does |
-|---|---|---|
-| `zones` | `&mut HashMap<ZoneId, Vec<T>>` | Your model. An unknown `to` zone is created on the fly rather than dropping the item on the floor. |
-| `outcome` | `DropOutcome<T>` | The drop as delivered; `from`, `to` and `effect` steer what happens. |
-| `key` | `impl Fn(&T) -> K` | The identity function. Extracts each item's key (typically an id field) so a move can find and remove the original in the source `Vec`. Matching is by this key, never `PartialEq` on the item. |
-| `clone_item` | `impl FnMut(T) -> T` | The clone hook. Runs only on `Copy`, receiving the owned payload and returning the item to append. Assign the fresh id here so the copy gets its own identity. |
+- `Move` removes **every** item in the source matching `key` and appends `outcome.payload` to the
+  target (creating an unknown `outcome.to` entry in `zones`; same-zone `from == Some(to)` moves the
+  item to the end; `from: None` / `source: None` skips removal).
+- `Copy` leaves source untouched and appends `clone_item(outcome.payload)` (assign fresh ids here).
+- `apply_*` treats any non-`Copy` effect as a move and returns `()`.
+- `*_list_clone_or_move` ignores `outcome.from` and `outcome.to`, reading only `payload` and
+  `effect`.
 
-Semantics:
+## Related references
 
-- `Move` removes the matching item from `outcome.from`, then appends the
-  payload to `outcome.to`.
-- `Copy` leaves the source alone and appends `clone_item(payload)` to the
-  target.
-- The compatibility helper preserves the 3.x contract: every non-`Copy`
-  effect follows its historical move path and the function returns `()`.
-- `try_apply_clone_or_move` has the same arguments but returns
-  `Result<(), ApplyDropError>`; `Link` and `None` are rejected without
-  mutation. Prefer it when a target has not already constrained
-  `allowed_effects` to Move/Copy.
-- Removal matches **every** item in the source whose key equals the
-  payload's key. Keys are expected to be unique within a zone; if they are
-  not, a single move prunes all of them.
-- A move where `from == Some(to)` removes and re-appends, so dropping an
-  item back onto its own zone sends it to the **end of that list**.
-- A move with `from: None` (payload from outside any zone, e.g. a palette)
-  skips removal and just appends. `from` is filled by the `Draggable`'s
-  `zone` prop; declare it or removal never runs.
-
-## `apply_list_clone_or_move` and `try_apply_list_clone_or_move`
-
-```rust,ignore
-pub fn apply_list_clone_or_move<T, K>(
-    source: Option<&mut Vec<T>>,
-    target: &mut Vec<T>,
-    outcome: DropOutcome<T>,
-    key: impl Fn(&T) -> K,
-    clone_item: impl FnMut(T) -> T,
-) where
-    K: PartialEq,
-```
-
-The two-list version applies a drop between two plain `Vec<T>`s with the same
-move/copy semantics. You choose which lists to pass, so the outcome's `from`
-and `to` fields are **ignored** here; only `payload` and `effect` are
-consulted. `try_apply_list_clone_or_move` is the checked form and returns
-`ApplyDropError` for `Link` or `None` before mutation.
-
-| Argument | Type | What it does |
-|---|---|---|
-| `source` | `Option<&mut Vec<T>>` | The list a move removes from. Pass `None` when the payload came from outside any list; removal is skipped. |
-| `target` | `&mut Vec<T>` | The list the item is appended to. |
-| `outcome` | `DropOutcome<T>` | Only `payload` and `effect` are read. |
-| `key` | `impl Fn(&T) -> K` | Identity function, as above. A move removes every source item whose key matches the payload's. |
-| `clone_item` | `impl FnMut(T) -> T` | Clone hook, as above. Runs only on `Copy`. |
-
-## Where the rest lives
-
-The full `DropOutcome` field reference and the `Draggable` and `DropZone`
-props: [drag-and-drop.md](drag-and-drop.md). `ZoneId` and the registry:
-[core.md](core.md). Advertising effects to other applications:
-[drag-out.md](drag-out.md). Cross-window modifier behavior:
-[multi-window.md](multi-window.md).
+`DropOutcome`, `Draggable`, and `DropZone`: [drag-and-drop.md](drag-and-drop.md). `ZoneId` and
+registry: [core.md](core.md). Outbound `effectAllowed`: [drag-out.md](drag-out.md). Cross-window
+modifiers: [multi-window.md](multi-window.md).

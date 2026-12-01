@@ -1,9 +1,7 @@
-//! The [`Draggable`] drag source: pointer and keyboard interaction, the
-//! pointer-capture substitute, and the hierarchical keyboard navigation
-//! that walks the zone registry.
-
+use dioxus::core::AttributeValue;
 use dioxus::html::MountedData;
 use dioxus::prelude::*;
+use futures_util::StreamExt;
 
 use std::rc::Rc;
 
@@ -13,24 +11,23 @@ use crate::core::session::DragCompletion;
 use crate::core::state::DragStart;
 use crate::core::strings::use_dnd_strings;
 use crate::core::types::{
-    effective_effect, Direction, DragId, DragMode, DragSessionId, DropEffect, Point, PointerKind,
-    Rect, TouchSense, ZoneId,
+    effective_effect, Direction, DragId, DragMode, DragSessionId, DropEffect, Point, PointerId,
+    PointerKind, Rect, Step, TouchSense, ZoneId,
 };
-use crate::core::world::{use_joined_window, WorldHit};
+use crate::core::world::use_joined_window;
 use crate::core::{
-    platform, transition_with, ActivationConstraint, ActivationPolicy, Activator, GestureEffect,
-    GestureEvent, GesturePhase, Promotion,
+    platform, transition_with, ActivationPolicy, GestureEffect, GestureEvent, GesturePhase,
+    Promotion,
 };
 
 use super::delivery::{
-    deliver_drop, drop_query, resolve_drag_hover, resolve_drag_target, DropCompletion, SettleRoute,
-    RELEASE_RECOVERY_MOVES,
+    deliver_drop, drop_query, resolve_drag_target, update_drag_hover, DropCompletion, DropDelivery,
+    SettleRoute, RELEASE_RECOVERY_MOVES,
 };
-use super::merge_style_invariant_last;
-use super::pointer::{pointer_client, primary_press, touch_style, HoldTimer};
-use super::ActivatorContext;
+use super::handle::{HandleMount, PendingActivation};
+use super::pointer::{pointer_client, primary_press, touch_style, HoldTimer, HOLD_DELAY};
+use super::{merge_style_invariant_last, take_attribute, ActivatorContext, CAPTURE_SHIELD_Z_INDEX};
 
-/// Internal: which hierarchical move an arrow key requested.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum NavKey {
     Next,
@@ -39,10 +36,7 @@ enum NavKey {
     Ascend,
 }
 
-/// Map an arrow key to a hierarchical move, honoring layout direction:
-/// horizontal arrows mirror under RTL (the WAI-ARIA tree convention), so
-/// "into" is always the arrow pointing along reading order. Pure, for
-/// testability.
+/// Mirrors horizontal arrows under RTL per the WAI-ARIA tree convention.
 fn nav_key(key: &Key, dir: Direction) -> Option<NavKey> {
     Some(match (key, dir) {
         (Key::ArrowDown, _) => NavKey::Next,
@@ -53,13 +47,24 @@ fn nav_key(key: &Key, dir: Direction) -> Option<NavKey> {
     })
 }
 
-fn keyboard_drop_points(rect: Option<Rect>) -> (Point, Point) {
-    match rect {
-        Some(r) => {
-            let client = r.center();
-            (client, client - r.origin())
+fn keyboard_drop_points(rect: Option<Rect>) -> Point {
+    rect.map_or_else(Point::default, |r| r.center())
+}
+
+fn grab_offset_from_rect(client: Point, rect: Rect, fallback: Point) -> Point {
+    if rect.is_finite() && (rect.width > 0.0 || rect.height > 0.0) {
+        client - rect.origin()
+    } else {
+        fallback
+    }
+}
+
+fn active_pointer_id(phase: GesturePhase) -> Option<PointerId> {
+    match phase {
+        GesturePhase::Pressed { pointer_id, .. } | GesturePhase::Dragging { pointer_id, .. } => {
+            Some(pointer_id)
         }
-        None => (Point::default(), Point::default()),
+        GesturePhase::Idle => None,
     }
 }
 
@@ -68,28 +73,62 @@ fn finish_pointer_source<T: Clone + 'static>(
     dnd: &mut crate::core::state::DndContext<T>,
     session: DragSessionId,
     completion: DragCompletion,
-) -> bool {
-    match membership {
-        Some(joined) => joined.world.finish_session(session, completion),
-        None if completion.dropped() => dnd.finish_source(session, true),
-        None => {
-            let DragCompletion::Cancelled(reason) = completion else {
-                unreachable!("dropped completion handled above")
-            };
-            dnd.cancel_session(session, reason)
+) {
+    match (membership, completion) {
+        (Some(joined), completion) => joined.world.finish_active(Some(session), completion),
+        (None, DragCompletion::Dropped) => {
+            let _ = dnd.finish_source(session, DragCompletion::Dropped);
         }
+        (None, DragCompletion::Cancelled(reason)) => {
+            let _ = dnd.cancel_session(session, reason);
+        }
+    }
+}
+
+/// Non-render gesture tracking fields bundled into one copy value to reset atomically.
+#[derive(Clone, Copy)]
+struct PressState {
+    kind: PointerKind,
+    offset: Point,
+    /// Measured at press time so `match_source` overlays avoid a multi-frame pop-in at pickup.
+    rect: Option<Rect>,
+    /// High-water travel distance so moving out and back in cannot revalidate a delay tolerance.
+    max_travel: f64,
+    measure_generation: u64,
+    empty_held_moves: u8,
+    mods: Modifiers,
+}
+
+impl Default for PressState {
+    fn default() -> Self {
+        Self {
+            kind: PointerKind::default(),
+            offset: Point::default(),
+            rect: None,
+            max_travel: 0.0,
+            measure_generation: 0,
+            empty_held_moves: 0,
+            mods: Modifiers::empty(),
+        }
+    }
+}
+
+impl PressState {
+    fn reset_preserving_generation(&mut self) {
+        let next_gen = self.measure_generation.wrapping_add(1);
+        *self = Self {
+            measure_generation: next_gen,
+            ..Self::default()
+        };
     }
 }
 
 /// Wraps its children in a focusable pointer/keyboard drag source and pushes
 /// `payload` into the shared context on drag start.
 ///
-/// Any extra attributes (`class`, `style`, `id`…) are forwarded to the div.
-///
-/// While this element's payload is in flight the div carries
-/// `data-dragging="true"`, and `data-disabled="true"` when `disabled` -
-/// both are *absent* otherwise, so presence-based selectors (CSS
-/// `[data-dragging]`, Tailwind `data-dragging:opacity-50`) work directly.
+/// Forwarded attributes apply to the wrapper div. Sets `data-dragging="true"`
+/// while this source's drag is in flight and `data-disabled="true"` when
+/// `disabled`; both attributes are omitted otherwise.
 #[component]
 pub fn Draggable<T: Clone + PartialEq + 'static>(
     /// The value delivered to whichever `DropZone` receives this drag.
@@ -106,18 +145,11 @@ pub fn Draggable<T: Clone + PartialEq + 'static>(
     /// Disable dragging without unmounting.
     #[props(default)]
     disabled: bool,
-    /// Movement in CSS px before a pointer press becomes a drag.
-    #[props(default = 8.0)]
-    threshold: f64,
-    /// Composable activation policy. When omitted, `threshold` retains the
-    /// 3.x distance behavior.
+    /// Composable activation policy (defaults to 8 px surface distance).
     #[props(default)]
-    activation: Option<ActivationPolicy>,
-    /// How a finger shares this element with native scrolling.
-    /// [`TouchSense::Auto`] (default) keeps vertical swipes scrolling the
-    /// page and picks up on a short hold or a sideways pull;
-    /// [`TouchSense::Immediate`] owns every touch from the first pixel.
-    /// Mouse drags are identical under both; pens follow the finger rules.
+    activation: ActivationPolicy,
+    /// Touch scroll-vs-drag policy ([`TouchSense::Auto`] default; pens follow
+    /// touch rules, mice are unaffected).
     #[props(default)]
     touch: TouchSense,
     /// Human label used in screen-reader announcements ("Picked up {label}").
@@ -126,10 +158,10 @@ pub fn Draggable<T: Clone + PartialEq + 'static>(
     /// Fired when a drag begins.
     #[props(default)]
     on_drag_start: Option<EventHandler<()>>,
-    /// Fired when the drag ends; `true` if a zone consumed the payload,
-    /// `false` if it was cancelled.
+    /// Fired when the drag ends with a [`DragCompletion`] (`Dropped` or
+    /// `Cancelled(CancelReason)`).
     #[props(default)]
-    on_drag_end: Option<EventHandler<bool>>,
+    on_drag_end: Option<EventHandler<DragCompletion>>,
     #[props(extends = div, extends = GlobalAttributes)] attributes: Vec<Attribute>,
     children: Element,
 ) -> Element {
@@ -144,7 +176,6 @@ pub fn Draggable<T: Clone + PartialEq + 'static>(
                 zone,
                 effect,
                 disabled,
-                threshold,
                 activation: activation.clone(),
                 touch,
                 label: label.clone(),
@@ -164,93 +195,85 @@ fn DraggableInstance<T: Clone + PartialEq + 'static>(
     zone: Option<ZoneId>,
     effect: DropEffect,
     disabled: bool,
-    threshold: f64,
-    activation: Option<ActivationPolicy>,
+    activation: ActivationPolicy,
     touch: TouchSense,
     label: Option<String>,
     on_drag_start: Option<EventHandler<()>>,
-    on_drag_end: Option<EventHandler<bool>>,
+    on_drag_end: Option<EventHandler<DragCompletion>>,
     attributes: Vec<Attribute>,
     children: Element,
 ) -> Element {
     let mut dnd = use_dnd::<T>();
     let registry = use_zone_registry::<T>();
     let settle_flag = try_use_context::<SettleFlag<T>>();
-    // Multi-window: when the provider joined a `DndWorld`, pointer moves
-    // and releases resolve across every joined window. `None` (the normal
-    // single-window case) leaves every path below exactly as it was.
     let membership = use_joined_window::<T>();
-    // Everything the keyboard path voices, localizable through context.
     let strings = use_dnd_strings();
-    let requested_activation = activation.unwrap_or(ActivationPolicy::surface(
-        ActivationConstraint::Distance(threshold),
-    ));
-    let activation = use_memo(use_reactive!(|requested_activation| requested_activation));
-    let activation_threshold = activation
-        .peek()
-        .constraint
-        .distance()
+
+    let is_manual_activation = activation.is_manual();
+    let uses_handle = activation.uses_handle();
+    let surface = matches!(activation, ActivationPolicy::Surface(_));
+    let activation_constraint = activation.constraint().cloned();
+    let activation_threshold = activation_constraint
+        .as_ref()
+        .and_then(|c| c.distance())
         .unwrap_or(f64::INFINITY);
-    let activation_delays = activation.peek().constraint.delays();
+    let activation_delays = activation_constraint
+        .as_ref()
+        .map(|c| c.delays())
+        .unwrap_or_default();
     let has_activation_delay = !activation_delays.is_empty();
-    let mut handle_pointer = use_signal(|| None::<i32>);
-    let mut handle_keyboard = use_signal(|| false);
-    use_context_provider(|| ActivatorContext {
-        pointer: handle_pointer,
-        keyboard: handle_keyboard,
-    });
-    // Separate clones for the two closures that need the payload.
+
+    let mut pending_activation = use_hook(|| CopyValue::new(PendingActivation::default()));
+    let handle_mount = use_hook(|| CopyValue::new(HandleMount::default()));
     let kb_payload = payload.clone();
     let pointer_payload = payload.clone();
     let attr_payload = payload.clone();
     let kb_label = label.clone();
-    // For claiming a keyboard drop's focus restoration on mount.
     let mount_payload = payload.clone();
     let mut phase = use_signal(|| GesturePhase::Idle);
-    // Generation of the pointer drag currently owned by this source. The
-    // shared completion slot carries its callback across VirtualDom/window
-    // boundaries; this local copy guards delayed measurement tasks.
-    let mut session = use_signal(|| None::<DragSessionId>);
-    // Did native pointer capture engage for the current press? When it
-    // did, events retarget to this element and no capture substitute is
-    // needed (or wanted - see the layer below).
+    // Local copy of the owned drag session; guards async measurements and teardown.
+    let mut session = use_hook(|| CopyValue::new(None::<DragSessionId>));
     let mut captured = use_signal(|| false);
-    // Consecutive empty-held moves seen mid-drag (lost-release debounce).
-    let mut empty_held_moves = use_signal(|| 0u8);
-    // Some(pid) while a touch press under `Auto` waits on its hold timer;
-    // doubles as the timer element's render condition.
-    let mut hold_pid = use_signal(|| None::<i32>);
-    // Greatest distance reached during this press. Delay tolerances describe
-    // the whole gesture, so moving out and back in must not revalidate one.
-    let mut press_max_travel = use_signal(|| 0.0_f64);
-    // The initiating press's device kind, recorded into the drag state at
-    // promotion so host-side glue can tell captured pointers from blind ones.
-    let mut press_kind = use_signal(PointerKind::default);
+    let mut hold_pid = use_signal(|| None::<PointerId>);
+    let mut press = use_hook(|| CopyValue::new(PressState::default()));
+    let mut node = use_hook(|| CopyValue::new(None::<Rc<MountedData>>));
     let mut step = move |event: GestureEvent, threshold: f64| -> GestureEffect {
-        let promotion = if touch == TouchSense::Auto && *press_kind.peek() != PointerKind::Mouse {
+        let promotion = if touch == TouchSense::Auto && press.read().kind != PointerKind::Mouse {
             Promotion::HoldOrSideways
         } else {
             Promotion::Distance
         };
-        let (next, fx) = transition_with(*phase.peek(), event, threshold, promotion);
-        phase.set(next);
-        // Any exit from Pressed retires the pending hold - the drag began,
-        // the press tapped out, or a vertical pull yielded to the scroll.
+        let previous = *phase.peek();
+        let (next, fx) = transition_with(previous, event, threshold, promotion);
+        // Skip no-op writes so unchanged `pointermove` steps do not re-render.
+        if next != previous {
+            phase.set(next);
+        }
         if hold_pid.peek().is_some() && !matches!(next, GesturePhase::Pressed { .. }) {
             hold_pid.set(None);
         }
+        // `phase` is already `Idle`, so a synchronous `lostpointercapture` from release is a no-op.
+        if matches!(next, GesturePhase::Idle) {
+            if let Some(pointer_id) = active_pointer_id(previous) {
+                let mounted = node.read().clone();
+                if let Some(n) = mounted {
+                    platform::release_pointer(&n, pointer_id);
+                }
+                if *captured.peek() {
+                    captured.set(false);
+                }
+            }
+        }
         fx
     };
-    let mut node = use_signal(|| None::<Rc<MountedData>>);
-    let mut press_offset = use_signal(Point::default);
-    // The element's rect, measured at press time - so a promotion can hand
-    // the ghost its size synchronously. Measuring at Begin instead left the
-    // `match_source` overlay blank for the measurement roundtrip (~a few
-    // frames), a visible pop-in at every pickup.
-    let mut press_rect = use_signal(|| None::<Rect>);
-    let mut press_measure_generation = use_signal(|| 0u64);
-    let mut mods = use_signal(Modifiers::empty);
+    let mut swallow_click = use_hook(|| CopyValue::new(false));
+    // Tracks focus on this element itself (not nested inputs), since `focus` does not bubble.
+    let mut has_focus = use_hook(|| CopyValue::new(false));
+    let mut cancel_watch = use_hook(|| CopyValue::new(None::<platform::CancelWatch>));
     let mut attributes = attributes;
+    let tabindex = take_attribute(&mut attributes, "tabindex").unwrap_or(AttributeValue::Int(
+        if disabled || !surface { -1 } else { 0 },
+    ));
     super::protect_attributes(
         &mut attributes,
         &[
@@ -262,49 +285,133 @@ fn DraggableInstance<T: Clone + PartialEq + 'static>(
             "onpointerup",
             "onpointercancel",
             "onlostpointercapture",
+            "onpointerleave",
+            "onclick",
+            "onfocus",
+            "onblur",
             "ontouchmove",
             "oncontextmenu",
-            "tabindex",
             "role",
             "aria-roledescription",
             "onkeydown",
+            "onfocusout",
         ],
     );
     let style = merge_style_invariant_last(
         &mut attributes,
         touch_style(touch),
-        &["touch-action", "user-select", "-webkit-user-select"],
+        &[
+            "touch-action",
+            "user-select",
+            "-webkit-user-select",
+            "-webkit-touch-callout",
+        ],
     );
 
-    // Every pointer end path (DOM, host bridge, cancel, or source unmount)
-    // consumes the same shared callback. It runs in this source runtime and
-    // resets the gesture before notifying the application.
-    let source_completion = use_callback(move |dropped: bool| {
-        let pointer_id = match *phase.peek() {
+    let source_completion = use_callback(move |result: DragCompletion| {
+        let pointer_id = phase.try_peek().ok().and_then(|p| match *p {
             GesturePhase::Dragging { pointer_id, .. } => Some(pointer_id),
             _ => None,
-        };
-        phase.set(GesturePhase::Idle);
-        session.set(None);
+        });
+        if let Ok(mut p) = phase.try_write() {
+            *p = GesturePhase::Idle;
+        }
+        if let Ok(mut s) = session.try_write() {
+            *s = None;
+        }
         if let Some(pointer_id) = pointer_id {
-            if let Some(n) = node.peek().clone() {
+            let mounted = node.try_read().ok().and_then(|n| n.clone());
+            if let Some(n) = mounted {
                 platform::release_pointer(&n, pointer_id);
             }
         }
-        captured.set(false);
-        empty_held_moves.set(0);
-        hold_pid.set(None);
-        press_max_travel.set(0.0);
-        press_rect.set(None);
-        press_measure_generation += 1;
-        press_kind.set(PointerKind::default());
-        mods.set(Modifiers::empty());
+        if let Ok(mut c) = captured.try_write() {
+            *c = false;
+        }
+        if let Ok(mut w) = cancel_watch.try_write() {
+            *w = None;
+        }
+        if let Ok(mut h) = hold_pid.try_write() {
+            *h = None;
+        }
+        if let Ok(mut p) = press.try_write() {
+            p.reset_preserving_generation();
+        }
         if let Some(h) = &on_drag_end {
-            h.call(dropped);
+            h.call(result);
         }
     });
+    let abort_pointer = use_callback(move |reason: CancelReason| {
+        let Some(pointer_id) = active_pointer_id(*phase.peek()) else {
+            return;
+        };
+        let mounted = node.read().clone();
+        if let Some(n) = mounted {
+            platform::release_pointer(&n, pointer_id);
+        }
+        if step(GestureEvent::Cancel, activation_threshold) == GestureEffect::Abort {
+            // Snapshot before finishing so the read guard drops before `source_completion` writes `session`.
+            let cancelled = *session.read();
+            if let Some(id) = cancelled {
+                finish_pointer_source(membership, &mut dnd, id, DragCompletion::Cancelled(reason));
+            }
+        }
+    });
+    // Window listeners run outside the Dioxus runtime and forward reasons here.
+    let cancels = use_coroutine(
+        move |mut reasons: UnboundedReceiver<CancelReason>| async move {
+            while let Some(reason) = reasons.next().await {
+                abort_pointer.call(reason);
+            }
+        },
+    );
+    let cancel_keyboard_drag = use_callback({
+        let strings = strings.clone();
+        move |reason: CancelReason| {
+            if !dnd.alive()
+                || !dnd.dragging_peek()
+                || dnd.mode_peek() != DragMode::Keyboard
+                || dnd.drag_id_peek() != Some(drag_id)
+            {
+                return;
+            }
+            let active_session = session.try_read().ok().and_then(|s| *s);
+            let completion = DragCompletion::Cancelled(reason);
+            match membership {
+                Some(joined) => {
+                    joined.world.finish_active(active_session, completion);
+                    if active_session.is_none() {
+                        if let Some(h) = &on_drag_end {
+                            h.call(completion);
+                        }
+                    }
+                }
+                None => match active_session {
+                    Some(id) => {
+                        let _ = dnd.cancel_session(id, reason);
+                    }
+                    None => {
+                        dnd.cancel_with_reason(reason);
+                        if let Some(h) = &on_drag_end {
+                            h.call(completion);
+                        }
+                    }
+                },
+            }
+            dnd.announce((strings.cancelled)());
+        }
+    });
+    let mut activator_ctx = use_context_provider(|| ActivatorContext {
+        pending: pending_activation,
+        mount: handle_mount,
+        cancel: cancel_keyboard_drag,
+    });
     use_drop(move || {
-        let Some(id) = *session.peek() else {
+        if !dnd.alive() {
+            return;
+        }
+        cancel_keyboard_drag.call(CancelReason::SourceUnmounted);
+        let Some(id) = session.try_read().ok().and_then(|s| *s) else {
             return;
         };
         finish_pointer_source(
@@ -314,31 +421,58 @@ fn DraggableInstance<T: Clone + PartialEq + 'static>(
             DragCompletion::Cancelled(CancelReason::SourceUnmounted),
         );
     });
+    use_effect(use_reactive!(|disabled| {
+        if disabled {
+            if *pending_activation.read() == PendingActivation::Keyboard {
+                pending_activation.set(PendingActivation::None);
+            }
+            let active_session = session.try_read().ok().and_then(|s| *s);
+            if let Some(id) = active_session {
+                if dnd.alive() && dnd.is_session(id) && dnd.mode_peek() == DragMode::Keyboard {
+                    finish_pointer_source(
+                        membership,
+                        &mut dnd,
+                        id,
+                        DragCompletion::Cancelled(CancelReason::User),
+                    );
+                }
+            }
+        }
+    }));
 
-    // Begin is reachable from two places - a pointer-move promotion and the
-    // hold timer's alarm - so the sequence lives in one callback.
     let begin_drag = use_callback(move |at: Point| {
-        let source_rect = *press_rect.peek();
+        let press_snapshot = *press.read();
         let id = dnd.start_tracked_with_metadata(
             drag_id,
             DragStart::new(pointer_payload.clone(), at)
                 .with_source(zone)
-                .with_grab(*press_offset.peek())
+                .with_grab(press_snapshot.offset)
                 .with_effect(effect)
-                .with_pointer_kind(*press_kind.peek())
-                .with_source_rect(source_rect),
+                .with_pointer_kind(press_snapshot.kind)
+                .with_source_rect(press_snapshot.rect),
             source_completion,
         );
         if !dnd.is_session(id) {
             return;
         }
-        dnd.set_proposed_effect(effective_effect(effect, *mods.peek()));
+        dnd.set_proposed_effect(effective_effect(effect, press_snapshot.mods));
         session.set(Some(id));
-        // Dress a size-matched ghost immediately from the press-time
-        // measurement; fall back to measuring now only if the press's
-        // measurement hasn't landed yet (a press promoted within a frame).
-        if source_rect.is_none() {
-            if let Some(m) = node.peek().clone() {
+        // Mouse/pen drags fire a trailing `click` on release; touch does not.
+        if press_snapshot.kind != PointerKind::Touch {
+            swallow_click.set(true);
+        }
+        // Capture mouse only on promotion so plain child clicks/double-clicks are not redirected.
+        let mounted = node.read().clone();
+        let already_captured = *captured.peek();
+        if let (GesturePhase::Dragging { pointer_id, .. }, Some(n), false) =
+            (*phase.peek(), mounted, already_captured)
+        {
+            captured.set(platform::capture_pointer(&n, pointer_id));
+        }
+        cancel_watch.set(Some(platform::watch_for_cancel(cancels.tx())));
+        if press_snapshot.rect.is_none() {
+            let mounted = node.read().clone();
+            if let Some(m) = mounted {
                 let mut dnd = dnd;
                 spawn(async move {
                     if let Ok(r) = m.get_client_rect().await {
@@ -354,12 +488,10 @@ fn DraggableInstance<T: Clone + PartialEq + 'static>(
                 });
             }
         }
-        // A world drag anchors its coordinates to this window and needs
-        // every joined window's rects fresh, not just this one's.
         match membership {
             Some(j) => {
                 j.world.begin_from(j.key);
-                j.world.update_modifiers(*mods.peek());
+                j.world.update_modifiers(press_snapshot.mods);
                 j.world.refresh_all_rects();
             }
             None => registry.refresh_rects(),
@@ -369,19 +501,14 @@ fn DraggableInstance<T: Clone + PartialEq + 'static>(
         }
     });
 
-    let mut deliver_to = move |target: ZoneId, point: Point, effect: DropEffect| -> bool {
-        // Delivery may synchronously finish the source and run
-        // `source_completion`, which clears this signal. Snapshot the token so
-        // no `peek` guard remains borrowed across that callback boundary.
-        let active_session = *session.peek();
+    let mut deliver_to = move |target: ZoneId, point: Point, effect: DropEffect| -> DropDelivery {
+        // Snapshot before `deliver_drop`, which may synchronously run `source_completion` and write `session`.
+        let active_session = *session.read();
         match membership {
             Some(joined) => deliver_drop(
                 registry,
                 &mut dnd,
-                SettleRoute {
-                    flag: settle_flag,
-                    owner: Some((&joined.world, joined.key)),
-                },
+                SettleRoute::world(settle_flag, &joined.world, joined.key),
                 DropCompletion::World {
                     world: &joined.world,
                     session: active_session,
@@ -393,10 +520,7 @@ fn DraggableInstance<T: Clone + PartialEq + 'static>(
             None => deliver_drop(
                 registry,
                 &mut dnd,
-                SettleRoute {
-                    flag: settle_flag,
-                    owner: None,
-                },
+                SettleRoute::local(settle_flag),
                 match active_session {
                     Some(session) => DropCompletion::Local(session),
                     None => DropCompletion::None,
@@ -409,29 +533,20 @@ fn DraggableInstance<T: Clone + PartialEq + 'static>(
     };
 
     let mut finish_drop = move |point: Point| {
-        let Some(id) = *session.peek() else {
+        let Some(id) = *session.read() else {
             return;
         };
         dnd.update_pointer(point);
         if !dnd.is_session(id) {
             return;
         }
+        let current_mods = press.read().mods;
         if let Some(joined) = membership {
-            // Record an authoritative release point even when no final move
-            // preceded it. Receiver intent and settle anchoring consume the
-            // global projection updated by this lookup.
-            let _ = joined.zone_under(point);
-            joined.world.update_modifiers(*mods.peek());
+            joined.sync_global_pointer(point);
+            joined.world.update_modifiers(current_mods);
         }
-        let effect = effective_effect(effect, *mods.peek());
+        let effect = effective_effect(effect, current_mods);
         dnd.set_proposed_effect(effect);
-        // A release the world resolves into a FOREIGN window delivers
-        // there: that window's registry and settle flag, coordinates in
-        // its client px (including its own 48px snap, in its own CSS px).
-        // Own-window and unresolved releases (no geometry, outside every
-        // window) fall through to the classic path below, so
-        // single-window behavior is untouched - origin-window snap
-        // included.
         if let Some(j) = membership {
             if let Some((rec, local)) = j.foreign_window_under(point) {
                 let mut dnd = dnd;
@@ -439,11 +554,8 @@ fn DraggableInstance<T: Clone + PartialEq + 'static>(
                     if !dnd.is_session(id) || !j.world.is_drag_session(id) {
                         return;
                     }
-                    // Resolve exact cached hits through the acceptance-aware
-                    // path so a rejecting later registry record falls through.
-                    // Only a miss pays for a fresh measurement + 48px snap.
                     let query = dnd
-                        .payload()
+                        .payload_peek()
                         .map(|payload| drop_query(&dnd, payload, effect));
                     let mut target = query.as_ref().and_then(|query| {
                         rec.registry
@@ -456,7 +568,7 @@ fn DraggableInstance<T: Clone + PartialEq + 'static>(
                             return;
                         }
                         let query = dnd
-                            .payload()
+                            .payload_peek()
                             .map(|payload| drop_query(&dnd, payload, effect));
                         target = query.as_ref().and_then(|query| {
                             rec.registry
@@ -472,15 +584,12 @@ fn DraggableInstance<T: Clone + PartialEq + 'static>(
                     if !dnd.is_session(id) || !j.world.is_drag_session(id) {
                         return;
                     }
-                    let dropped = target
+                    let delivery = target
                         .map(|t| {
                             deliver_drop(
                                 rec.registry,
                                 &mut dnd,
-                                SettleRoute {
-                                    flag: Some(rec.settle),
-                                    owner: Some((&j.world, rec.key)),
-                                },
+                                SettleRoute::world(Some(rec.settle), &j.world, rec.key),
                                 DropCompletion::World {
                                     world: &j.world,
                                     session: Some(id),
@@ -490,8 +599,8 @@ fn DraggableInstance<T: Clone + PartialEq + 'static>(
                                 effect,
                             )
                         })
-                        .unwrap_or(false);
-                    if !dropped {
+                        .unwrap_or(DropDelivery::Rejected);
+                    if delivery == DropDelivery::Rejected {
                         finish_pointer_source(
                             Some(j),
                             &mut dnd,
@@ -505,7 +614,7 @@ fn DraggableInstance<T: Clone + PartialEq + 'static>(
         }
         let cached_target = resolve_drag_target(registry, &dnd, point, effect, 0.0);
         if let Some(target) = cached_target {
-            if deliver_to(target, point, effect) {
+            if deliver_to(target, point, effect) != DropDelivery::Rejected {
                 return;
             }
         }
@@ -523,11 +632,11 @@ fn DraggableInstance<T: Clone + PartialEq + 'static>(
                 effect,
                 registry.release_policy().recovery_radius,
             );
-            let dropped = match target {
+            let delivery = match target {
                 Some(t) => deliver_to(t, point, effect),
-                None => false,
+                None => DropDelivery::Rejected,
             };
-            if !dropped {
+            if delivery == DropDelivery::Rejected {
                 finish_pointer_source(
                     membership,
                     &mut dnd,
@@ -550,47 +659,51 @@ fn DraggableInstance<T: Clone + PartialEq + 'static>(
             onmounted: move |evt: Event<MountedData>| {
                 let m: Rc<MountedData> = evt.data();
                 node.set(Some(m.clone()));
-                // Focus continuity for keyboard drops: if this mount IS the
-                // just-dropped payload landing in its new place, take the
-                // focus the browser dropped when the source unmounted.
                 if !disabled && dnd.claim_refocus(&mount_payload) {
-                    spawn(async move {
-                        let _ = m.set_focus(true).await;
-                    });
+                    if uses_handle {
+                        activator_ctx.focus_or_defer();
+                    } else {
+                        spawn(async move {
+                            let _ = m.set_focus(true).await;
+                        });
+                    }
                 }
             },
             onpointerdown: move |evt: PointerEvent| {
-                let handle_match = *handle_pointer.peek() == Some(evt.pointer_id());
-                // Consume the one-event capability even when this press is
-                // disabled or non-primary. A rejected handle event must not
-                // authorize a later mouse press that reuses the pointer id.
-                handle_pointer.set(None);
-                if disabled || !primary_press(&evt) {
+                let pid = PointerId(evt.pointer_id());
+                let handle_match = *pending_activation.read() == PendingActivation::Pointer(pid);
+                // Always consume the handle token before early returns so a rejected
+                // press cannot authorize a later mouse press reusing the same pointer id.
+                if *pending_activation.read() != PendingActivation::None {
+                    pending_activation.set(PendingActivation::None);
+                }
+                let kind = PointerKind::from_pointer_type(&evt.pointer_type());
+                if !primary_press(&evt) {
+                    // Second touch finger during a touch gesture is a pinch; cancel and yield to page.
+                    let gesture = *phase.peek();
+                    if gesture != GesturePhase::Idle
+                        && active_pointer_id(gesture) != Some(pid)
+                        && press.read().kind == PointerKind::Touch
+                        && kind == PointerKind::Touch
+                    {
+                        abort_pointer.call(CancelReason::PointerCancelled);
+                    }
                     return;
                 }
-                if activation.peek().constraint.is_manual()
-                    || matches!(activation.peek().activator, Activator::Manual)
-                    || (matches!(activation.peek().activator, Activator::Handle) && !handle_match)
-                {
+                swallow_click.set(false);
+                if disabled || is_manual_activation || (uses_handle && !handle_match) {
                     return;
                 }
-                // A prior release may still be awaiting its async snap
-                // measurement; its Up already moved the machine out of
-                // Dragging, so retire that stale generation before the
-                // machine sees a new Down. Gated on the phase: a session
-                // with the machine still in Dragging is a LIVE drag, and a
-                // second primary press (a mouse click during a touch drag,
-                // a pen tap during a mouse drag) must not steal it -
-                // (Dragging, Down) is deliberately inert.
+                // Recover from a stale `Dragging` phase (e.g. untracked end); `(Dragging, Down)` is inert.
+                if !dnd.dragging_peek() && matches!(*phase.peek(), GesturePhase::Dragging { .. }) {
+                    let _ = step(GestureEvent::Cancel, activation_threshold);
+                }
+                // Retire any prior session still awaiting async release measurement,
+                // without letting a second primary device steal a live `Dragging` session.
                 if !matches!(*phase.peek(), GesturePhase::Dragging { .. }) {
-                    // Copy out of the peek BEFORE finishing: an `if let` on
-                    // `*session.peek()` keeps the read guard alive through
-                    // the body (edition 2021 scrutinee temporaries), and
-                    // `finish_pointer_source` synchronously runs the
-                    // completion callback, whose `session.set(None)` then
-                    // aborts the process from an unwind-proof Win32 callback
-                    // (AlreadyBorrowed; observed live on Windows 11).
-                    let stale = *session.peek();
+                    // Bind outside `if let` (edition 2021 keeps scrutinee temporaries alive);
+                    // `finish_pointer_source` synchronously runs `source_completion` -> `session.set(None)` (AlreadyBorrowed).
+                    let stale = *session.read();
                     if let Some(id) = stale {
                         finish_pointer_source(
                             membership,
@@ -600,63 +713,93 @@ fn DraggableInstance<T: Clone + PartialEq + 'static>(
                         );
                     }
                 }
-                empty_held_moves.set(0);
-                press_max_travel.set(0.0);
-                mods.set(evt.modifiers());
-                // Suppress the press's default actions - the same line the
-                // sortable rows carry. The one that matters: `tabindex=0`
-                // makes this div mouse-focusable as a browser side effect,
-                // and that stray focus outlives the drop (the model mutates,
-                // nodes get reused, and the ring can surface on an unrelated
-                // item). Keyboard focus via Tab is untouched, and clicks
-                // on inner controls still fire (`click` is not a
-                // compatibility mouse event).
+                // Ignore concurrent pointers before mutating press state or pointer capture.
+                if !matches!(*phase.peek(), GesturePhase::Idle) {
+                    return;
+                }
+                // Prevent `tabindex=0` from taking mouse focus (which lingers on reused
+                // nodes after drop); Tab focus and inner `click` events still fire.
                 evt.prevent_default();
                 evt.stop_propagation();
-                captured.set(match node.peek().clone() {
-                    Some(n) => platform::capture_pointer(&n, evt.pointer_id()),
-                    None => false,
+                // Defer mouse capture until drag promotion/leave so child clicks work;
+                // capture touch/pen immediately while implicit capture is pending.
+                let mounted = node.read().clone();
+                captured.set(match (kind, mounted.as_ref()) {
+                    (PointerKind::Mouse, _) | (_, None) => false,
+                    (_, Some(n)) => platform::capture_pointer(n, pid),
                 });
-                let o = evt.element_coordinates();
-                press_offset.set(Point::new(o.x, o.y));
-                press_kind.set(PointerKind::from_pointer_type(&evt.pointer_type()));
-                // Measure at press so a later promotion can size the ghost
-                // without waiting on a roundtrip (see `press_rect`).
-                press_rect.set(None);
-                press_measure_generation += 1;
-                let measurement_generation = *press_measure_generation.peek();
-                if let Some(m) = node.peek().clone() {
-                    spawn(async move {
-                        if let Ok(r) = m.get_client_rect().await {
-                            if *press_measure_generation.peek() != measurement_generation {
-                                return;
-                            }
-                            press_rect.set(Some(Rect::new(
-                                r.origin.x,
-                                r.origin.y,
-                                r.size.width,
-                                r.size.height,
-                            )));
+                let client_at = pointer_client(&evt);
+                let fallback_offset = {
+                    let o = evt.element_coordinates();
+                    Point::new(o.x, o.y)
+                };
+                // Measure the wrapper so `press.offset` is relative to this `Draggable`,
+                // not whichever nested child (`event.target`) received `pointerdown`.
+                let measurement_generation = {
+                    let mut p = press.write();
+                    p.measure_generation = p.measure_generation.wrapping_add(1);
+                    p.kind = kind;
+                    p.max_travel = 0.0;
+                    p.empty_held_moves = 0;
+                    p.mods = evt.modifiers();
+                    p.measure_generation
+                };
+                if let Some(m) = mounted {
+                    if let Some(rect) = platform::client_rect(&m) {
+                        let mut p = press.write();
+                        p.rect = Some(rect);
+                        p.offset = grab_offset_from_rect(client_at, rect, fallback_offset);
+                    } else {
+                        {
+                            let mut p = press.write();
+                            p.rect = None;
+                            p.offset = fallback_offset;
                         }
-                    });
+                        let mut dnd = dnd;
+                        spawn(async move {
+                            if let Ok(r) = m.get_client_rect().await {
+                                if !press
+                                    .try_read()
+                                    .is_ok_and(|p| p.measure_generation == measurement_generation)
+                                {
+                                    return;
+                                }
+                                let rect = Rect::new(
+                                    r.origin.x,
+                                    r.origin.y,
+                                    r.size.width,
+                                    r.size.height,
+                                );
+                                let grab = grab_offset_from_rect(client_at, rect, fallback_offset);
+                                {
+                                    let Ok(mut p) = press.try_write() else {
+                                        return;
+                                    };
+                                    p.rect = Some(rect);
+                                    p.offset = grab;
+                                }
+                                let active_id = session.try_read().ok().and_then(|s| *s);
+                                if let Some(active_id) = active_id {
+                                    if dnd.alive() && dnd.is_session(active_id) {
+                                        dnd.set_source_rect(Some(rect));
+                                        dnd.set_grab(grab);
+                                    }
+                                }
+                            }
+                        });
+                    }
+                } else {
+                    let mut p = press.write();
+                    p.rect = None;
+                    p.offset = fallback_offset;
                 }
-                // Defense in depth: tracked completion resets the source
-                // immediately for host-ended drags. If custom integration
-                // bypassed that path, do not let a stale Dragging phase eat
-                // this press ((Dragging, Down) is deliberately inert).
-                if !dnd.dragging() && matches!(*phase.peek(), GesturePhase::Dragging { .. }) {
-                    let _ = step(GestureEvent::Cancel, activation_threshold);
-                }
-                let pid = evt.pointer_id();
                 let _ = step(
-                    GestureEvent::Down { at: pointer_client(&evt), pointer_id: pid },
+                    GestureEvent::Down { at: client_at, pointer_id: pid },
                     activation_threshold,
                 );
-                // Arm the long-press clock: fingers (and pens) under `Auto`
-                // promote on hold-or-sideways; mice promote on travel alone.
                 let legacy_touch_hold = !has_activation_delay
                     && touch == TouchSense::Auto
-                    && evt.pointer_type() != "mouse";
+                    && kind != PointerKind::Mouse;
                 if (has_activation_delay || legacy_touch_hold)
                     && matches!(*phase.peek(), GesturePhase::Pressed { pointer_id, .. } if pointer_id == pid)
                 {
@@ -664,110 +807,95 @@ fn DraggableInstance<T: Clone + PartialEq + 'static>(
                 }
             },
             onpointermove: move |evt: PointerEvent| {
+                let current_phase = *phase.peek();
+                let Some(owner_pid) = active_pointer_id(current_phase) else {
+                    return;
+                };
+                let pid = PointerId(evt.pointer_id());
+                if pid != owner_pid {
+                    return;
+                }
                 let at = pointer_client(&evt);
-                if let GesturePhase::Pressed { origin, pointer_id } = *phase.peek() {
-                    if pointer_id == evt.pointer_id() {
-                        let delta = at - origin;
-                        let travel = delta.x.hypot(delta.y);
-                        if travel > *press_max_travel.peek() {
-                            press_max_travel.set(travel);
+                if let GesturePhase::Pressed { origin, .. } = current_phase {
+                    let travel = origin.distance_to(at);
+                    let max_travel = {
+                        let current_max = press.read().max_travel;
+                        if travel > current_max {
+                            press.write().max_travel = travel;
+                            travel
+                        } else {
+                            current_max
                         }
-                        if activation
-                            .peek()
-                            .constraint
-                            .exceeded_delay_tolerance(*press_max_travel.peek(), 0.0)
-                        {
+                    };
+                    if let Some(constraint) = &activation_constraint {
+                        if constraint.exceeded_delay_tolerance(max_travel, 0.0) {
                             hold_pid.set(None);
-                            if activation.peek().constraint.distance().is_none() {
+                            if constraint.distance().is_none() {
                                 let _ = step(GestureEvent::Cancel, activation_threshold);
                                 return;
                             }
                         }
                     }
                 }
-                mods.set(evt.modifiers());
-                if let Some(joined) = membership {
-                    joined.world.update_modifiers(evt.modifiers());
+                let current_mods = evt.modifiers();
+                if press.read().mods != current_mods {
+                    press.write().mods = current_mods;
                 }
-                // Lost-release recovery, debounced: only a RUN of empty-
-                // held moves is believed (see RELEASE_RECOVERY_MOVES).
+                if let Some(joined) = membership {
+                    joined.world.update_modifiers(current_mods);
+                }
                 let released = if matches!(*phase.peek(), GesturePhase::Dragging { .. })
                     && evt.held_buttons().is_empty()
                 {
-                    let streak = empty_held_moves.peek().saturating_add(1);
-                    empty_held_moves.set(streak);
+                    let streak = press.read().empty_held_moves.saturating_add(1);
+                    press.write().empty_held_moves = streak;
                     streak >= RELEASE_RECOVERY_MOVES
                 } else {
-                    if *empty_held_moves.peek() != 0 {
-                        empty_held_moves.set(0);
+                    if press.read().empty_held_moves != 0 {
+                        press.write().empty_held_moves = 0;
                     }
                     false
                 };
                 let event = if released {
-                    if let Some(n) = node.peek().clone() {
-                        platform::release_pointer(&n, evt.pointer_id());
-                    }
-                    GestureEvent::Up { at, pointer_id: evt.pointer_id() }
+                    GestureEvent::Up { at, pointer_id: pid }
                 } else {
-                    GestureEvent::Move { at, pointer_id: evt.pointer_id() }
+                    GestureEvent::Move { at, pointer_id: pid }
                 };
                 match step(event, activation_threshold) {
                     GestureEffect::Begin { at, .. } => begin_drag.call(at),
                     GestureEffect::Track { at } => {
-                        let Some(id) = *session.peek() else {
+                        let Some(id) = *session.read() else {
                             return;
                         };
                         dnd.update_pointer(at);
                         if !dnd.is_session(id) {
                             return;
                         }
-                        let proposed = effective_effect(effect, *mods.peek());
+                        let proposed = effective_effect(effect, current_mods);
                         dnd.set_proposed_effect(proposed);
-                        let query = dnd
-                            .payload()
-                            .map(|payload| drop_query(&dnd, payload, proposed));
-                        // World-resolved hits are authoritative even when
-                        // zoneless: a foreign window IN FRONT of one of our
-                        // zones must not let the covered zone light up.
-                        match membership {
-                            Some(joined) => match query
-                                .as_ref()
-                                .map(|query| joined.zone_under_query(at, query))
-                                .unwrap_or(WorldHit::Unresolved)
-                            {
-                                WorldHit::Zone(location) => joined.enter(location),
-                                WorldHit::Window => joined.clear_hover(),
-                                WorldHit::Unresolved => match resolve_drag_hover(
-                                    registry, &dnd, at, proposed,
-                                ) {
-                                    Some(zone) => joined.enter(joined.location(zone)),
-                                    None => joined.clear_hover(),
-                                },
-                            },
-                            None => match resolve_drag_hover(registry, &dnd, at, proposed) {
-                                Some(zone) => dnd.enter(zone),
-                                None => {
-                                    if let Some(over) = dnd.over() {
-                                        dnd.leave(over);
-                                    }
-                                }
-                            },
-                        }
+                        update_drag_hover(registry, &mut dnd, membership, at, proposed);
                     }
                     GestureEffect::Drop { at: point } => finish_drop(point),
                     _ => {}
                 }
             },
             onpointerup: move |evt: PointerEvent| {
-                if let Some(n) = node.peek().clone() {
-                    platform::release_pointer(&n, evt.pointer_id());
+                let Some(owner_pid) = active_pointer_id(*phase.peek()) else {
+                    return;
+                };
+                let pid = PointerId(evt.pointer_id());
+                if pid != owner_pid {
+                    return;
                 }
-                mods.set(evt.modifiers());
+                let current_mods = evt.modifiers();
+                if press.read().mods != current_mods {
+                    press.write().mods = current_mods;
+                }
                 if let Some(joined) = membership {
-                    joined.world.update_modifiers(evt.modifiers());
+                    joined.world.update_modifiers(current_mods);
                 }
                 let GestureEffect::Drop { at: point } = step(
-                    GestureEvent::Up { at: pointer_client(&evt), pointer_id: evt.pointer_id() },
+                    GestureEvent::Up { at: pointer_client(&evt), pointer_id: pid },
                     activation_threshold,
                 ) else {
                     return;
@@ -775,101 +903,121 @@ fn DraggableInstance<T: Clone + PartialEq + 'static>(
                 finish_drop(point);
             },
             onpointercancel: move |evt: PointerEvent| {
-                if let Some(n) = node.peek().clone() {
-                    platform::release_pointer(&n, evt.pointer_id());
+                if active_pointer_id(*phase.peek()) == Some(PointerId(evt.pointer_id())) {
+                    abort_pointer.call(CancelReason::PointerCancelled);
                 }
-                if step(GestureEvent::Cancel, activation_threshold) == GestureEffect::Abort {
-                    // Copied out of the peek before finishing - same borrow
-                    // discipline as the pointerdown retire above.
-                    let cancelled = *session.peek();
-                    if let Some(id) = cancelled {
-                        finish_pointer_source(
-                            membership,
-                            &mut dnd,
-                            id,
-                            DragCompletion::Cancelled(CancelReason::PointerCancelled),
-                        );
+            },
+            onlostpointercapture: move |evt: PointerEvent| {
+                if active_pointer_id(*phase.peek()) == Some(PointerId(evt.pointer_id())) {
+                    abort_pointer.call(CancelReason::PointerCancelled);
+                }
+            },
+            // Capture on early leave so moves/release still arrive; if capture fails,
+            // cancel so a later hover cannot start a drag with no button held.
+            onpointerleave: move |evt: PointerEvent| {
+                if let GesturePhase::Pressed { pointer_id, .. } = *phase.peek() {
+                    if pointer_id == PointerId(evt.pointer_id()) && !*captured.peek() {
+                        let mounted = node.read().clone();
+                        let held =
+                            mounted.is_some_and(|n| platform::capture_pointer(&n, pointer_id));
+                        if held {
+                            captured.set(true);
+                        } else {
+                            let _ = step(GestureEvent::Cancel, activation_threshold);
+                        }
                     }
                 }
             },
-            onlostpointercapture: move |_| {
-                if step(GestureEvent::Cancel, activation_threshold) == GestureEffect::Abort {
-                    // Copied out of the peek before finishing - same borrow
-                    // discipline as the pointerdown retire above.
-                    let lost = *session.peek();
-                    if let Some(id) = lost {
-                        finish_pointer_source(
-                            membership,
-                            &mut dnd,
-                            id,
-                            DragCompletion::Cancelled(CancelReason::PointerCancelled),
-                        );
-                    }
+            onclick: move |evt: MouseEvent| {
+                if *swallow_click.read() {
+                    swallow_click.set(false);
+                    evt.prevent_default();
+                    evt.stop_propagation();
                 }
             },
-            // A promoted drag owns the touch: cancel its moves so the
-            // browser can't start a pan mid-drag. (`touch-action` is only
-            // consulted at gesture start, so `pan-y` alone can't do this.)
-            // dioxus-web's delegated listener is non-passive - see the
-            // touch-sensor browser spec.
+            onfocus: move |_| has_focus.set(true),
+            onblur: move |_| {
+                has_focus.set(false);
+                cancel_keyboard_drag.call(CancelReason::User);
+            },
+            // `touch-action` is only checked at gesture start; `prevent_default()` on
+            // non-passive `touchmove` keeps the browser from starting a pan mid-drag.
             ontouchmove: move |evt: TouchEvent| {
+                if evt.touches().len() > 1 {
+                    if *phase.peek() != GesturePhase::Idle
+                        && press.read().kind == PointerKind::Touch
+                    {
+                        abort_pointer.call(CancelReason::PointerCancelled);
+                    }
+                    return;
+                }
                 if matches!(*phase.peek(), GesturePhase::Dragging { .. }) {
                     evt.prevent_default();
                 }
             },
-            // Android pops a context menu on touch long-press (the iOS
-            // callout is already off via touch_style); mid-gesture that
-            // would tear the hold or the drag. Idle presses keep the menu.
+            // Suppress Android's long-press context menu during an active gesture.
             oncontextmenu: move |evt: Event<MouseData>| {
                 if !matches!(*phase.peek(), GesturePhase::Idle) {
                     evt.prevent_default();
                 }
             },
             // --- keyboard interaction ---------------------------------
-            // Space/Enter picks the item up, arrow keys cycle acceptable
-            // zones, Space/Enter drops, Escape cancels. Announcements go
-            // through the context; render `a11y::LiveRegion` to voice them.
-            tabindex: if disabled || !matches!(activation.peek().activator, Activator::Surface) { -1_i64 } else { 0 },
-            role: if matches!(activation.peek().activator, Activator::Surface) { Some("button") } else { None },
-            aria_roledescription: "draggable",
+            tabindex,
+            role: if surface { Some("button") } else { None },
+            aria_roledescription: if surface { Some("draggable") } else { None },
             onkeydown: move |evt: KeyboardEvent| {
-                if disabled {
+                // Disarm stale pointer click suppression so Enter/Space on inner buttons still clicks.
+                if *swallow_click.read() {
+                    swallow_click.set(false);
+                }
+                let from_handle = *pending_activation.read() == PendingActivation::Keyboard;
+                if from_handle {
+                    pending_activation.set(PendingActivation::None);
+                }
+                if disabled || evt.is_composing() || !evt.default_action_enabled() {
                     return;
                 }
-                let from_handle = *handle_keyboard.peek();
-                handle_keyboard.set(false);
-                if activation.peek().constraint.is_manual()
-                    || matches!(activation.peek().activator, Activator::Manual)
-                    || (matches!(activation.peek().activator, Activator::Handle) && !from_handle)
-                {
+                if is_manual_activation || (uses_handle && !from_handle) {
+                    return;
+                }
+                if !from_handle && !*has_focus.read() {
                     return;
                 }
                 let registry = registry;
                 let key = evt.key();
-                let is_activate = matches!(key, Key::Enter)
-                    || matches!(&key, Key::Character(c) if c == " ");
-                let kb_drag = dnd.dragging() && dnd.mode() == DragMode::Keyboard;
-
-                if !dnd.dragging() && is_activate {
+                let is_activate = crate::a11y::is_activation_key(&key);
+                // Ignore key-repeat so holding Enter/Space cannot pick up and immediately drop.
+                if is_activate && evt.is_auto_repeating() {
                     evt.prevent_default();
-                    dnd.start_with_id(
+                    return;
+                }
+                let kb_drag = dnd.dragging_peek()
+                    && dnd.mode_peek() == DragMode::Keyboard
+                    && dnd.drag_id_peek() == Some(drag_id);
+
+                if !dnd.dragging_peek() && is_activate {
+                    evt.prevent_default();
+                    evt.stop_propagation();
+                    let id = dnd.start_tracked_with_metadata(
                         drag_id,
                         DragStart::new(kb_payload.clone(), Point::default())
                             .with_source(zone)
                             .with_effect(effect)
                             .with_mode(DragMode::Keyboard),
+                        source_completion,
                     );
-                    if !dnd.dragging()
-                        || dnd.drag_id() != Some(drag_id)
-                        || dnd.mode() != DragMode::Keyboard
+                    if !dnd.is_session(id)
+                        || !dnd.dragging_peek()
+                        || dnd.drag_id_peek() != Some(drag_id)
+                        || dnd.mode_peek() != DragMode::Keyboard
                     {
                         return;
                     }
+                    session.set(Some(id));
                     if let Some(joined) = membership {
                         joined.world.begin_from(joined.key);
                     }
-                    // Measure zones so arrow-key order can follow visual
-                    // (top-to-bottom, left-to-right) layout.
+                    // Refresh rects so arrow-key order follows visual layout.
                     registry.refresh_rects();
                     let name = kb_label.clone().unwrap_or_else(|| (strings.item)());
                     dnd.announce((strings.picked_up)(&name));
@@ -883,26 +1031,23 @@ fn DraggableInstance<T: Clone + PartialEq + 'static>(
                     return;
                 }
 
-                // Hierarchical navigation (WAI-ARIA tree convention):
-                // Up/Down cycle siblings at the current level; the arrow
-                // along reading order descends into the hovered zone's
-                // children; the opposite one ascends to its parent (both
-                // mirror under RTL). In flat apps (no nesting) they fall
-                // back to next/previous, preserving the simple behavior.
+                let active_effect = dnd.effect_peek();
+
                 let nav = nav_key(&key, registry.direction());
-                if let (Some(nav), Some(p)) = (nav, dnd.payload()) {
+                if let (Some(nav), Some(p)) = (nav, dnd.payload_peek()) {
                     evt.prevent_default();
-                    let over = dnd.over();
-                    let query = drop_query(&dnd, p, effect);
+                    evt.stop_propagation();
+                    let over = dnd.over_peek();
+                    let query = drop_query(&dnd, p, active_effect);
                     let next = match nav {
-                        NavKey::Next => registry.step_sibling_query(over, &query, 1),
-                        NavKey::Prev => registry.step_sibling_query(over, &query, -1),
+                        NavKey::Next => registry.step_sibling_query(over, &query, Step::Next),
+                        NavKey::Prev => registry.step_sibling_query(over, &query, Step::Prev),
                         NavKey::Descend => over
                             .and_then(|z| registry.first_child_query(z, &query))
-                            .or_else(|| registry.step_sibling_query(over, &query, 1)),
+                            .or_else(|| registry.step_sibling_query(over, &query, Step::Next)),
                         NavKey::Ascend => over
                             .and_then(|z| registry.ascend(z))
-                            .or_else(|| registry.step_sibling_query(over, &query, -1)),
+                            .or_else(|| registry.step_sibling_query(over, &query, Step::Prev)),
                     };
                     if let Some(next) = next {
                         match membership {
@@ -913,7 +1058,7 @@ fn DraggableInstance<T: Clone + PartialEq + 'static>(
                         let name = record
                             .as_ref()
                             .and_then(|z| z.label.clone())
-                            .unwrap_or_else(|| (strings.zone)(next.0));
+                            .unwrap_or_else(|| (strings.zone)(next));
                         let inside = record
                             .as_ref()
                             .and_then(|z| z.parent)
@@ -931,12 +1076,12 @@ fn DraggableInstance<T: Clone + PartialEq + 'static>(
 
                 if is_activate {
                     evt.prevent_default();
-                    // A custom source can enter() an id from another type's
-                    // registry; falling back keeps Enter from dying silently.
-                    let target = dnd.over().filter(|z| registry.contains(*z)).or_else(|| {
-                        dnd.payload().and_then(|payload| {
-                            let query = drop_query(&dnd, payload, effect);
-                            registry.step_zone_query(None, &query, 1)
+                    evt.stop_propagation();
+                    // Guard against a custom source entering an id outside this registry.
+                    let target = dnd.over_peek().filter(|z| registry.contains(*z)).or_else(|| {
+                        dnd.payload_peek().and_then(|payload| {
+                            let query = drop_query(&dnd, payload, active_effect);
+                            registry.step_zone_query(None, &query, Step::Next)
                         })
                     });
                     let Some(target) = target else {
@@ -944,50 +1089,27 @@ fn DraggableInstance<T: Clone + PartialEq + 'static>(
                         return;
                     };
                     if let Some(record) = registry.get(target) {
-                        if let Some(payload) = dnd.payload() {
-                            let (client, _) = keyboard_drop_points(registry.cached_rect(target));
-                            let delivered = match membership {
-                                Some(joined) => deliver_drop(
-                                    registry,
-                                    &mut dnd,
-                                    SettleRoute {
-                                        flag: settle_flag,
-                                        owner: Some((&joined.world, joined.key)),
-                                    },
-                                    DropCompletion::World {
-                                        world: &joined.world,
-                                        session: None,
-                                    },
-                                    target,
-                                    client,
-                                    effect,
-                                ),
-                                None => deliver_drop(
-                                    registry,
-                                    &mut dnd,
-                                    SettleRoute {
-                                        flag: settle_flag,
-                                        owner: None,
-                                    },
-                                    DropCompletion::None,
-                                    target,
-                                    client,
-                                    effect,
-                                ),
-                            };
-                            if !delivered {
-                                dnd.announce((strings.no_target_selected)());
+                        if let Some(payload) = dnd.payload_peek() {
+                            let client = keyboard_drop_points(registry.cached_rect(target));
+                            let active_session = session.try_read().ok().and_then(|s| *s);
+                            let delivery = deliver_to(target, client, active_effect);
+                            if !delivery.is_delivered() {
+                                if delivery == DropDelivery::Rejected {
+                                    dnd.announce((strings.no_target_selected)());
+                                }
                                 return;
                             }
-                            // The drop re-mounts the moved item. Its new
-                            // source claims this request and restores focus.
-                            dnd.request_refocus(payload);
+                            if !dnd.dragging_peek() {
+                                dnd.request_refocus(payload);
+                            }
                             let name = record
                                 .label
-                                .unwrap_or_else(|| (strings.zone)(target.0));
+                                .unwrap_or_else(|| (strings.zone)(target));
                             dnd.announce((strings.dropped_in)(&name));
-                            if let Some(h) = &on_drag_end {
-                                h.call(true);
+                            if active_session.is_none() {
+                                if let Some(h) = &on_drag_end {
+                                    h.call(DragCompletion::Dropped);
+                                }
                             }
                         }
                     }
@@ -996,49 +1118,29 @@ fn DraggableInstance<T: Clone + PartialEq + 'static>(
 
                 if matches!(key, Key::Escape) {
                     evt.prevent_default();
-                    if let Some(joined) = membership {
-                        joined
-                            .world
-                            .finish_untracked(DragCompletion::Cancelled(CancelReason::User));
-                    } else {
-                        dnd.cancel();
-                    }
-                    dnd.announce((strings.cancelled)());
-                    if let Some(h) = &on_drag_end {
-                        h.call(false);
-                    }
+                    evt.stop_propagation();
+                    cancel_keyboard_drag.call(CancelReason::User);
                 }
             },
+            onfocusout: move |_| {
+                has_focus.set(false);
+                cancel_keyboard_drag.call(CancelReason::User);
+            },
             ..attributes,
-            // Pointer-capture SUBSTITUTE, rendered only when native capture
-            // did not engage. With capture (the `web` feature), events
-            // retarget to this element already - and the layer must not
-            // exist, so the page's own hit-testing (`elementFromPoint`
-            // introspection included) stays untouched. Without capture
-            // (desktop webviews, web without the feature) nothing
-            // retargets: the moment the cursor left this element mid-drag
-            // the move stream died and the ghost froze. This full-viewport
-            // child then owns every pointer event and lets it bubble to
-            // the handlers above - no separate handlers, no renderer API.
-            // Gated on the shared context too, so a drag completed from
-            // outside this element (host-driven drop, another window's
-            // delivery) can never leave a stale layer eating input.
-            // (Being position: fixed, it is clipped by any transformed
-            // ancestor - the standard containing-block caveat, shared with
-            // the overlay.)
+            // Pointer-capture substitute: bubbles off-element pointer events to the
+            // handlers above when native capture is unavailable; gated on
+            // `dnd.dragging()` so external completion never strands an input shield.
             if matches!(phase(), GesturePhase::Dragging { .. }) && dnd.dragging() && !captured() {
                 div {
-                    style: "position: fixed; inset: 0; z-index: 9998; touch-action: none;",
+                    style: "position: fixed; inset: 0; z-index: {CAPTURE_SHIELD_Z_INDEX}; touch-action: none;",
                     aria_hidden: true,
                 }
             }
-            // Armed only while a touch press waits under `Auto`; the alarm
-            // promotes exactly like a threshold crossing, at the origin.
             if let Some(pid) = hold_pid() {
                 if activation_delays.is_empty() {
                     HoldTimer {
                         pointer_id: pid,
-                        delay_ms: super::pointer::HOLD_DELAY_MS,
+                        delay: HOLD_DELAY,
                         on_hold: move |pid| {
                             if let GestureEffect::Begin { at, .. } =
                                 step(GestureEvent::Hold { pointer_id: pid }, activation_threshold)
@@ -1048,15 +1150,15 @@ fn DraggableInstance<T: Clone + PartialEq + 'static>(
                         },
                     }
                 } else {
-                    for (timer_index, (duration_ms, tolerance)) in
+                    for (timer_index, (duration, tolerance)) in
                         activation_delays.iter().copied().enumerate()
                     {
                         HoldTimer {
-                            key: "{timer_index}-{duration_ms}",
+                            key: "{timer_index}-{duration.as_millis()}",
                             pointer_id: pid,
-                            delay_ms: duration_ms as f64,
+                            delay: duration,
                             on_hold: move |pid| {
-                                if *press_max_travel.peek() <= tolerance {
+                                if press.read().max_travel <= tolerance {
                                     if let GestureEffect::Begin { at, .. } = step(
                                         GestureEvent::Hold { pointer_id: pid },
                                         activation_threshold,
@@ -1078,8 +1180,6 @@ fn DraggableInstance<T: Clone + PartialEq + 'static>(
 mod tests {
     use super::*;
 
-    /// Horizontal arrows mirror under RTL: "descend into" is always the
-    /// arrow pointing along reading order. Vertical arrows never mirror.
     #[test]
     fn nav_keys_mirror_under_rtl() {
         for dir in [Direction::Ltr, Direction::Rtl] {
@@ -1106,19 +1206,41 @@ mod tests {
     }
 
     #[test]
-    fn keyboard_drop_points_use_zone_center_and_element_offset() {
+    fn keyboard_drop_points_use_zone_center() {
         let rect = Rect::new(40.0, 80.0, 200.0, 100.0);
-        let (client, element) = keyboard_drop_points(Some(rect));
-
-        assert_eq!(client, Point::new(140.0, 130.0));
-        assert_eq!(element, Point::new(100.0, 50.0));
+        assert_eq!(keyboard_drop_points(Some(rect)), Point::new(140.0, 130.0));
     }
 
     #[test]
     fn keyboard_drop_points_fall_back_to_origin_without_rect() {
-        let (client, element) = keyboard_drop_points(None);
+        assert_eq!(keyboard_drop_points(None), Point::default());
+    }
 
-        assert_eq!(client, Point::default());
-        assert_eq!(element, Point::default());
+    #[test]
+    fn grab_offset_from_rect_uses_wrapper_origin_and_falls_back_on_degenerate_rects() {
+        let wrapper = Rect::new(468.0, 375.5, 144.0, 64.0);
+        let client = Point::new(500.0, 410.0);
+        let child_relative_fallback = Point::new(20.0, 14.0);
+        assert_eq!(
+            grab_offset_from_rect(client, wrapper, child_relative_fallback),
+            Point::new(32.0, 34.5)
+        );
+
+        assert_eq!(
+            grab_offset_from_rect(
+                client,
+                Rect::new(0.0, 0.0, 0.0, 0.0),
+                child_relative_fallback
+            ),
+            child_relative_fallback
+        );
+        assert_eq!(
+            grab_offset_from_rect(
+                client,
+                Rect::new(f64::NAN, 0.0, 144.0, 64.0),
+                child_relative_fallback
+            ),
+            child_relative_fallback
+        );
     }
 }

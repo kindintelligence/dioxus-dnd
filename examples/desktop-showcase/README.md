@@ -41,7 +41,7 @@ There is no separate WSL Rust implementation: both launchers use the same
 - **Open satellite** spawns tear-off windows; open as many as you like.
 - Drag the telemetry chart into a satellite - watch it keep streaming in
   the ghost as it crosses the desktop gap.
-- Compare seven live displays in the dark-paper dashboard: sparkline,
+- Compare seven live displays in the dark gallery-styled dashboard: sparkline,
   stopwatch, deploy ring, pulse trace, channel bars, traffic area, and
   systems radar. Every chart keeps updating in every window and in the
   cross-window drag ghost.
@@ -64,6 +64,6 @@ There is no separate WSL Rust implementation: both launchers use the same
   (unit-tested) plus the claim/release failover hook.
 - `widgets/` - one file per widget body (sparkline, stopwatch, deploy
   ring, pulse, bars, area, radar), all pure SVG/CSS.
-- `theme.rs` - the gallery-derived dark-paper ops theme, one CSS const.
+- `theme.rs` - the dark gallery-matched ops theme, one CSS const.
 - `layout.rs` - the D-key demo layout.
 - `main.rs` - window wiring only.

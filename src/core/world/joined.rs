@@ -1,18 +1,16 @@
 //! A provider's world membership and the joined-window handle: qualified
 //! zone resolution, foreign-window lookup, and overlay presentation.
 
-use dioxus::prelude::{ReadableExt, WritableExt};
+use std::fmt;
 
-use crate::core::types::{Point, ZoneId};
+use crate::core::types::{GlobalPoint, Point, ZoneId};
 use crate::core::DropQuery;
 
 use super::geometry::{WindowGeometry, WindowKey};
-use super::state::{DndWorld, WindowRecord, ZoneLocation};
+use super::state::{set_if_changed, try_peek_copy, DndWorld, WindowRecord, ZoneLocation};
 
-/// This provider tree's world membership: which world it joined and as
-/// which window. Every provider provides one (with `None` inside when it
-/// created isolated state), so nested providers shadow their ancestors'
-/// membership exactly like they shadow drag contexts.
+/// Wrapped `Option` so isolated nested providers shadow an ancestor's world
+/// membership instead of inheriting it via `try_use_context`.
 pub(crate) struct WorldMembership<T: Clone + 'static>(pub(crate) Option<JoinedWindow<T>>);
 
 impl<T: Clone + 'static> Copy for WorldMembership<T> {}
@@ -22,9 +20,7 @@ impl<T: Clone + 'static> Clone for WorldMembership<T> {
     }
 }
 
-/// A provider's handle to the world it joined: the world, this window's
-/// key, and this window's geometry - everything the pointer path needs to
-/// think cross-window.
+/// Handle to the [`DndWorld`] joined by the enclosing `DndProvider`.
 pub struct JoinedWindow<T: Clone + 'static> {
     pub world: DndWorld<T>,
     pub key: WindowKey,
@@ -42,39 +38,54 @@ impl<T: Clone + 'static> PartialEq for JoinedWindow<T> {
         self.key == other.key && self.world == other.world
     }
 }
+impl<T: Clone + 'static> Eq for JoinedWindow<T> {}
+impl<T: Clone + 'static> fmt::Debug for JoinedWindow<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("JoinedWindow")
+            .field("key", &self.key)
+            .field("geometry", &self.geometry)
+            .field("world", &self.world)
+            .finish()
+    }
+}
 
-/// What the world made of a pointer position (client px of the joined
-/// window asking).
+/// Result of resolving a client-px point across the world.
 pub(crate) enum WorldHit {
-    /// Some window's zone is under the pointer.
     Zone(ZoneLocation),
-    /// A window is under the pointer, but no zone in it.
+    /// Inside a joined window, but over no zone.
     Window,
-    /// The world can't resolve the point (no geometry, or outside every
-    /// window) - fall back to window-local behavior.
+    /// Missing geometry or outside all windows; callers fall back to window-local hit-testing.
     Unresolved,
 }
 
+/// Lifecycle phase governing which window presents the floating drag overlay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OverlayPhase {
+    Dragging,
+    Settling,
+}
+
+/// Whether the floating drag overlay scales grab/size to match the source
+/// window's DPI across monitors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OverlayScaling {
+    MatchSource,
+    Unscaled,
+}
+
+/// Computed overlay placement in the presenting window's client CSS px.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct OverlayPresentation {
+    pub(crate) top_left: Point,
+    pub(crate) scale: f64,
+}
+
 impl<T: Clone + 'static> JoinedWindow<T> {
-    /// Resolve a point in **this window's client px** to whichever window's
-    /// zone lies under it.
-    pub(crate) fn zone_under(&self, client: Point) -> WorldHit {
-        let Some(global) = self.geometry.to_global(client) else {
-            return WorldHit::Unresolved;
-        };
-        let mut global_pointer = self.world.global_pointer;
-        if *global_pointer.peek() != Some(global) {
-            global_pointer.set(Some(global));
-        }
-        let Some((rec, local)) = self.world.resolve_global(global) else {
-            return WorldHit::Unresolved;
-        };
-        match rec.registry.hit_test(local) {
-            Some(zone) => WorldHit::Zone(ZoneLocation {
-                window: rec.key,
-                zone,
-            }),
-            None => WorldHit::Window,
+    /// Project a client-px point from this window into global desktop coordinates
+    /// and update the world's shared `global_pointer` without hit-testing zones.
+    pub(crate) fn sync_global_pointer(&self, client: Point) {
+        if let Some(global) = self.geometry.to_global(client) {
+            set_if_changed(self.world.global_pointer, Some(global));
         }
     }
 
@@ -83,16 +94,13 @@ impl<T: Clone + 'static> JoinedWindow<T> {
         let Some(global) = self.geometry.to_global(client) else {
             return WorldHit::Unresolved;
         };
-        let mut global_pointer = self.world.global_pointer;
-        if *global_pointer.peek() != Some(global) {
-            global_pointer.set(Some(global));
-        }
+        set_if_changed(self.world.global_pointer, Some(global));
         let Some((rec, local)) = self.world.resolve_global(global) else {
             return WorldHit::Unresolved;
         };
         let current = self
             .world
-            .over_location()
+            .over_location_peek()
             .filter(|location| location.window == rec.key)
             .map(|location| location.zone);
         match rec.registry.resolve_hover(
@@ -110,6 +118,7 @@ impl<T: Clone + 'static> JoinedWindow<T> {
     }
 
     /// Qualify one of this window's local zone ids for world state.
+    #[must_use]
     pub fn location(&self, zone: ZoneId) -> ZoneLocation {
         ZoneLocation {
             window: self.key,
@@ -117,8 +126,7 @@ impl<T: Clone + 'static> JoinedWindow<T> {
         }
     }
 
-    /// Mark a window-qualified zone as hovered. Custom world-aware sources
-    /// should use this rather than the legacy id-only context method.
+    /// Set world-qualified hover; prefer over `DndContext::enter` in custom world sources.
     pub fn enter(&self, location: ZoneLocation) {
         self.world.enter_location(location);
     }
@@ -129,13 +137,14 @@ impl<T: Clone + 'static> JoinedWindow<T> {
     }
 
     /// Whether this exact window/zone pair owns the world hover.
+    #[must_use]
     pub fn is_over(&self, zone: ZoneId) -> bool {
         self.world.over_location() == Some(self.location(zone))
     }
 
-    /// Latest global pointer converted into this window's client CSS
-    /// coordinates. If geometry disappeared mid-gesture, the origin window
-    /// retains its established context-local fallback.
+    /// Active pointer in this window's client CSS px. Falls back to the
+    /// context-local pointer in the origin window if geometry disappears.
+    #[must_use]
     pub fn local_pointer(&self) -> Option<Point> {
         if let Some(local) = self
             .world
@@ -147,83 +156,278 @@ impl<T: Clone + 'static> JoinedWindow<T> {
         (self.world.origin_window() == Some(self.key)).then(|| self.world.ctx.pointer())
     }
 
-    /// Resolve a point in this window's client px to a **foreign** window
-    /// (and the point in its client px). `None` for the own window, an
-    /// unresolvable point, or no window - callers then run the classic
-    /// local path, preserving single-window semantics exactly.
+    pub(crate) fn local_pointer_peek(&self) -> Option<Point> {
+        if let Some(local) = try_peek_copy(self.world.global_pointer)
+            .flatten()
+            .and_then(|global| self.geometry.to_client(global))
+        {
+            return Some(local);
+        }
+        (self.world.origin_window_peek() == Some(self.key)).then(|| self.world.ctx.pointer_peek())
+    }
+
+    /// Resolve a client-px point to a *foreign* window and its client-px point, or `None` for this window.
     pub(crate) fn foreign_window_under(&self, client: Point) -> Option<(WindowRecord<T>, Point)> {
         let global = self.geometry.to_global(client)?;
         let (rec, local) = self.world.resolve_global(global)?;
         (rec.key != self.key).then_some((rec, local))
     }
 
-    /// Where this window's overlay should draw the ghost, if this window is
-    /// the presenting one: `Some((top-left in this window's client px,
-    /// origin-to-here scale ratio for size matching))`. `None` means
-    /// another window presents the ghost this frame.
-    ///
-    /// Presentation follows the pointer: whichever window contains the
-    /// global pointer presents; when none does (or no geometry exists), the
-    /// origin window keeps the ghost, anchored to its raw client coords.
-    /// During a settle, the window the drop landed in presents.
+    /// Compute overlay placement if this window presents the ghost this frame,
+    /// or `None` if another window presents it.
+    /// When `scaling` is [`OverlayScaling::MatchSource`], both size and grab
+    /// offset scale by `origin_scale / own_scale`; otherwise ratio is `1.0` and
+    /// `grab` is unscaled.
     pub(crate) fn present_overlay(
         &self,
         pointer: Point,
         grab: Point,
-        settling: bool,
-    ) -> Option<(Point, f64)> {
+        phase: OverlayPhase,
+        scaling: OverlayScaling,
+    ) -> Option<OverlayPresentation> {
         let raw = pointer - grab;
-        let Some(active) = self.world.active_drag() else {
-            // The drag didn't register an origin window (custom source):
-            // fall back to raw anchoring everywhere, as before worlds.
-            return Some((raw, 1.0));
+        let Some(active) = self.world.active_phase() else {
+            // Unregistered custom source: fall back to raw anchoring.
+            return Some(OverlayPresentation {
+                top_left: raw,
+                scale: 1.0,
+            });
         };
-        let origin = self.world.record(active.origin);
+        let origin_key = active.origin();
+        let origin = self.world.record(origin_key);
         let origin_scale = origin
             .map(|record| record.geometry.scale())
-            .unwrap_or(active.origin_scale);
-        let global_anchor = origin
-            .and_then(|record| record.geometry.to_global(raw))
-            .or_else(|| {
-                self.world.global_pointer().map(|global| {
-                    Point::new(
-                        global.x - grab.x * origin_scale,
-                        global.y - grab.y * origin_scale,
-                    )
-                })
-            });
-        let Some(global_anchor) = global_anchor else {
+            .unwrap_or_else(|| active.origin_scale());
+        let pointer_global = origin
+            .and_then(|record| record.geometry.to_global(pointer))
+            .or_else(|| self.world.global_pointer());
+        let Some(pointer_global) = pointer_global else {
             // Origin geometry unknown: only the origin window can place it.
-            return (self.key == active.origin).then_some((raw, 1.0));
+            return (self.key == origin_key).then_some(OverlayPresentation {
+                top_left: raw,
+                scale: 1.0,
+            });
         };
-        let presenting = if settling {
-            self.world.settling_in()?
-        } else {
-            let pointer_global = self
-                .world
-                .global_pointer()
-                .or_else(|| origin.and_then(|record| record.geometry.to_global(pointer)))
-                .unwrap_or(global_anchor);
-            self.world
-                .window_under(pointer_global)
-                .map(|r| r.key)
-                .unwrap_or(active.origin)
+        let presenting = match phase {
+            OverlayPhase::Settling => self.world.settling_in()?,
+            OverlayPhase::Dragging => {
+                let hit_global = if origin.is_none() {
+                    self.world.global_pointer().unwrap_or(pointer_global)
+                } else {
+                    pointer_global
+                };
+                self.world
+                    .window_under(hit_global)
+                    .map(|r| r.key)
+                    .unwrap_or(origin_key)
+            }
         };
         if presenting != self.key {
             return None;
         }
-        match self.geometry.to_client(global_anchor) {
-            Some(local) => {
-                let own_scale = self.geometry.scale();
-                let ratio = if own_scale > 0.0 {
-                    origin_scale / own_scale
-                } else {
-                    1.0
-                };
-                Some((local, ratio))
+        let own_scale = self.geometry.scale();
+        match scaling {
+            OverlayScaling::MatchSource => {
+                let global_anchor = origin
+                    .and_then(|record| record.geometry.to_global(raw))
+                    .unwrap_or_else(|| {
+                        GlobalPoint::new(
+                            pointer_global.x - grab.x * origin_scale.get(),
+                            pointer_global.y - grab.y * origin_scale.get(),
+                        )
+                    });
+                match self.geometry.to_client(global_anchor) {
+                    Some(local) => Some(OverlayPresentation {
+                        top_left: local,
+                        scale: origin_scale.get() / own_scale.get(),
+                    }),
+                    None => (self.key == origin_key).then_some(OverlayPresentation {
+                        top_left: raw,
+                        scale: 1.0,
+                    }),
+                }
             }
-            // Presenting window without geometry can only be the origin.
-            None => (self.key == active.origin).then_some((raw, 1.0)),
+            OverlayScaling::Unscaled => match self.geometry.to_client(pointer_global) {
+                Some(local_pointer) => Some(OverlayPresentation {
+                    top_left: local_pointer - grab,
+                    scale: 1.0,
+                }),
+                None => (self.key == origin_key).then_some(OverlayPresentation {
+                    top_left: raw,
+                    scale: 1.0,
+                }),
+            },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dioxus::prelude::*;
+
+    use super::*;
+    use crate::core::hooks::{use_dnd_provider, SettleFlag};
+    use crate::core::registry::ZoneRegistry;
+    use crate::core::types::{DragMode, DropEffect, Rect, ScaleFactor, Size};
+
+    #[test]
+    fn present_overlay_with_scaling_anchors_scaled_and_unscaled_ghosts_across_mixed_dpi() {
+        let mut dom = VirtualDom::new(|| {
+            let world = use_hook(DndWorld::<String>::new);
+            use_dnd_provider::<String>();
+            let settle = use_context::<SettleFlag<String>>();
+            let geom_a = use_hook(WindowGeometry::new);
+            let geom_b = use_hook(WindowGeometry::new);
+            let reg_a = use_hook(ZoneRegistry::<String>::new);
+            let reg_b = use_hook(ZoneRegistry::<String>::new);
+            let noop = use_callback(|_: ()| {});
+            let key_a = use_hook(|| world.join(geom_a, reg_a, settle, noop));
+            let key_b = use_hook(|| world.join(geom_b, reg_b, settle, noop));
+
+            // 1x origin -> 2x destination.
+            geom_a.set(
+                GlobalPoint::new(0.0, 0.0),
+                Size::new(800.0, 600.0),
+                ScaleFactor::new(1.0),
+            );
+            geom_b.set(
+                GlobalPoint::new(1000.0, 0.0),
+                Size::new(800.0, 600.0),
+                ScaleFactor::new(2.0),
+            );
+
+            let joined_a = JoinedWindow {
+                world,
+                key: key_a,
+                geometry: geom_a,
+            };
+            let joined_b = JoinedWindow {
+                world,
+                key: key_b,
+                geometry: geom_b,
+            };
+
+            let mut ctx = world.context();
+            let grab = Point::new(20.0, 10.0);
+            ctx.start(
+                "card".to_string(),
+                None,
+                Point::new(1200.0, 200.0),
+                grab,
+                DropEffect::Move,
+                DragMode::default(),
+            );
+            world.begin_from(key_a);
+
+            // Global (1200, 200) -> B-local pointer (100, 100), scale ratio 0.5.
+            assert_eq!(
+                joined_a.present_overlay(
+                    Point::new(1200.0, 200.0),
+                    grab,
+                    OverlayPhase::Dragging,
+                    OverlayScaling::MatchSource,
+                ),
+                None
+            );
+            // MatchSource: grab scaled by 0.5 -> (10, 5) -> anchor (90, 95).
+            assert_eq!(
+                joined_b.present_overlay(
+                    Point::new(1200.0, 200.0),
+                    grab,
+                    OverlayPhase::Dragging,
+                    OverlayScaling::MatchSource,
+                ),
+                Some(OverlayPresentation {
+                    top_left: Point::new(90.0, 95.0),
+                    scale: 0.5,
+                })
+            );
+            // Unscaled: ghost anchors at local_pointer - grab = (80, 90).
+            assert_eq!(
+                joined_b.present_overlay(
+                    Point::new(1200.0, 200.0),
+                    grab,
+                    OverlayPhase::Dragging,
+                    OverlayScaling::Unscaled,
+                ),
+                Some(OverlayPresentation {
+                    top_left: Point::new(80.0, 90.0),
+                    scale: 1.0,
+                })
+            );
+
+            // Reverse DPI: 2x origin -> 1x destination.
+            geom_a.set(
+                GlobalPoint::new(0.0, 0.0),
+                Size::new(800.0, 600.0),
+                ScaleFactor::new(2.0),
+            );
+            geom_b.set(
+                GlobalPoint::new(1000.0, 0.0),
+                Size::new(800.0, 600.0),
+                ScaleFactor::new(1.0),
+            );
+            world.begin_from(key_a);
+            // Origin client (600, 100) -> global (1200, 200) -> B-local (200, 200).
+            assert_eq!(
+                joined_b.present_overlay(
+                    Point::new(600.0, 100.0),
+                    grab,
+                    OverlayPhase::Dragging,
+                    OverlayScaling::MatchSource,
+                ),
+                Some(OverlayPresentation {
+                    top_left: Point::new(160.0, 180.0),
+                    scale: 2.0,
+                })
+            );
+            assert_eq!(
+                joined_b.present_overlay(
+                    Point::new(600.0, 100.0),
+                    grab,
+                    OverlayPhase::Dragging,
+                    OverlayScaling::Unscaled,
+                ),
+                Some(OverlayPresentation {
+                    top_left: Point::new(180.0, 190.0),
+                    scale: 1.0,
+                })
+            );
+
+            // Settle after origin closes: snapshotted global_pointer + origin_scale drive both modes.
+            world.track_global(GlobalPoint::new(1200.0, 200.0));
+            world.claim_settle(key_b);
+            assert!(ctx
+                .take_settling(Rect::new(50.0, 50.0, 100.0, 100.0))
+                .is_some());
+            world.leave(key_a);
+            assert_eq!(
+                joined_b.present_overlay(
+                    Point::new(600.0, 100.0),
+                    grab,
+                    OverlayPhase::Settling,
+                    OverlayScaling::MatchSource,
+                ),
+                Some(OverlayPresentation {
+                    top_left: Point::new(160.0, 180.0),
+                    scale: 2.0,
+                })
+            );
+            assert_eq!(
+                joined_b.present_overlay(
+                    Point::new(600.0, 100.0),
+                    grab,
+                    OverlayPhase::Settling,
+                    OverlayScaling::Unscaled,
+                ),
+                Some(OverlayPresentation {
+                    top_left: Point::new(180.0, 190.0),
+                    scale: 1.0,
+                })
+            );
+            assert!(world.finish_settle_from(key_b));
+            rsx! {}
+        });
+        dom.rebuild_in_place();
     }
 }

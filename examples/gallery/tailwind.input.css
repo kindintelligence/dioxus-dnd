@@ -1,0 +1,7 @@
+/* Regenerate examples/gallery/tailwind.css after editing gallery utility classes:
+ *   tailwindcss -i examples/gallery/tailwind.input.css -o examples/gallery/tailwind.css --minify
+ */
+@import "tailwindcss";
+@source "./";
+@source not "./tailwind.css";
+@custom-variant dark (&:where(.dark, .dark *));

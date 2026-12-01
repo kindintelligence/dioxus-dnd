@@ -1,100 +1,49 @@
 # Debugging
 
-When a zone will not light up or a drop lands somewhere surprising, the
-useful question is not "what does my DOM look like" but "what does the crate
-see". `DndDebugOverlay` answers it by drawing the crate's own zone registry
-over your page.
+When a zone ignores a drag or drops miss, inspect what the crate sees rather than the DOM.
+`DndDebugOverlay<T>` renders the provider's live zone registry directly over your page.
 
-API reference: [api/debugging.md](../api/debugging.md). The overlay is dev
-chrome rather than a pattern, so no gallery page demos it; drop it into any
-page of your own app.
+API reference: [api/debugging.md](../api/debugging.md).
+Live demo: [Inspector](https://kindintelligence.github.io/dioxus-dnd/inspector).
 
-## The mental model
+## Mental model
 
-Pointer hit-testing, keyboard navigation and near-miss snapping all read one
-data structure: the provider's zone registry, which holds each zone's id,
-label, acceptance callback and cached rectangle. The overlay renders that
-registry itself, not a second opinion derived from the DOM. If an outline is
-missing or misplaced, hit-testing sees exactly the same wrong thing, which
-is the point: the overlay cannot look right while the drag behaves wrong.
-
-## Turning it on
-
-Render one per provider, anywhere inside it. The type parameter picks the
-payload world to inspect:
+Hit-testing, keyboard navigation, and 48px near-miss snapping all read the provider's zone registry
+(ids, labels, `accepts` callbacks, and cached rects). `DndDebugOverlay<T>` draws that registry
+directly, so missing or offset outlines show the exact geometry hit-testing sees. Render one per
+`DndProvider<T>` (in multi-window `DndWorld` setups, hover state also tracks cross-window drags):
 
 ```rust,ignore
 DndProvider::<Card> {
-    if cfg!(debug_assertions) {
-        DndDebugOverlay::<Card> {}
-    }
+    if cfg!(debug_assertions) { DndDebugOverlay::<Card> {} }
     // ... your app ...
 }
 ```
 
-It is a development tool: unstyled chrome over your UI, intentionally not
-localized. Gate it out of release builds yourself, as above.
-
 ## Reading the overlay
 
-While idle, every measured zone draws as a tinted outline with a tag naming
-its label and id. The tint derives from the zone id, so a zone keeps its
-color across renders and you can follow one zone through a session. A status
-chip in the corner reads, for example, `12 zones (0 unmeasured) - idle`.
+- **Idle:** Measured zones draw stable per-id tinted outlines with label + id tags; the corner chip
+  reads e.g. `12 zones (0 unmeasured) - idle` (unmeasured zones draw no outline).
+- **Mid-drag:** Evaluates `accepts` live. Rejecting zones dim with dashed borders (`- rejects`),
+  the hovered zone fills (`- over`, tracking pointer and keyboard drags), and the chip shows
+  `dragging - over zone 7` or `dragging - over nothing`.
 
-While a drag is in flight, the overlay evaluates each zone's `accepts`
-against the live payload:
-
-- Rejecting zones dim, switch to a dashed border, and their tag appends
-  `- rejects`.
-- The hovered zone fills and its tag appends `- over`. This follows pointer
-  and keyboard drags alike, because the overlay reads the shared drag
-  context, not DOM events.
-- The chip switches to `dragging - over zone 7`, or `dragging - over
-  nothing` when no zone contains the pointer.
-
-Zones the registry has not measured yet draw no outline; the chip's
-unmeasured count makes that absence visible instead of silent.
-
-## Symptoms to causes
-
-| You see | The registry is telling you |
+| You see | Registry cause |
 |---|---|
-| No outline where a zone should be | The zone never registered in this world (wrong provider, wrong payload type) or it is still unmeasured; the chip's unmeasured count separates the two. |
-| An outline in the wrong place | The cached rect is stale. Idle outlines refresh when zones mount or unmount; the next drag start re-measures everything, so drag and watch it correct itself, or not. |
-| A zone dims and goes dashed mid-drag | Its `accepts` callback returns `false` for this payload. That zone never highlights, keyboard navigation skips it, and a release over it falls through. |
-| A drop lands on an earlier overlapping record | The later record in registry order rejects the payload, so release selection continued in reverse registry order. This is hit-test order, not CSS paint order. |
-| `dragging - over nothing` in a gap between zones | No zone contains the pointer. A release here snaps to the closest acceptable zone within 48px, or ends the drag with nothing consumed. |
-
-## Mixing payload types and multiple windows
-
-One overlay covers one payload world. With several providers of different
-types, render one overlay inside each; a `DropZone<B>` never appears in the
-`A` overlay, which is itself diagnostic when a zone seems to ignore a drag.
-In a desktop window joined to a multi-window `DndWorld`, the overlay takes
-its hover state from the world, so a drag arriving from another window
-highlights zones correctly. See
-[Mixing payload types](mixing-payload-types.md) and
-[Multi-window desktop drags](multi-window.md).
+| No outline where a zone should be | Wrong provider/payload type, or still unmeasured (check the chip's unmeasured count). |
+| Outline in the wrong place | Stale cached rect; drag start re-measures all zones, so drag to see if it corrects. |
+| Zone dims and goes dashed mid-drag | `accepts` returned `false`; never highlights, skips keyboard nav, falls through. |
+| Drop lands on an earlier overlapping zone | Later registry record rejected, so release walked backward in registry order (not CSS paint order). |
+| `dragging - over nothing` in a gap | Outside all zones; release snaps to closest acceptable zone within 48px or drops unconsumed. |
 
 ## Gotchas
 
-- **It cannot cause the bug it inspects.** The overlay is click-through
-  (`pointer-events: none`) by design, so rendering it never changes
-  hit-testing, focus or scrolling.
-- **Idle outlines can lag layout.** Scroll or resize moves the real
-  elements but not the cached rects; the picture is authoritative again the
-  moment a drag starts, because drag start re-measures every zone.
-- **It sits at `z-index: 9998`.** A modal layered above that covers the
-  outlines; the zones underneath are still drawn.
-- **Keep it out of release builds.** Nothing in the crate gates it for you;
-  `cfg!(debug_assertions)` is the one-line answer.
+- **Click-through (`pointer-events: none`):** Never alters hit-testing, focus, or scrolling.
+- **Idle outlines lag scroll/resize:** Cached rects refresh on mount/unmount and every drag start.
+- **Fixed at `z-index: 9998`:** Higher modals cover outlines.
+- **Gate out of release builds:** Dev-only, unlocalized chrome; wrap in `cfg!(debug_assertions)`.
 
 ## Related
 
-- [Testing](testing.md): drive whole drags headlessly in CI once you can
-  see what is wrong.
-- [Architecture](architecture.md): the registry and state machine the
-  overlay renders.
-- [Drag and drop](drag-and-drop.md): `accepts`, fall-through and the 48px
-  near-miss snap the symptoms table refers to.
+- [Testing](testing.md), [Architecture](architecture.md), [Drag and drop](drag-and-drop.md),
+  [Mixing payload types](mixing-payload-types.md), [Multi-window desktop drags](multi-window.md).

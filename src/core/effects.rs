@@ -2,7 +2,7 @@
 
 use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, Not};
 
-use super::{DragId, DragMode, DropEffect, PointerKind, ZoneId};
+use super::{DragId, DragMode, DropEffect, ZoneId};
 
 /// A compact set of drop effects a target supports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -16,7 +16,8 @@ impl DropEffects {
     pub const STANDARD: Self = Self(Self::MOVE.0 | Self::COPY.0 | Self::LINK.0);
     pub const ALL: Self = Self::STANDARD;
 
-    pub fn contains(self, effect: DropEffect) -> bool {
+    #[must_use]
+    pub const fn contains(self, effect: DropEffect) -> bool {
         let flag = match effect {
             DropEffect::Move => Self::MOVE,
             DropEffect::Copy => Self::COPY,
@@ -26,12 +27,14 @@ impl DropEffects {
         self.0 & flag.0 != 0
     }
 
-    pub fn is_empty(self) -> bool {
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
         self.0 == 0
     }
 
     /// Accept the proposed effect or choose a deterministic supported
     /// fallback. `None` is never chosen as a fallback for an active drop.
+    #[must_use]
     pub fn negotiate(self, proposed: DropEffect) -> Option<DropEffect> {
         if proposed == DropEffect::None {
             return None;
@@ -111,25 +114,24 @@ impl FromIterator<DropEffect> for DropEffects {
 }
 
 /// Full target-side acceptance input.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DropQuery<T> {
     pub payload: T,
     pub source: Option<ZoneId>,
     pub proposed_effect: DropEffect,
     pub mode: DragMode,
-    pub pointer_kind: PointerKind,
     pub drag_id: Option<DragId>,
 }
 
 impl<T> DropQuery<T> {
+    #[must_use]
     pub fn new(payload: T) -> Self {
         Self {
             payload,
             source: None,
             proposed_effect: DropEffect::default(),
             mode: DragMode::default(),
-            pointer_kind: PointerKind::default(),
             drag_id: None,
         }
     }
@@ -157,7 +159,6 @@ mod tests {
         assert_eq!(!DropEffects::COPY, DropEffects::MOVE | DropEffects::LINK);
         assert_eq!(!DropEffects::STANDARD, DropEffects::EMPTY);
         assert_eq!(!DropEffects::EMPTY, DropEffects::STANDARD);
-        // Complementing twice must not leak bits above the defined flags.
         assert_eq!(!!DropEffects::COPY, DropEffects::COPY);
 
         let mut effects = DropEffects::STANDARD;
