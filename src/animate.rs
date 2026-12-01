@@ -1,6 +1,8 @@
 #![doc = include_str!("../docs/api/animation.md")]
 
+use std::borrow::Cow;
 use std::cell::RefCell;
+use std::fmt::Write as _;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -9,6 +11,7 @@ use dioxus::html::MountedData;
 use dioxus::prelude::*;
 
 use crate::a11y::use_reduced_motion_css;
+use crate::core::components::{duration_ms, TagContentModel};
 use crate::core::{platform, Easing, ElementTag, Point, Rect};
 
 /// Fallback-only FLIP phase; the `web` path runs the sequence synchronously on the DOM.
@@ -17,6 +20,45 @@ enum FlipPhase {
     #[default]
     Rest,
     Invert(Point),
+}
+
+/// Tracks the last observed `epoch` and whether any reorder bump has occurred.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EpochState {
+    Initial(usize),
+    Bumped(usize),
+}
+
+impl EpochState {
+    const fn epoch(self) -> usize {
+        match self {
+            Self::Initial(e) | Self::Bumped(e) => e,
+        }
+    }
+
+    const fn ever_bumped(self) -> bool {
+        matches!(self, Self::Bumped(_))
+    }
+}
+
+/// Monotonic token cancelling stale async `get_client_rect` completions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct MeasureGeneration(u64);
+
+impl MeasureGeneration {
+    fn advance(&mut self) -> Self {
+        self.0 = self.0.wrapping_add(1);
+        *self
+    }
+}
+
+/// Where the shared reduced-motion stylesheet mounts relative to the host tag
+/// so restricted parents (`<ul>`, `<ol>`, `<tbody>`, `<table>`) stay valid HTML.
+enum ReducedMotionSlot {
+    None,
+    Before(Element),
+    Inside(Element),
+    After(Element),
 }
 
 /// Stored non-reactively so updating `duration`, `easing`, or caller styles
@@ -44,11 +86,20 @@ fn invert_style(d: Point) -> String {
 /// transition does not skew the recorded layout rect.
 const NEUTRAL_STYLE: &str = "transform: none; transition: none;";
 
+/// Static fast-path rest style matching the default `FlipItem` props (`200ms`, `Ease`).
+const DEFAULT_REST_STYLE: &str = "transform: none; transition: transform 200ms ease;";
+
 /// Matches what [`platform::flip_step`] leaves on the DOM so VDOM style stays in sync.
 #[must_use]
-fn rest_style(duration: Duration, easing: &Easing) -> String {
-    let duration_ms = duration.as_secs_f64() * 1000.0;
-    format!("transform: none; transition: transform {duration_ms}ms {easing};")
+fn rest_style(duration: Duration, easing: &Easing) -> Cow<'static, str> {
+    if duration == Duration::from_millis(200) && *easing == Easing::Ease {
+        Cow::Borrowed(DEFAULT_REST_STYLE)
+    } else {
+        let ms = duration_ms(duration);
+        Cow::Owned(format!(
+            "transform: none; transition: transform {ms}ms {easing};"
+        ))
+    }
 }
 
 /// Inverse FLIP delta from `prev` to `layout`, folding in `visual - layout`
@@ -62,7 +113,7 @@ fn compute_flip_delta(prev: Option<Rect>, visual: Rect, layout: Rect) -> Option<
         (old.x + active_offset.x) - layout.x,
         (old.y + active_offset.y) - layout.y,
     );
-    if !d.x.is_finite() || !d.y.is_finite() {
+    if !d.is_finite() {
         return None;
     }
     (d.x.abs() >= FLIP_EPSILON || d.y.abs() >= FLIP_EPSILON).then_some(d)
@@ -78,30 +129,64 @@ fn size_changed(prev: Option<Rect>, width: f64, height: f64) -> bool {
     }
 }
 
-#[must_use]
-fn terminated_style(style: &str) -> Option<String> {
-    crate::core::components::terminated(style)
+fn push_style_fragment(out: &mut String, fragment: &str) {
+    let trimmed = fragment.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if !out.is_empty() {
+        out.push(' ');
+    }
+    out.push_str(trimmed);
+    if !trimmed.ends_with(';') {
+        out.push(';');
+    }
 }
 
-#[must_use]
-fn format_style_namespace_attr(attribute: &Attribute) -> Option<String> {
+fn push_style_namespace_attr(out: &mut String, attribute: &Attribute) -> bool {
+    let sep = !out.is_empty();
     match &attribute.value {
         AttributeValue::Text(value) => {
             let trimmed = value.trim();
-            (!trimmed.is_empty()).then(|| format!("{}:{trimmed};", attribute.name))
+            if trimmed.is_empty() {
+                return false;
+            }
+            if sep {
+                out.push(' ');
+            }
+            let _ = write!(out, "{}:{trimmed};", attribute.name);
+            true
         }
-        AttributeValue::Float(value) => Some(format!("{}:{value};", attribute.name)),
-        AttributeValue::Int(value) => Some(format!("{}:{value};", attribute.name)),
-        AttributeValue::Bool(value) => Some(format!("{}:{value};", attribute.name)),
-        AttributeValue::None => None,
-        _ => None,
+        AttributeValue::Float(value) => {
+            if sep {
+                out.push(' ');
+            }
+            let _ = write!(out, "{}:{value};", attribute.name);
+            true
+        }
+        AttributeValue::Int(value) => {
+            if sep {
+                out.push(' ');
+            }
+            let _ = write!(out, "{}:{value};", attribute.name);
+            true
+        }
+        AttributeValue::Bool(value) => {
+            if sep {
+                out.push(' ');
+            }
+            let _ = write!(out, "{}:{value};", attribute.name);
+            true
+        }
+        AttributeValue::None => false,
+        _ => false,
     }
 }
 
 /// Fold caller `style` and non-invariant style-namespace attributes into one
 /// string so `platform::flip_step`'s `set_attribute("style")` preserves them.
 fn extract_caller_style(attributes: &mut Vec<Attribute>, invariant_properties: &[&str]) -> String {
-    let mut fragments = Vec::new();
+    let mut out = String::new();
     attributes.retain(|attribute| {
         if attribute.namespace == Some("style") {
             if invariant_properties.contains(&attribute.name) {
@@ -110,32 +195,36 @@ fn extract_caller_style(attributes: &mut Vec<Attribute>, invariant_properties: &
             if matches!(attribute.value, AttributeValue::None) {
                 return false;
             }
-            if let Some(decl) = format_style_namespace_attr(attribute) {
-                fragments.push(decl);
-                return false;
-            }
-            return true;
+            return !push_style_namespace_attr(&mut out, attribute);
         }
         if attribute.name == "style" {
             if let AttributeValue::Text(style) = &attribute.value {
-                if let Some(fragment) = terminated_style(style) {
-                    fragments.push(fragment);
-                }
+                push_style_fragment(&mut out, style);
             }
             return false;
         }
         true
     });
-    fragments.join(" ")
+    out
 }
 
 /// Appends FLIP's transform/transition last so they override any caller declaration.
 #[must_use]
-fn compose_flip_style(caller_style: &str, functional_style: &str) -> String {
-    match terminated_style(caller_style) {
-        Some(prefix) => format!("{prefix} {functional_style}"),
-        None => functional_style.to_string(),
+fn compose_flip_style<'a>(caller_style: &str, functional_style: Cow<'a, str>) -> Cow<'a, str> {
+    let trimmed = caller_style.trim();
+    if trimmed.is_empty() {
+        return functional_style;
     }
+    let needs_semi = !trimmed.ends_with(';');
+    let mut out =
+        String::with_capacity(trimmed.len() + usize::from(needs_semi) + 1 + functional_style.len());
+    out.push_str(trimmed);
+    if needs_semi {
+        out.push(';');
+    }
+    out.push(' ');
+    out.push_str(&functional_style);
+    Cow::Owned(out)
 }
 
 /// Wraps one list/grid item and glides it to its new position whenever
@@ -156,12 +245,11 @@ pub fn FlipItem(
     #[props(extends = div, extends = GlobalAttributes)] attributes: Vec<Attribute>,
     children: Element,
 ) -> Element {
-    let mounted = use_signal(|| None::<Rc<MountedData>>);
-    let mut prev = use_signal(|| None::<Rect>);
-    let mut last_epoch = use_signal(|| epoch);
-    let mut has_epoch_bumped = use_signal(|| false);
+    let mut mounted = use_hook(|| CopyValue::new(None::<Rc<MountedData>>));
+    let mut prev = use_hook(|| CopyValue::new(None::<Rect>));
+    let mut epoch_state = use_hook(|| CopyValue::new(EpochState::Initial(epoch)));
     let mut phase = use_signal(FlipPhase::default);
-    let mut measurement_generation = use_signal(|| 0u64);
+    let mut measurement_generation = use_hook(|| CopyValue::new(MeasureGeneration::default()));
     let style_config = use_hook(|| Rc::new(RefCell::new(FlipStyleConfig::default())));
 
     let mut attributes = attributes;
@@ -181,71 +269,83 @@ pub fn FlipItem(
     // async measurement + Invert/Rest render pair. Initial baseline lives in onmounted/onresize.
     let effect_config = style_config.clone();
     use_effect(use_reactive!(|epoch| {
-        if *last_epoch.peek() == epoch {
+        if epoch_state.read().epoch() == epoch {
             return;
         }
-        last_epoch.set(epoch);
-        has_epoch_bumped.set(true);
-        let Some(m) = mounted.peek().clone() else {
+        epoch_state.set(EpochState::Bumped(epoch));
+        let Some(m) = mounted.read().clone() else {
             return;
         };
-        measurement_generation += 1;
-        let generation = *measurement_generation.peek();
-        let cfg = effect_config.borrow().clone();
-        let full_neutral = compose_flip_style(&cfg.caller_style, NEUTRAL_STYLE);
-        let full_rest =
-            compose_flip_style(&cfg.caller_style, &rest_style(cfg.duration, &cfg.easing));
-        let old_prev = *prev.peek();
-        if let Some(layout) =
-            platform::flip_step(&m, &full_neutral, &full_rest, |visual, layout| {
-                compute_flip_delta(old_prev, visual, layout)
-                    .map(|d| compose_flip_style(&cfg.caller_style, &invert_style(d)))
-            })
-        {
-            if matches!(*phase.peek(), FlipPhase::Invert(_)) {
-                phase.set(FlipPhase::Rest);
+        let generation = measurement_generation.write().advance();
+        if cfg!(feature = "web") {
+            let cfg = effect_config.borrow();
+            let full_neutral = compose_flip_style(&cfg.caller_style, Cow::Borrowed(NEUTRAL_STYLE));
+            let full_rest =
+                compose_flip_style(&cfg.caller_style, rest_style(cfg.duration, &cfg.easing));
+            let old_prev = *prev.read();
+            if let Some(layout) =
+                platform::flip_step(&m, &full_neutral, &full_rest, |visual, layout| {
+                    compute_flip_delta(old_prev, visual, layout).map(|d| {
+                        compose_flip_style(&cfg.caller_style, Cow::Owned(invert_style(d)))
+                            .into_owned()
+                    })
+                })
+            {
+                if matches!(*phase.peek(), FlipPhase::Invert(_)) {
+                    phase.set(FlipPhase::Rest);
+                }
+                prev.set(Some(layout));
+                return;
             }
-            prev.set(Some(layout));
-            return;
         }
-        let mut prev = prev;
         spawn(async move {
             match m.get_client_rect().await {
                 Ok(r) => {
-                    if *measurement_generation.peek() != generation {
+                    if !measurement_generation
+                        .try_read()
+                        .is_ok_and(|g| *g == generation)
+                    {
                         return;
                     }
                     // Subtract any active fallback Invert transform to recover
                     // the un-transformed layout rect on rapid epoch bumps.
-                    let active_invert = match *phase.peek() {
-                        FlipPhase::Invert(d) => Some(d),
-                        FlipPhase::Rest => None,
+                    let active_invert = match phase.try_peek().ok().map(|p| *p) {
+                        Some(FlipPhase::Invert(d)) => Some(d),
+                        Some(FlipPhase::Rest) | None => None,
                     };
-                    let layout_origin = match active_invert {
-                        Some(d) => Point::new(r.origin.x - d.x, r.origin.y - d.y),
-                        None => Point::new(r.origin.x, r.origin.y),
+                    let raw = Rect::from(r);
+                    let now = match active_invert {
+                        Some(d) => raw.translate(Point::new(-d.x, -d.y)),
+                        None => raw,
                     };
-                    let now = Rect::new(
-                        layout_origin.x,
-                        layout_origin.y,
-                        r.size.width,
-                        r.size.height,
-                    );
+                    let old_prev = prev.try_read().ok().and_then(|p| *p);
                     let mut entered_invert = false;
-                    if let Some(d) = compute_flip_delta(*prev.peek(), now, now) {
-                        phase.set(FlipPhase::Invert(d));
+                    if let Some(d) = compute_flip_delta(old_prev, now, now) {
+                        if let Ok(mut p) = phase.try_write() {
+                            *p = FlipPhase::Invert(d);
+                        }
                         entered_invert = true;
                     }
                     if !entered_invert && active_invert.is_some() {
-                        phase.set(FlipPhase::Rest);
+                        if let Ok(mut p) = phase.try_write() {
+                            *p = FlipPhase::Rest;
+                        }
                     }
-                    prev.set(Some(now));
+                    if let Ok(mut slot) = prev.try_write() {
+                        *slot = Some(now);
+                    }
                 }
                 Err(_) => {
-                    if *measurement_generation.peek() == generation
-                        && matches!(*phase.peek(), FlipPhase::Invert(_))
+                    if measurement_generation
+                        .try_read()
+                        .is_ok_and(|g| *g == generation)
+                        && phase
+                            .try_peek()
+                            .is_ok_and(|p| matches!(*p, FlipPhase::Invert(_)))
                     {
-                        phase.set(FlipPhase::Rest);
+                        if let Ok(mut p) = phase.try_write() {
+                            *p = FlipPhase::Rest;
+                        }
                     }
                 }
             }
@@ -258,14 +358,20 @@ pub fn FlipItem(
         if !matches!(phase(), FlipPhase::Invert(_)) {
             return;
         }
-        let generation = *measurement_generation.peek();
-        if let Some(m) = mounted.peek().clone() {
+        let generation = *measurement_generation.read();
+        if let Some(m) = mounted.read().clone() {
             spawn(async move {
                 let _ = m.get_client_rect().await;
-                if *measurement_generation.peek() == generation
-                    && matches!(*phase.peek(), FlipPhase::Invert(_))
+                if measurement_generation
+                    .try_read()
+                    .is_ok_and(|g| *g == generation)
+                    && phase
+                        .try_peek()
+                        .is_ok_and(|p| matches!(*p, FlipPhase::Invert(_)))
                 {
-                    phase.set(FlipPhase::Rest);
+                    if let Ok(mut p) = phase.try_write() {
+                        *p = FlipPhase::Rest;
+                    }
                 }
             });
         } else {
@@ -274,14 +380,14 @@ pub fn FlipItem(
     });
 
     let functional_style = match phase() {
-        FlipPhase::Invert(d) => invert_style(d),
+        FlipPhase::Invert(d) => Cow::Owned(invert_style(d)),
         FlipPhase::Rest => rest_style(duration, &easing),
     };
-    let style = compose_flip_style(&caller_style, &functional_style);
+    let style = compose_flip_style(&caller_style, functional_style);
     let reduced_motion_css = use_reduced_motion_css();
 
     let mut merged_attrs = Vec::with_capacity(attributes.len() + 4);
-    merged_attrs.push(Attribute::new("style", style, None, false));
+    // Pushed in sorted name order: data-dnd-motion < onmounted < onresize < style.
     merged_attrs.push(Attribute::new(
         "data-dnd-motion",
         AttributeValue::Bool(true),
@@ -291,29 +397,27 @@ pub fn FlipItem(
     merged_attrs.push(dioxus::html::events::onmounted(
         move |evt: Event<MountedData>| {
             let data = evt.data();
-            let mut mounted = mounted;
             mounted.set(Some(data.clone()));
-            if prev.peek().is_some() {
+            if prev.read().is_some() {
                 return;
             }
             if let Some(rect) = platform::flip_rect(&data) {
                 prev.set(Some(rect));
                 return;
             }
-            measurement_generation += 1;
-            let generation = *measurement_generation.peek();
-            let mut prev = prev;
+            let generation = measurement_generation.write().advance();
             spawn(async move {
                 if let Ok(r) = data.get_client_rect().await {
-                    if *measurement_generation.peek() != generation || prev.peek().is_some() {
+                    if !measurement_generation
+                        .try_read()
+                        .is_ok_and(|g| *g == generation)
+                        || prev.try_read().is_ok_and(|p| p.is_some())
+                    {
                         return;
                     }
-                    prev.set(Some(Rect::new(
-                        r.origin.x,
-                        r.origin.y,
-                        r.size.width,
-                        r.size.height,
-                    )));
+                    if let Ok(mut slot) = prev.try_write() {
+                        *slot = Some(Rect::from(r));
+                    }
                 }
             });
         },
@@ -323,12 +427,12 @@ pub fn FlipItem(
             if !matches!(*phase.peek(), FlipPhase::Rest) {
                 return;
             }
-            let Some(m) = mounted.peek().clone() else {
+            let Some(m) = mounted.read().clone() else {
                 return;
             };
-            let ever_bumped = *has_epoch_bumped.peek();
+            let ever_bumped = epoch_state.read().ever_bumped();
             if let Some(measured) = platform::flip_rect(&m) {
-                if !ever_bumped || size_changed(*prev.peek(), measured.width, measured.height) {
+                if !ever_bumped || size_changed(*prev.read(), measured.width, measured.height) {
                     prev.set(Some(measured));
                 }
                 return;
@@ -338,64 +442,68 @@ pub fn FlipItem(
                     .data()
                     .get_border_box_size()
                     .ok()
-                    .is_none_or(|size| size_changed(*prev.peek(), size.width, size.height));
+                    .is_none_or(|size| size_changed(*prev.read(), size.width, size.height));
             if !should_refresh {
                 return;
             }
-            measurement_generation += 1;
-            let generation = *measurement_generation.peek();
-            let mut prev = prev;
+            let generation = measurement_generation.write().advance();
             spawn(async move {
                 if let Ok(r) = m.get_client_rect().await {
-                    if *measurement_generation.peek() != generation
-                        || !matches!(*phase.peek(), FlipPhase::Rest)
+                    if !measurement_generation
+                        .try_read()
+                        .is_ok_and(|g| *g == generation)
+                        || !phase
+                            .try_peek()
+                            .is_ok_and(|p| matches!(*p, FlipPhase::Rest))
                     {
                         return;
                     }
-                    prev.set(Some(Rect::new(
-                        r.origin.x,
-                        r.origin.y,
-                        r.size.width,
-                        r.size.height,
-                    )));
+                    if let Ok(mut slot) = prev.try_write() {
+                        *slot = Some(Rect::from(r));
+                    }
                 }
             });
         },
     ));
-    merged_attrs.extend(attributes);
-    merged_attrs.sort_by_key(|attr| (attr.name, attr.namespace));
+    merged_attrs.push(match style {
+        Cow::Borrowed(s) => Attribute::new("style", s, None, false),
+        Cow::Owned(s) => Attribute::new("style", s, None, false),
+    });
+    if !attributes.is_empty() {
+        merged_attrs.extend(attributes);
+        merged_attrs.sort_by_key(|attr| (attr.name, attr.namespace));
+    }
+    debug_assert!(merged_attrs.is_sorted_by_key(|attr| (attr.name, attr.namespace)));
 
-    let (before_css, inside_css, after_css) = match (as_tag, reduced_motion_css) {
-        (_, None) => (None, None, None),
-        (ElementTag::Li, Some(css)) => (None, Some(css), None),
-        (ElementTag::Tr, Some(css)) => (
-            None,
-            Some(rsx! {
-                td {
-                    style: "position: absolute; width: 0; height: 0; padding: 0; border: 0; overflow: hidden;",
-                    aria_hidden: true,
-                    {css}
-                }
-            }),
-            None,
-        ),
-        (ElementTag::Tbody, Some(css)) => (
-            None,
-            None,
-            Some(rsx! {
-                tfoot {
-                    aria_hidden: true,
-                    style: "position: absolute; width: 0; height: 0; border: 0; padding: 0; margin: 0;",
-                    tr {
-                        td {
-                            style: "padding: 0; border: 0;",
-                            {css}
-                        }
+    let reduced_motion = match (as_tag, as_tag.content_model(), reduced_motion_css) {
+        (_, _, None) => ReducedMotionSlot::None,
+        (ElementTag::Li, _, Some(css)) => ReducedMotionSlot::Inside(css),
+        (_, TagContentModel::TableRow, Some(css)) => ReducedMotionSlot::Inside(rsx! {
+            td {
+                style: "position: absolute; width: 0; height: 0; padding: 0; border: 0; overflow: hidden;",
+                aria_hidden: true,
+                {css}
+            }
+        }),
+        (_, TagContentModel::TableBody, Some(css)) => ReducedMotionSlot::After(rsx! {
+            tfoot {
+                aria_hidden: true,
+                style: "position: absolute; width: 0; height: 0; border: 0; padding: 0; margin: 0;",
+                tr {
+                    td {
+                        style: "padding: 0; border: 0;",
+                        {css}
                     }
                 }
-            }),
-        ),
-        (_, Some(css)) => (Some(css), None, None),
+            }
+        }),
+        (_, _, Some(css)) => ReducedMotionSlot::Before(css),
+    };
+    let (before_css, inside_css, after_css) = match reduced_motion {
+        ReducedMotionSlot::None => (None, None, None),
+        ReducedMotionSlot::Before(el) => (Some(el), None, None),
+        ReducedMotionSlot::Inside(el) => (None, Some(el), None),
+        ReducedMotionSlot::After(el) => (None, None, Some(el)),
     };
 
     let item = crate::core::components::render_element_tag!(as_tag, {
@@ -437,7 +545,10 @@ mod tests {
         assert_eq!(attributes.len(), 1);
         assert_eq!(attributes[0].name, "class");
 
-        let invert = compose_flip_style(&caller_style, &invert_style(Point::new(12.0, -8.0)));
+        let invert = compose_flip_style(
+            &caller_style,
+            Cow::Owned(invert_style(Point::new(12.0, -8.0))),
+        );
         assert_eq!(
             invert,
             "color: red; opacity:0.5; background-color:navy; transform: translate(12px, -8px); transition: none;"
@@ -445,7 +556,7 @@ mod tests {
 
         let rest = compose_flip_style(
             &caller_style,
-            &rest_style(Duration::from_millis(180), &Easing::EaseOut),
+            rest_style(Duration::from_millis(180), &Easing::EaseOut),
         );
         assert_eq!(
             rest,

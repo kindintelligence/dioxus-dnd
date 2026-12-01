@@ -1,14 +1,16 @@
+use std::borrow::Cow;
 use std::fmt;
 use std::rc::Rc;
-use std::time::Duration;
 
 use dioxus::core::AttributeValue;
 use dioxus::html::MountedData;
 use dioxus::prelude::*;
 use futures_util::StreamExt;
 
+use crate::core::activation::{DelaySpec, DelayTolerance};
 use crate::core::hooks::{use_dnd, use_zone_registry, SettleFlag};
 use crate::core::monitor::CancelReason;
+use crate::core::registry::UnmountedWarnContext;
 use crate::core::session::DragCompletion;
 use crate::core::state::DragStart;
 use crate::core::strings::use_dnd_strings;
@@ -27,8 +29,11 @@ use super::delivery::{
     SettleRoute, RELEASE_RECOVERY_MOVES,
 };
 use super::handle::{HandleMount, PendingActivation};
-use super::pointer::{pointer_client, primary_press, touch_style, HoldTimer, HOLD_DELAY};
-use super::{merge_style_invariant_last, take_attribute, ActivatorContext, CAPTURE_SHIELD_Z_INDEX};
+use super::pointer::{pointer_client, primary_press_for, touch_style, HoldTimer, HOLD_DELAY};
+use super::{
+    merge_style_invariant_last, take_attribute, ActivatorContext, TagContentModel,
+    CAPTURE_SHIELD_Z_INDEX, DRAGGABLE_INVARIANT_STYLE_PROPS, DRAGGABLE_PROTECTED_ATTRS,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum NavKey {
@@ -87,6 +92,27 @@ fn finish_pointer_source<T: Clone + 'static>(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct MeasureGeneration(u64);
+
+impl MeasureGeneration {
+    const fn next(self) -> Self {
+        Self(self.0.wrapping_add(1))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct HoldTrigger {
+    pointer_id: PointerId,
+    tolerance: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DefaultRole {
+    Inherit,
+    Suppress,
+}
+
 /// Non-render gesture tracking fields bundled into one copy value to reset atomically.
 #[derive(Clone, Copy)]
 struct PressState {
@@ -96,7 +122,7 @@ struct PressState {
     rect: Option<Rect>,
     /// High-water travel distance so moving out and back in cannot revalidate a delay tolerance.
     max_travel: f64,
-    measure_generation: u64,
+    measure_generation: MeasureGeneration,
     empty_held_moves: u8,
     mods: Modifiers,
 }
@@ -108,7 +134,7 @@ impl Default for PressState {
             offset: Point::default(),
             rect: None,
             max_travel: 0.0,
-            measure_generation: 0,
+            measure_generation: MeasureGeneration::default(),
             empty_held_moves: 0,
             mods: Modifiers::empty(),
         }
@@ -117,7 +143,7 @@ impl Default for PressState {
 
 impl PressState {
     fn reset_preserving_generation(&mut self) {
-        let next_gen = self.measure_generation.wrapping_add(1);
+        let next_gen = self.measure_generation.next();
         *self = Self {
             measure_generation: next_gen,
             ..Self::default()
@@ -170,7 +196,8 @@ pub struct DraggableOptions<T: DndPayload> {
     /// default to `Some("button")` except on table/list elements where native
     /// semantics are preserved.
     pub role: Option<&'static str>,
-    role_override: bool,
+    default_role: DefaultRole,
+    payload_resolver: Option<Callback<(), T>>,
     /// Fired when a drag begins.
     pub on_drag_start: Option<EventHandler<()>>,
     /// Fired when the drag ends with a [`DragCompletion`] (`Dropped` or
@@ -195,7 +222,8 @@ impl<T: DndPayload> Clone for DraggableOptions<T> {
             as_tag: self.as_tag,
             tabindex: self.tabindex,
             role: self.role,
-            role_override: self.role_override,
+            default_role: self.default_role,
+            payload_resolver: self.payload_resolver,
             on_drag_start: self.on_drag_start,
             on_drag_end: self.on_drag_end,
             on_click: self.on_click,
@@ -216,7 +244,8 @@ impl<T: DndPayload> PartialEq for DraggableOptions<T> {
             && self.as_tag == other.as_tag
             && self.tabindex == other.tabindex
             && self.role == other.role
-            && self.role_override == other.role_override
+            && self.default_role == other.default_role
+            && self.payload_resolver == other.payload_resolver
             && self.on_drag_start == other.on_drag_start
             && self.on_drag_end == other.on_drag_end
             && self.on_click == other.on_click
@@ -236,6 +265,7 @@ impl<T: DndPayload> fmt::Debug for DraggableOptions<T> {
             .field("as_tag", &self.as_tag)
             .field("tabindex", &self.tabindex)
             .field("role", &self.role)
+            .field("default_role", &self.default_role)
             .field("has_on_drag_start", &self.on_drag_start.is_some())
             .field("has_on_drag_end", &self.on_drag_end.is_some())
             .field("has_on_click", &self.on_click.is_some())
@@ -260,7 +290,8 @@ impl<T: DndPayload> DraggableOptions<T> {
             as_tag: ElementTag::Div,
             tabindex: None,
             role: None,
-            role_override: false,
+            default_role: DefaultRole::Inherit,
+            payload_resolver: None,
             on_drag_start: None,
             on_drag_end: None,
             on_click: None,
@@ -328,7 +359,15 @@ impl<T: DndPayload> DraggableOptions<T> {
     #[must_use]
     pub fn with_role(mut self, role: impl Into<Option<&'static str>>) -> Self {
         self.role = role.into();
-        self.role_override = true;
+        self.default_role = DefaultRole::Suppress;
+        self
+    }
+
+    /// Lazily materialize the drag payload only when a drag actually starts
+    /// (avoids cloning multi-select batches on idle renders).
+    #[must_use]
+    pub(crate) fn with_payload_resolver(mut self, resolver: Callback<(), T>) -> Self {
+        self.payload_resolver = Some(resolver);
         self
     }
 
@@ -370,9 +409,9 @@ pub struct DraggableAttrs {
     base_style: &'static str,
     show_shield: bool,
     hold_pid: Option<PointerId>,
-    activation_delays: Vec<(Duration, f64)>,
+    activation_delays: Vec<DelaySpec>,
     on_legacy_hold: Callback<PointerId>,
-    on_constraint_hold: Callback<(PointerId, f64)>,
+    on_constraint_hold: Callback<HoldTrigger>,
     on_mounted_cb: Callback<Rc<MountedData>>,
     on_pointer_down: Callback<PointerEvent>,
     on_pointer_move: Callback<PointerEvent>,
@@ -407,16 +446,24 @@ impl DraggableAttrs {
         self.on_mounted_cb.call(mounted);
     }
 
+    pub(crate) fn on_mounted_callback(&self) -> Callback<Rc<MountedData>> {
+        self.on_mounted_cb
+    }
+
     /// Required invariant CSS declarations (`touch-action`, `user-select`, etc.).
     #[must_use]
     pub const fn base_style(&self) -> &'static str {
         self.base_style
     }
 
-    /// Draggable attributes and listeners omitting `onmounted` and `style`,
-    /// sorted by attribute name for composite wrappers.
-    #[must_use]
-    pub fn attrs_without_mounted_or_style(&self) -> Vec<Attribute> {
+    fn push_ordered_attrs(
+        &self,
+        attrs: &mut Vec<Attribute>,
+        include_mounted: bool,
+        style: Option<Cow<'static, str>>,
+        custom_role: Option<AttributeValue>,
+        custom_tabindex: Option<AttributeValue>,
+    ) {
         let on_pointer_down = self.on_pointer_down;
         let on_pointer_move = self.on_pointer_move;
         let on_pointer_up = self.on_pointer_up;
@@ -431,7 +478,8 @@ impl DraggableAttrs {
         let on_key_down = self.on_key_down;
         let on_focus_out = self.on_focus_out;
 
-        let mut attrs = Vec::with_capacity(20);
+        // Pushed in exact `(name, namespace)` lexicographic order so callers
+        // without extra forwarded attributes skip `sort_by_key`.
         if self.surface {
             attrs.push(Attribute::new(
                 "aria-roledescription",
@@ -461,6 +509,14 @@ impl DraggableAttrs {
         attrs.push(dioxus::html::events::onlostpointercapture(move |evt| {
             on_lost_pointer_capture.call(evt)
         }));
+        if include_mounted {
+            let on_mounted = self.on_mounted_cb;
+            attrs.push(dioxus::html::events::onmounted(
+                move |evt: Event<MountedData>| {
+                    on_mounted.call(evt.data());
+                },
+            ));
+        }
         attrs.push(dioxus::html::events::onpointercancel(move |evt| {
             on_pointer_cancel.call(evt)
         }));
@@ -479,16 +535,32 @@ impl DraggableAttrs {
         attrs.push(dioxus::html::events::ontouchmove(move |evt| {
             on_touch_move.call(evt)
         }));
-        if let Some(role) = self.role {
+        if let Some(role) = custom_role {
             attrs.push(Attribute::new("role", role, None, false));
+        } else if let Some(role) = self.role {
+            attrs.push(Attribute::new("role", role, None, false));
+        }
+        if let Some(style) = style {
+            match style {
+                Cow::Borrowed(s) => attrs.push(Attribute::new("style", s, None, false)),
+                Cow::Owned(s) => attrs.push(Attribute::new("style", s, None, false)),
+            }
         }
         attrs.push(Attribute::new(
             "tabindex",
-            AttributeValue::Int(self.tabindex),
+            custom_tabindex.unwrap_or(AttributeValue::Int(self.tabindex)),
             None,
             false,
         ));
-        attrs.sort_by_key(|attr| (attr.name, attr.namespace));
+        debug_assert!(attrs.is_sorted_by_key(|attr| (attr.name, attr.namespace)));
+    }
+
+    /// Draggable attributes and listeners omitting `onmounted` and `style`,
+    /// sorted by attribute name for composite wrappers.
+    #[must_use]
+    pub fn attrs_without_mounted_or_style(&self) -> Vec<Attribute> {
+        let mut attrs = Vec::with_capacity(18);
+        self.push_ordered_attrs(&mut attrs, false, None, None, None);
         attrs
     }
 
@@ -498,15 +570,14 @@ impl DraggableAttrs {
     /// `..drag.attrs()`.
     #[must_use]
     pub fn attrs(&self) -> Vec<Attribute> {
-        let mut attrs = self.attrs_without_mounted_or_style();
-        let on_mounted = self.on_mounted_cb;
-        attrs.push(dioxus::html::events::onmounted(
-            move |evt: Event<MountedData>| {
-                on_mounted.call(evt.data());
-            },
-        ));
-        attrs.push(Attribute::new("style", self.base_style, None, false));
-        attrs.sort_by_key(|attr| (attr.name, attr.namespace));
+        let mut attrs = Vec::with_capacity(20);
+        self.push_ordered_attrs(
+            &mut attrs,
+            true,
+            Some(Cow::Borrowed(self.base_style)),
+            None,
+            None,
+        );
         attrs
     }
 
@@ -525,14 +596,14 @@ impl DraggableAttrs {
             // handlers above when native capture is unavailable; gated on
             // `dnd.dragging()` so external completion never strands an input shield.
             if show_shield {
-                match as_tag {
-                    ElementTag::Tr => rsx! {
+                match as_tag.content_model() {
+                    TagContentModel::TableRow => rsx! {
                         td {
                             style: "position: fixed; inset: 0; z-index: {CAPTURE_SHIELD_Z_INDEX}; touch-action: none;",
                             aria_hidden: true,
                         }
                     },
-                    ElementTag::Tbody => rsx! {
+                    TagContentModel::TableBody => rsx! {
                         tr {
                             style: "position: absolute; width: 0; height: 0; overflow: hidden;",
                             aria_hidden: true,
@@ -542,13 +613,13 @@ impl DraggableAttrs {
                             }
                         }
                     },
-                    ElementTag::Ul | ElementTag::Ol => rsx! {
+                    TagContentModel::List => rsx! {
                         li {
                             style: "position: fixed; inset: 0; z-index: {CAPTURE_SHIELD_Z_INDEX}; list-style: none; touch-action: none;",
                             aria_hidden: true,
                         }
                     },
-                    _ => rsx! {
+                    TagContentModel::Flow => rsx! {
                         div {
                             style: "position: fixed; inset: 0; z-index: {CAPTURE_SHIELD_Z_INDEX}; touch-action: none;",
                             aria_hidden: true,
@@ -565,15 +636,18 @@ impl DraggableAttrs {
                         on_hold: move |pid| on_legacy_hold.call(pid),
                     }
                 } else {
-                    for (timer_index, (duration, tolerance)) in
-                        activation_delays.iter().copied().enumerate()
-                    {
+                    for (timer_index, spec) in activation_delays.iter().copied().enumerate() {
                         HoldTimer {
-                            key: "{timer_index}-{duration.as_millis()}",
+                            key: "{timer_index}-{spec.duration.as_millis()}",
                             pointer_id: pid,
-                            delay: duration,
+                            delay: spec.duration,
                             as_tag,
-                            on_hold: move |pid| on_constraint_hold.call((pid, tolerance)),
+                            on_hold: move |pid| {
+                                on_constraint_hold.call(HoldTrigger {
+                                    pointer_id: pid,
+                                    tolerance: spec.tolerance,
+                                });
+                            },
                         }
                     }
                 }
@@ -611,7 +685,8 @@ pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> Dragg
         as_tag,
         tabindex,
         role,
-        role_override,
+        default_role,
+        payload_resolver,
         on_drag_start,
         on_drag_end,
         on_click: on_click_cb,
@@ -636,17 +711,19 @@ pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> Dragg
         .unwrap_or(f64::INFINITY);
     let activation_delays = activation_constraint
         .as_ref()
-        .map(|c| c.delays())
+        .map(|c| c.delay_specs())
         .unwrap_or_default();
     let has_activation_delay = !activation_delays.is_empty();
 
     let mut pending_activation = use_hook(|| CopyValue::new(PendingActivation::default()));
     let handle_mount = use_hook(|| CopyValue::new(HandleMount::default()));
-    let kb_payload = payload.clone();
-    let pointer_payload = payload.clone();
-    let attr_payload = payload.clone();
-    let kb_label = label.clone();
+    // Share one `Rc<T>` across internal closures instead of deep-cloning `T` per render.
+    let payload = Rc::new(payload);
+    let kb_payload = Rc::clone(&payload);
+    let pointer_payload = Rc::clone(&payload);
+    let attr_payload = Rc::clone(&payload);
     let mount_payload = payload;
+    let kb_label = label;
     let mut phase = use_signal(|| GesturePhase::Idle);
     // Local copy of the owned drag session; guards async measurements and teardown.
     let mut session = use_hook(|| CopyValue::new(None::<DragSessionId>));
@@ -822,9 +899,11 @@ pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> Dragg
 
     let begin_drag = use_callback(move |at: Point| {
         let press_snapshot = *press.read();
+        let active_payload =
+            payload_resolver.map_or_else(|| (*pointer_payload).clone(), |cb| cb.call(()));
         let id = dnd.start_tracked_with_metadata(
             drag_id,
-            DragStart::new(pointer_payload.clone(), at)
+            DragStart::new(active_payload, at)
                 .with_source(zone)
                 .with_grab(press_snapshot.offset)
                 .with_effect(effect)
@@ -857,18 +936,13 @@ pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> Dragg
                 spawn(async move {
                     if let Ok(r) = m.get_client_rect().await {
                         if dnd.is_session(id) {
-                            dnd.set_source_rect(Some(Rect::new(
-                                r.origin.x,
-                                r.origin.y,
-                                r.size.width,
-                                r.size.height,
-                            )));
+                            dnd.set_source_rect(Some(Rect::from(r)));
                         }
                     }
                 });
             }
         }
-        registry.warn_if_unmounted("started");
+        registry.warn_if_unmounted(UnmountedWarnContext::DragStarted);
         match membership {
             Some(j) => {
                 j.world.begin_from(j.key);
@@ -925,6 +999,9 @@ pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> Dragg
         if let Some(joined) = membership {
             joined.sync_global_pointer(point);
             joined.world.update_modifiers(current_mods);
+            if !dnd.is_session(id) {
+                return;
+            }
         }
         let effect = effective_effect(effect, current_mods);
         dnd.set_proposed_effect(effect);
@@ -982,7 +1059,8 @@ pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> Dragg
                         })
                         .unwrap_or(DropDelivery::Rejected);
                     if delivery == DropDelivery::Rejected {
-                        rec.registry.warn_if_unmounted("cancelled with NoTarget");
+                        rec.registry
+                            .warn_if_unmounted(UnmountedWarnContext::DroppedWithoutTarget);
                         finish_pointer_source(
                             Some(j),
                             &mut dnd,
@@ -1019,7 +1097,7 @@ pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> Dragg
                 None => DropDelivery::Rejected,
             };
             if delivery == DropDelivery::Rejected {
-                registry.warn_if_unmounted("cancelled with NoTarget");
+                registry.warn_if_unmounted(UnmountedWarnContext::DroppedWithoutTarget);
                 finish_pointer_source(
                     membership,
                     &mut dnd,
@@ -1032,13 +1110,22 @@ pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> Dragg
 
     let on_mounted_cb = use_callback(move |m: Rc<MountedData>| {
         node.set(Some(m.clone()));
-        if !disabled && dnd.claim_refocus(&mount_payload) {
-            if uses_handle {
-                activator_ctx.focus_or_defer();
-            } else {
-                spawn(async move {
-                    let _ = m.set_focus(true).await;
-                });
+        if !disabled {
+            let claimed = match payload_resolver {
+                Some(resolver) => {
+                    let resolved = resolver.call(());
+                    dnd.claim_refocus(&resolved)
+                }
+                None => dnd.claim_refocus(&mount_payload),
+            };
+            if claimed {
+                if uses_handle {
+                    activator_ctx.focus_or_defer();
+                } else {
+                    spawn(async move {
+                        let _ = m.set_focus(true).await;
+                    });
+                }
             }
         }
     });
@@ -1052,7 +1139,7 @@ pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> Dragg
             pending_activation.set(PendingActivation::None);
         }
         let kind = PointerKind::from_pointer_type(&evt.pointer_type());
-        if !primary_press(&evt) {
+        if !primary_press_for(kind, &evt) {
             // Second touch finger during a touch gesture is a pinch; cancel and yield to page.
             let gesture = *phase.peek();
             if gesture != GesturePhase::Idle
@@ -1111,7 +1198,7 @@ pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> Dragg
         // not whichever nested child (`event.target`) received `pointerdown`.
         let measurement_generation = {
             let mut p = press.write();
-            p.measure_generation = p.measure_generation.wrapping_add(1);
+            p.measure_generation = p.measure_generation.next();
             p.kind = kind;
             p.max_travel = 0.0;
             p.empty_held_moves = 0;
@@ -1138,7 +1225,7 @@ pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> Dragg
                         {
                             return;
                         }
-                        let rect = Rect::new(r.origin.x, r.origin.y, r.size.width, r.size.height);
+                        let rect = Rect::from(r);
                         let grab = grab_offset_from_rect(client_at, rect, fallback_offset);
                         {
                             let Ok(mut p) = press.try_write() else {
@@ -1200,7 +1287,7 @@ pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> Dragg
                 }
             };
             if let Some(constraint) = &activation_constraint {
-                if constraint.exceeded_delay_tolerance(max_travel, 0.0) {
+                if constraint.delay_tolerance_status(max_travel) == DelayTolerance::Exceeded {
                     hold_pid.set(None);
                     if constraint.distance().is_none() {
                         let _ = step(GestureEvent::Cancel, activation_threshold);
@@ -1212,9 +1299,6 @@ pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> Dragg
         let current_mods = evt.modifiers();
         if press.read().mods != current_mods {
             press.write().mods = current_mods;
-        }
-        if let Some(joined) = membership {
-            joined.world.update_modifiers(current_mods);
         }
         let released = if matches!(*phase.peek(), GesturePhase::Dragging { .. })
             && evt.held_buttons().is_empty()
@@ -1250,8 +1334,31 @@ pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> Dragg
                     return;
                 }
                 let proposed = effective_effect(effect, current_mods);
-                dnd.set_proposed_effect(proposed);
-                update_drag_hover(registry, &mut dnd, membership, at, proposed);
+                let mut hover_refreshed = false;
+                if let Some(joined) = membership {
+                    if joined.world.modifiers() != current_mods {
+                        // Sync global pointer first so `update_modifiers` refreshes hover at
+                        // the new position instead of running hover resolution twice per move.
+                        joined.sync_global_pointer(at);
+                        let will_refresh = dnd.dragging_peek()
+                            && dnd.mode_peek().is_pointer()
+                            && joined.world.bridging_enabled()
+                            && joined.world.drag_generation_peek().is_some()
+                            && joined
+                                .geometry
+                                .to_global(at)
+                                .is_some_and(|g| joined.world.resolve_global(g).is_some());
+                        joined.world.update_modifiers(current_mods);
+                        if !dnd.is_session(id) {
+                            return;
+                        }
+                        hover_refreshed = will_refresh;
+                    }
+                }
+                if !hover_refreshed {
+                    dnd.set_proposed_effect(proposed);
+                    update_drag_hover(registry, &mut dnd, membership, at, proposed);
+                }
             }
             GestureEffect::Drop { at: point } => finish_drop(point),
             _ => {}
@@ -1269,9 +1376,6 @@ pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> Dragg
         let current_mods = evt.modifiers();
         if press.read().mods != current_mods {
             press.write().mods = current_mods;
-        }
-        if let Some(joined) = membership {
-            joined.world.update_modifiers(current_mods);
         }
         let GestureEffect::Drop { at: point } = step(
             GestureEvent::Up {
@@ -1388,9 +1492,11 @@ pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> Dragg
         if !dnd.dragging_peek() && is_activate {
             evt.prevent_default();
             evt.stop_propagation();
+            let active_payload =
+                payload_resolver.map_or_else(|| (*kb_payload).clone(), |cb| cb.call(()));
             let id = dnd.start_tracked_with_metadata(
                 drag_id,
-                DragStart::new(kb_payload.clone(), Point::default())
+                DragStart::new(active_payload, Point::default())
                     .with_source(zone)
                     .with_effect(effect)
                     .with_mode(DragMode::Keyboard),
@@ -1527,30 +1633,57 @@ pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> Dragg
         }
     });
 
-    let on_constraint_hold = use_callback(move |(pid, tolerance): (PointerId, f64)| {
-        if press.read().max_travel <= tolerance {
-            if let GestureEffect::Begin { at, .. } =
-                step(GestureEvent::Hold { pointer_id: pid }, activation_threshold)
-            {
+    let on_constraint_hold = use_callback(move |trigger: HoldTrigger| {
+        if press.read().max_travel <= trigger.tolerance {
+            if let GestureEffect::Begin { at, .. } = step(
+                GestureEvent::Hold {
+                    pointer_id: trigger.pointer_id,
+                },
+                activation_threshold,
+            ) {
                 begin_drag.call(at);
             }
         }
     });
 
-    let dnd_dragging = dnd.dragging();
-    let is_dragging = dnd_dragging
-        && (dnd.drag_id() == Some(drag_id)
-            || (!dnd.has_explicit_drag_id() && dnd.payload().as_ref() == Some(&attr_payload)));
+    // Memoize per-source dragging state so starting/ending a drag only re-renders
+    // the active source and compares payloads by reference without cloning `T`.
+    let is_dragging_memo = use_memo(use_reactive!(|(
+        drag_id,
+        attr_payload,
+        payload_resolver,
+    )| {
+        if !dnd.dragging() {
+            return false;
+        }
+        if dnd.drag_id() == Some(drag_id) {
+            return true;
+        }
+        if dnd.has_explicit_drag_id() {
+            return false;
+        }
+        match payload_resolver {
+            Some(resolver) => {
+                // Evaluate resolver before acquiring `dnd`'s payload read guard.
+                let expected = resolver.call(());
+                dnd.with_payload(|active| active == Some(&expected))
+            }
+            None => dnd.with_payload(|active| active == Some(attr_payload.as_ref())),
+        }
+    }));
+    let is_dragging = is_dragging_memo();
+    // Check local `phase()` first so idle draggables never subscribe to `dnd.dragging()` here.
     let show_shield =
-        matches!(phase(), GesturePhase::Dragging { .. }) && dnd_dragging && !captured();
+        matches!(phase(), GesturePhase::Dragging { .. }) && dnd.dragging() && !captured();
     let active_hold_pid = hold_pid();
 
-    let resolved_role = if role_override || role.is_some() {
-        role
-    } else if surface && !suppresses_button_role(as_tag) {
-        Some("button")
-    } else {
-        None
+    let resolved_role = match (role, default_role) {
+        (Some(explicit), _) => Some(explicit),
+        (None, DefaultRole::Suppress) => None,
+        (None, DefaultRole::Inherit) if surface && !suppresses_button_role(as_tag) => {
+            Some("button")
+        }
+        (None, DefaultRole::Inherit) => None,
     };
     let resolved_tabindex = tabindex.unwrap_or(if disabled || !surface { -1 } else { 0 });
 
@@ -1635,22 +1768,24 @@ pub fn Draggable<T: DndPayload>(
     let auto_drag_id = use_hook(DragId::auto);
     let drag_id = drag_id.unwrap_or(auto_drag_id);
     rsx! {
-        for keyed_drag_id in [drag_id] {
+        for (keyed_drag_id, payload, activation, label, attributes, children) in
+            [(drag_id, payload, activation, label, attributes, children)]
+        {
             DraggableInstance::<T> {
                 key: "{keyed_drag_id}",
-                payload: payload.clone(),
+                payload,
                 drag_id: keyed_drag_id,
                 zone,
                 effect,
                 disabled,
-                activation: activation.clone(),
+                activation,
                 touch,
-                label: label.clone(),
+                label,
                 as_tag,
                 on_drag_start,
                 on_drag_end,
-                attributes: attributes.clone(),
-                {children.clone()}
+                attributes,
+                {children}
             }
         }
     }
@@ -1684,7 +1819,8 @@ fn DraggableInstance<T: DndPayload>(
         as_tag,
         tabindex: None,
         role: None,
-        role_override: false,
+        default_role: DefaultRole::Inherit,
+        payload_resolver: None,
         on_drag_start,
         on_drag_end,
         on_click: None,
@@ -1692,62 +1828,24 @@ fn DraggableInstance<T: DndPayload>(
     let mut attributes = attributes;
     let custom_tabindex = take_attribute(&mut attributes, "tabindex");
     let custom_role = take_attribute(&mut attributes, "role");
-    super::protect_attributes(
-        &mut attributes,
-        &[
-            "data-dragging",
-            "data-disabled",
-            "onmounted",
-            "onpointerdown",
-            "onpointermove",
-            "onpointerup",
-            "onpointercancel",
-            "onlostpointercapture",
-            "onpointerleave",
-            "onclick",
-            "onfocus",
-            "onblur",
-            "ontouchmove",
-            "oncontextmenu",
-            "aria-roledescription",
-            "onkeydown",
-            "onfocusout",
-        ],
-    );
+    super::protect_attributes(&mut attributes, DRAGGABLE_PROTECTED_ATTRS);
     let style = merge_style_invariant_last(
         &mut attributes,
         drag.base_style(),
-        &[
-            "touch-action",
-            "user-select",
-            "-webkit-user-select",
-            "-webkit-touch-callout",
-        ],
+        DRAGGABLE_INVARIANT_STYLE_PROPS,
     );
-    let mut merged_attrs = drag.attrs_without_mounted_or_style();
-    if let Some(tabindex) = custom_tabindex {
-        if let Some(slot) = merged_attrs.iter_mut().find(|attr| attr.name == "tabindex") {
-            slot.value = tabindex;
-        } else {
-            merged_attrs.push(Attribute::new("tabindex", tabindex, None, false));
-        }
+    let mut merged_attrs = Vec::with_capacity(20 + attributes.len());
+    drag.push_ordered_attrs(
+        &mut merged_attrs,
+        true,
+        Some(Cow::Owned(style)),
+        custom_role,
+        custom_tabindex,
+    );
+    if !attributes.is_empty() {
+        merged_attrs.extend(attributes);
+        merged_attrs.sort_by_key(|attr| (attr.name, attr.namespace));
     }
-    if let Some(role) = custom_role {
-        if let Some(slot) = merged_attrs.iter_mut().find(|attr| attr.name == "role") {
-            slot.value = role;
-        } else {
-            merged_attrs.push(Attribute::new("role", role, None, false));
-        }
-    }
-    merged_attrs.push(Attribute::new("style", style, None, false));
-    let on_mounted = drag.on_mounted_cb;
-    merged_attrs.push(dioxus::html::events::onmounted(
-        move |evt: Event<MountedData>| {
-            on_mounted.call(evt.data());
-        },
-    ));
-    merged_attrs.extend(attributes);
-    merged_attrs.sort_by_key(|attr| (attr.name, attr.namespace));
     let aux = drag.aux();
 
     super::render_element_tag!(

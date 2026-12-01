@@ -70,6 +70,18 @@ impl Collision {
     }
 }
 
+const DEFAULT_RECOVERY_RADIUS: f64 = 48.0;
+
+/// Clamp non-finite or non-positive radii/tolerances to `0.0`.
+#[must_use]
+pub(crate) const fn sanitize_non_negative(v: f64) -> f64 {
+    if v.is_finite() && v > 0.0 {
+        v
+    } else {
+        0.0
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct CollisionRequest<T> {
@@ -82,7 +94,7 @@ pub struct CollisionRequest<T> {
 
 impl<T> CollisionRequest<T> {
     #[must_use]
-    pub fn new(pointer: Point, payload: T, candidates: Vec<ZoneCandidate>) -> Self {
+    pub const fn new(pointer: Point, payload: T, candidates: Vec<ZoneCandidate>) -> Self {
         Self {
             pointer,
             active_rect: None,
@@ -93,14 +105,14 @@ impl<T> CollisionRequest<T> {
     }
 
     #[must_use]
-    pub fn with_active_rect(mut self, rect: Rect) -> Self {
+    pub const fn with_active_rect(mut self, rect: Rect) -> Self {
         self.active_rect = Some(rect);
         self
     }
 
     #[must_use]
-    pub fn with_max_distance(mut self, max_distance: f64) -> Self {
-        self.max_distance = max_distance;
+    pub const fn with_max_distance(mut self, max_distance: f64) -> Self {
+        self.max_distance = sanitize_non_negative(max_distance);
         self
     }
 }
@@ -192,7 +204,7 @@ impl<T> Default for ReleasePolicy<T> {
     fn default() -> Self {
         Self {
             collision: CollisionDetector::default(),
-            recovery_radius: 48.0,
+            recovery_radius: DEFAULT_RECOVERY_RADIUS,
             retention: HoverRetention::Exact,
         }
     }
@@ -200,10 +212,11 @@ impl<T> Default for ReleasePolicy<T> {
 
 impl<T> ReleasePolicy<T> {
     #[must_use]
-    pub fn strategy(strategy: CollisionStrategy) -> Self {
+    pub const fn strategy(strategy: CollisionStrategy) -> Self {
         Self {
             collision: CollisionDetector::BuiltIn(strategy),
-            ..Self::default()
+            recovery_radius: DEFAULT_RECOVERY_RADIUS,
+            retention: HoverRetention::Exact,
         }
     }
 
@@ -217,12 +230,8 @@ impl<T> ReleasePolicy<T> {
     }
 
     #[must_use]
-    pub fn with_recovery_radius(mut self, recovery_radius: f64) -> Self {
-        self.recovery_radius = if recovery_radius.is_finite() {
-            recovery_radius.max(0.0)
-        } else {
-            0.0
-        };
+    pub const fn with_recovery_radius(mut self, recovery_radius: f64) -> Self {
+        self.recovery_radius = sanitize_non_negative(recovery_radius);
         self
     }
 
@@ -233,23 +242,29 @@ impl<T> ReleasePolicy<T> {
     }
 
     #[must_use]
-    pub fn with_retention(mut self, retention: HoverRetention) -> Self {
+    pub const fn with_retention(mut self, retention: HoverRetention) -> Self {
         self.retention = retention;
         self
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct CandidateMeta {
+    priority: i32,
+    order: usize,
+}
+
 #[must_use]
 pub fn rank_collisions<T: Clone + 'static>(
     detector: CollisionDetector<T>,
-    request: CollisionRequest<T>,
+    mut request: CollisionRequest<T>,
 ) -> Vec<Collision> {
+    let max_distance = sanitize_non_negative(request.max_distance);
+    request.max_distance = max_distance;
     match detector {
-        CollisionDetector::BuiltIn(strategy) => {
-            rank_builtin(strategy, &request, request.max_distance)
-        }
+        CollisionDetector::BuiltIn(strategy) => rank_builtin(strategy, &request, max_distance),
         CollisionDetector::FirstMatch(strategies) => {
-            if request.max_distance > 0.0 {
+            if max_distance > 0.0 {
                 for &strategy in &strategies {
                     let ranked = rank_builtin(strategy, &request, 0.0);
                     if !ranked.is_empty() {
@@ -258,7 +273,7 @@ pub fn rank_collisions<T: Clone + 'static>(
                 }
             }
             for strategy in strategies {
-                let ranked = rank_builtin(strategy, &request, request.max_distance);
+                let ranked = rank_builtin(strategy, &request, max_distance);
                 if !ranked.is_empty() {
                     return ranked;
                 }
@@ -266,48 +281,74 @@ pub fn rank_collisions<T: Clone + 'static>(
             Vec::new()
         }
         CollisionDetector::Fn(func) => {
-            let candidates = request.candidates.clone();
-            sort_custom_collisions(&candidates, func(request))
+            let meta = extract_candidate_meta(&request.candidates);
+            sort_custom_collisions(&meta, func(request))
         }
         CollisionDetector::Custom(callback) => {
-            let candidates = request.candidates.clone();
-            sort_custom_collisions(&candidates, callback.call(request))
+            let meta = extract_candidate_meta(&request.candidates);
+            sort_custom_collisions(&meta, callback.call(request))
         }
     }
 }
 
+fn extract_candidate_meta(candidates: &[ZoneCandidate]) -> Vec<(ZoneId, CandidateMeta)> {
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    candidates
+        .iter()
+        .map(|c| {
+            (
+                c.id,
+                CandidateMeta {
+                    priority: c.priority,
+                    order: c.order,
+                },
+            )
+        })
+        .collect()
+}
+
 fn sort_custom_collisions(
-    candidates: &[ZoneCandidate],
-    mut ranked: Vec<Collision>,
+    candidates: &[(ZoneId, CandidateMeta)],
+    ranked: Vec<Collision>,
 ) -> Vec<Collision> {
     if ranked.len() <= 1 {
         return ranked;
     }
-    // Pre-index priority and order so sort tie-breaking stays O(n log n).
-    let meta: HashMap<ZoneId, (i32, usize)> = candidates
-        .iter()
-        .map(|candidate| (candidate.id, (candidate.priority, candidate.order)))
+    let meta: HashMap<ZoneId, CandidateMeta> = candidates.iter().copied().collect();
+    let mut keyed: Vec<(Collision, CandidateMeta)> = ranked
+        .into_iter()
+        .map(|collision| {
+            let info = meta.get(&collision.zone).copied().unwrap_or_default();
+            (collision, info)
+        })
         .collect();
-    let priority = |zone: ZoneId| meta.get(&zone).map(|(p, _)| *p).unwrap_or_default();
-    let order = |zone: ZoneId| meta.get(&zone).map(|(_, o)| *o).unwrap_or_default();
-    ranked.sort_by(|a, b| {
-        priority(b.zone)
-            .cmp(&priority(a.zone))
+    keyed.sort_by(|(a, ma), (b, mb)| {
+        mb.priority
+            .cmp(&ma.priority)
             .then_with(|| a.score.total_cmp(&b.score))
-            .then_with(|| order(b.zone).cmp(&order(a.zone)))
+            .then_with(|| mb.order.cmp(&ma.order))
     });
-    ranked
+    keyed.into_iter().map(|(collision, _)| collision).collect()
+}
+
+/// Whether a built-in collision hit directly or fell back to recovery radius.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum MatchPrecision {
+    Recovery,
+    Exact,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct BuiltInScore {
     pub(crate) score: f64,
-    pub(crate) exact: bool,
+    pub(crate) precision: MatchPrecision,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct BuiltInRankKey {
-    pub(crate) exact: bool,
+    pub(crate) precision: MatchPrecision,
     pub(crate) priority: i32,
     pub(crate) score: f64,
     pub(crate) order: usize,
@@ -316,8 +357,8 @@ pub(crate) struct BuiltInRankKey {
 impl BuiltInRankKey {
     pub(crate) fn cmp_rank(self, other: Self) -> std::cmp::Ordering {
         other
-            .exact
-            .cmp(&self.exact)
+            .precision
+            .cmp(&self.precision)
             .then_with(|| other.priority.cmp(&self.priority))
             .then_with(|| self.score.total_cmp(&other.score))
             // Later registration wins exact ties.
@@ -325,59 +366,138 @@ impl BuiltInRankKey {
     }
 }
 
-pub(crate) fn score_builtin_candidate(
+/// Pre-validated active drag rect hoisted outside candidate scoring loops.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ActiveRectState {
+    None,
+    Finite(Rect),
+    Invalid,
+}
+
+impl ActiveRectState {
+    pub(crate) const fn from_option(rect: Option<Rect>) -> Self {
+        match rect {
+            Some(r) if r.is_finite() => Self::Finite(r),
+            Some(_) => Self::Invalid,
+            None => Self::None,
+        }
+    }
+}
+
+pub(crate) fn score_builtin_candidate_prepared(
     strategy: CollisionStrategy,
     pointer: Point,
-    active_rect: Option<Rect>,
+    pointer_finite: bool,
+    active_rect: ActiveRectState,
     candidate_rect: Rect,
     max_distance: f64,
 ) -> Option<BuiltInScore> {
-    let edge_distance = point_rect_distance(pointer, candidate_rect);
-    let overlap = active_rect
-        .map(|active| intersection_area(active, candidate_rect))
-        .unwrap_or(0.0);
-    let within_distance = edge_distance.is_finite() && edge_distance <= max_distance;
-    let eligible = match (strategy, active_rect) {
-        (CollisionStrategy::RectIntersection, Some(_)) => {
-            overlap > 0.0 || (max_distance > 0.0 && within_distance)
-        }
-        (CollisionStrategy::ClosestCenter | CollisionStrategy::ClosestCorners, Some(_)) => {
-            overlap > 0.0 || within_distance
-        }
-        _ => within_distance,
-    };
-    if !eligible {
+    if !candidate_rect.is_finite() {
         return None;
     }
-    let exact = match strategy {
-        CollisionStrategy::PointerWithin => edge_distance == 0.0,
-        CollisionStrategy::RectIntersection => match active_rect {
-            Some(_) => overlap > 0.0,
-            None => edge_distance == 0.0,
-        },
-        CollisionStrategy::ClosestCenter | CollisionStrategy::ClosestCorners => {
-            edge_distance == 0.0 || overlap > 0.0
-        }
-    };
-    let score = match strategy {
-        CollisionStrategy::PointerWithin => edge_distance,
-        CollisionStrategy::ClosestCenter => distance(
-            active_rect.map(|rect| rect.center()).unwrap_or(pointer),
-            candidate_rect.center(),
-        ),
-        CollisionStrategy::ClosestCorners => match active_rect {
-            Some(active) => closest_corner_distance(active, candidate_rect),
-            None => point_corner_distance(pointer, candidate_rect),
-        },
-        CollisionStrategy::RectIntersection => {
-            if overlap > 0.0 {
-                -overlap
+    match strategy {
+        CollisionStrategy::PointerWithin => {
+            if !pointer_finite {
+                return None;
+            }
+            if max_distance == 0.0 {
+                return candidate_rect.contains(pointer).then_some(BuiltInScore {
+                    score: 0.0,
+                    precision: MatchPrecision::Exact,
+                });
+            }
+            let edge_distance =
+                point_rect_distance_within_finite(pointer, candidate_rect, max_distance)?;
+            let precision = if edge_distance == 0.0 {
+                MatchPrecision::Exact
             } else {
-                edge_distance
+                MatchPrecision::Recovery
+            };
+            Some(BuiltInScore {
+                score: edge_distance,
+                precision,
+            })
+        }
+        CollisionStrategy::RectIntersection => {
+            let overlap = match active_rect {
+                ActiveRectState::Finite(active) => intersection_area_finite(active, candidate_rect),
+                ActiveRectState::None | ActiveRectState::Invalid => 0.0,
+            };
+            if overlap > 0.0 {
+                return Some(BuiltInScore {
+                    score: -overlap,
+                    precision: MatchPrecision::Exact,
+                });
+            }
+            match active_rect {
+                ActiveRectState::Finite(_) | ActiveRectState::Invalid => {
+                    if max_distance == 0.0 || !pointer_finite {
+                        return None;
+                    }
+                    let edge_distance =
+                        point_rect_distance_within_finite(pointer, candidate_rect, max_distance)?;
+                    Some(BuiltInScore {
+                        score: edge_distance,
+                        precision: MatchPrecision::Recovery,
+                    })
+                }
+                ActiveRectState::None => {
+                    if !pointer_finite {
+                        return None;
+                    }
+                    let edge_distance =
+                        point_rect_distance_within_finite(pointer, candidate_rect, max_distance)?;
+                    let precision = if edge_distance == 0.0 {
+                        MatchPrecision::Exact
+                    } else {
+                        MatchPrecision::Recovery
+                    };
+                    Some(BuiltInScore {
+                        score: edge_distance,
+                        precision,
+                    })
+                }
             }
         }
-    };
-    Some(BuiltInScore { score, exact })
+        CollisionStrategy::ClosestCenter | CollisionStrategy::ClosestCorners => {
+            let overlap = match active_rect {
+                ActiveRectState::Finite(active) => intersection_area_finite(active, candidate_rect),
+                ActiveRectState::None | ActiveRectState::Invalid => 0.0,
+            };
+            let precision = if overlap > 0.0 {
+                MatchPrecision::Exact
+            } else {
+                if !pointer_finite {
+                    return None;
+                }
+                let edge_distance =
+                    point_rect_distance_within_finite(pointer, candidate_rect, max_distance)?;
+                if edge_distance == 0.0 {
+                    MatchPrecision::Exact
+                } else {
+                    MatchPrecision::Recovery
+                }
+            };
+            let score = match strategy {
+                CollisionStrategy::ClosestCenter => match active_rect {
+                    ActiveRectState::Finite(active) => {
+                        distance(active.center(), candidate_rect.center())
+                    }
+                    ActiveRectState::Invalid => f64::INFINITY,
+                    ActiveRectState::None => distance(pointer, candidate_rect.center()),
+                },
+                CollisionStrategy::ClosestCorners => match active_rect {
+                    ActiveRectState::Finite(active) => {
+                        closest_corner_distance(active, candidate_rect)
+                    }
+                    ActiveRectState::Invalid => f64::INFINITY,
+                    ActiveRectState::None => point_corner_distance(pointer, candidate_rect),
+                },
+                _ => unreachable!(),
+            };
+            Some(BuiltInScore { score, precision })
+        }
+    }
 }
 
 fn rank_builtin<T>(
@@ -385,12 +505,21 @@ fn rank_builtin<T>(
     request: &CollisionRequest<T>,
     max_distance: f64,
 ) -> Vec<Collision> {
+    let pointer_finite = request.pointer.is_finite();
+    let active_rect = ActiveRectState::from_option(request.active_rect);
+    if !pointer_finite
+        && (strategy == CollisionStrategy::PointerWithin
+            || !matches!(active_rect, ActiveRectState::Finite(_)))
+    {
+        return Vec::new();
+    }
     let mut ranked = Vec::new();
     for candidate in &request.candidates {
-        if let Some(hit) = score_builtin_candidate(
+        if let Some(hit) = score_builtin_candidate_prepared(
             strategy,
             request.pointer,
-            request.active_rect,
+            pointer_finite,
+            active_rect,
             candidate.rect,
             max_distance,
         ) {
@@ -400,7 +529,7 @@ fn rank_builtin<T>(
                     score: hit.score,
                 },
                 BuiltInRankKey {
-                    exact: hit.exact,
+                    precision: hit.precision,
                     priority: candidate.priority,
                     score: hit.score,
                     order: candidate.order,
@@ -421,6 +550,43 @@ fn distance(a: Point, b: Point) -> f64 {
     a.distance_to(b)
 }
 
+#[inline]
+fn point_rect_distance_within_finite(point: Point, rect: Rect, max_distance: f64) -> Option<f64> {
+    let dx = (rect.x - point.x)
+        .max(point.x - (rect.x + rect.width))
+        .max(0.0);
+    if dx > max_distance {
+        return None;
+    }
+    let dy = (rect.y - point.y)
+        .max(point.y - (rect.y + rect.height))
+        .max(0.0);
+    if dy > max_distance {
+        return None;
+    }
+    if dx == 0.0 {
+        return Some(dy);
+    }
+    if dy == 0.0 {
+        return Some(dx);
+    }
+    let dist = dx.hypot(dy);
+    (dist <= max_distance).then_some(dist)
+}
+
+#[must_use]
+pub(crate) fn point_rect_distance_within(
+    point: Point,
+    rect: Rect,
+    max_distance: f64,
+) -> Option<f64> {
+    if !point.is_finite() || !rect.is_finite() {
+        return None;
+    }
+    point_rect_distance_within_finite(point, rect, max_distance)
+}
+
+#[cfg(test)]
 #[must_use]
 pub(crate) fn point_rect_distance(point: Point, rect: Rect) -> f64 {
     if !point.is_finite() || !rect.is_finite() {
@@ -432,7 +598,13 @@ pub(crate) fn point_rect_distance(point: Point, rect: Rect) -> f64 {
     let dy = (rect.y - point.y)
         .max(point.y - (rect.y + rect.height))
         .max(0.0);
-    dx.hypot(dy)
+    if dx == 0.0 {
+        dy
+    } else if dy == 0.0 {
+        dx
+    } else {
+        dx.hypot(dy)
+    }
 }
 
 fn corners(rect: Rect) -> [Point; 4] {
@@ -448,35 +620,66 @@ fn point_corner_distance(point: Point, rect: Rect) -> f64 {
     if !point.is_finite() || !rect.is_finite() {
         return f64::INFINITY;
     }
-    corners(rect)
-        .into_iter()
-        .map(|corner| distance(point, corner))
-        .min_by(f64::total_cmp)
-        .unwrap_or(f64::INFINITY)
+    let cs = corners(rect);
+    let mut min_sq = f64::INFINITY;
+    for corner in cs {
+        let dx = point.x - corner.x;
+        let dy = point.y - corner.y;
+        let sq = dx * dx + dy * dy;
+        if sq < min_sq {
+            min_sq = sq;
+        }
+    }
+    if min_sq.is_finite() {
+        min_sq.sqrt()
+    } else {
+        cs.into_iter()
+            .map(|corner| distance(point, corner))
+            .min_by(f64::total_cmp)
+            .unwrap_or(f64::INFINITY)
+    }
 }
 
 fn closest_corner_distance(a: Rect, b: Rect) -> f64 {
     if !a.is_finite() || !b.is_finite() {
         return f64::INFINITY;
     }
-    corners(a)
-        .into_iter()
-        .flat_map(|left| {
-            corners(b)
-                .into_iter()
-                .map(move |right| distance(left, right))
-        })
-        .min_by(f64::total_cmp)
-        .unwrap_or(f64::INFINITY)
+    let ca = corners(a);
+    let cb = corners(b);
+    let mut min_sq = f64::INFINITY;
+    for left in ca {
+        for right in cb {
+            let dx = left.x - right.x;
+            let dy = left.y - right.y;
+            let sq = dx * dx + dy * dy;
+            if sq < min_sq {
+                min_sq = sq;
+            }
+        }
+    }
+    if min_sq.is_finite() {
+        min_sq.sqrt()
+    } else {
+        ca.into_iter()
+            .flat_map(|left| cb.into_iter().map(move |right| distance(left, right)))
+            .min_by(f64::total_cmp)
+            .unwrap_or(f64::INFINITY)
+    }
 }
 
+#[inline]
+fn intersection_area_finite(a: Rect, b: Rect) -> f64 {
+    let width = (a.x + a.width).min(b.x + b.width) - a.x.max(b.x);
+    let height = (a.y + a.height).min(b.y + b.height) - a.y.max(b.y);
+    width.max(0.0) * height.max(0.0)
+}
+
+#[cfg(test)]
 fn intersection_area(a: Rect, b: Rect) -> f64 {
     if !a.is_finite() || !b.is_finite() {
         return 0.0;
     }
-    let width = (a.x + a.width).min(b.x + b.width) - a.x.max(b.x);
-    let height = (a.y + a.height).min(b.y + b.height) - a.y.max(b.y);
-    width.max(0.0) * height.max(0.0)
+    intersection_area_finite(a, b)
 }
 
 #[cfg(test)]

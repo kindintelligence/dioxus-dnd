@@ -4,6 +4,7 @@ use dioxus::prelude::*;
 
 use crate::core::components::{drop_query, DropCompletion, SettleRoute};
 use crate::core::monitor::CancelReason;
+use crate::core::registry::UnmountedWarnContext;
 use crate::core::session::DragCompletion;
 use crate::core::types::{effective_effect, DropEffect, GlobalPoint};
 
@@ -51,32 +52,38 @@ impl<T: Clone + 'static> DndWorld<T> {
 
     fn refresh_hover_at_global(&self, global: GlobalPoint, effect: DropEffect) {
         let ctx = self.ctx;
+        if !ctx.with_payload_peek(|payload| payload.is_some()) {
+            return;
+        }
         let token = self.drag_generation_peek();
-        let resolved = self.resolve_global(global).and_then(|(rec, local)| {
-            let payload = ctx.payload_peek()?;
-            let query = drop_query(&ctx, payload, effect);
+        let resolved = self.resolve_global(global).map(|(rec, local)| {
             let current = self
                 .over_location_peek()
                 .filter(|location| location.window == rec.key)
                 .map(|location| location.zone);
-            let (hit, rejected_zones) = rec.registry.resolve_hover_and_rejected(
-                &query,
+            let resolution = rec.registry.resolve_hover_and_rejected_lazy(
                 local,
                 self.active_rect_in(rec, local),
                 current,
+                effect,
+                || {
+                    ctx.payload_peek()
+                        .map(|payload| drop_query(&ctx, payload, effect))
+                },
             );
-            let location = hit.map(|(zone, _)| ZoneLocation {
+            let location = resolution.hit.map(|hit| ZoneLocation {
                 window: rec.key,
-                zone,
+                zone: hit.zone,
             });
-            let rejected = rejected_zones
+            let rejected = resolution
+                .rejected
                 .into_iter()
                 .map(|zone| ZoneLocation {
                     window: rec.key,
                     zone,
                 })
                 .collect();
-            Some((location, rejected))
+            (location, rejected)
         });
         if token.is_some_and(|t| !self.is_drag_generation(t)) {
             return;
@@ -116,6 +123,7 @@ impl<T: Clone + 'static> DndWorld<T> {
             return;
         };
         set_if_changed(self.global_pointer, Some(global));
+        self.sync_presenting_window(Some(global));
         if let Some(local) = origin.geometry.to_client(global) {
             ctx.update_pointer(local);
         }
@@ -190,7 +198,8 @@ impl<T: Clone + 'static> DndWorld<T> {
                 // Re-check generation: an `accepts` or `on_drop` callback may have
                 // synchronously started a replacement drag.
                 if self.is_drag_generation(token) {
-                    rec.registry.warn_if_unmounted("cancelled with NoTarget");
+                    rec.registry
+                        .warn_if_unmounted(UnmountedWarnContext::DroppedWithoutTarget);
                     self.finish_active(session, DragCompletion::Cancelled(CancelReason::NoTarget));
                 }
                 None
@@ -221,7 +230,7 @@ impl<T: Clone + 'static> DndWorld<T> {
     /// Origin window of the active drag or settle, if any (subscribing read).
     #[must_use]
     pub fn origin_window(&self) -> Option<WindowKey> {
-        if !self.ctx.dragging() && self.ctx.settling().is_none() {
+        if !self.ctx.dragging() && self.ctx.settle_generation().is_none() {
             return None;
         }
         self.active

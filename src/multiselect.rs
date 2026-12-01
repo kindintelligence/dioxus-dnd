@@ -1,9 +1,15 @@
 #![doc = include_str!("../docs/api/multiselect.md")]
 
 use std::fmt;
+use std::ops::Deref;
+use std::rc::Rc;
 
 use dioxus::prelude::*;
 
+use crate::core::components::{
+    merge_style_invariant_last, protect_attributes, render_element_tag, set_or_push_attr,
+    take_attribute, DRAGGABLE_INVARIANT_STYLE_PROPS, DRAGGABLE_PROTECTED_ATTRS,
+};
 use crate::core::{
     try_use_dnd, use_draggable_attrs, ActivationPolicy, DndPayload, DragCompletion,
     DraggableOptions, DropEffect, ElementTag, TouchSense, ZoneId,
@@ -50,10 +56,32 @@ impl RangeSelectionOutcome {
     }
 }
 
+enum AnchorBacking<K: 'static> {
+    ImplicitFirst,
+    Tracked(Signal<Option<K>>),
+}
+
+impl<K: 'static> Copy for AnchorBacking<K> {}
+impl<K: 'static> Clone for AnchorBacking<K> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<K: 'static> PartialEq for AnchorBacking<K> {
+    fn eq(&self, other: &Self) -> bool {
+        match (*self, *other) {
+            (Self::ImplicitFirst, Self::ImplicitFirst) => true,
+            (Self::Tracked(a), Self::Tracked(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+impl<K: 'static> Eq for AnchorBacking<K> {}
+
 /// Selection state for keys of type `K`. Cheap to copy.
 pub struct Selection<K: Clone + PartialEq + 'static> {
     items: Signal<Vec<K>>,
-    anchor: Option<Signal<Option<K>>>,
+    anchor: AnchorBacking<K>,
 }
 
 impl<K: Clone + PartialEq + 'static> Copy for Selection<K> {}
@@ -67,12 +95,16 @@ impl<K: Clone + PartialEq + 'static> PartialEq for Selection<K> {
         self.items == other.items && self.anchor == other.anchor
     }
 }
+impl<K: Clone + PartialEq + 'static> Eq for Selection<K> {}
 impl<K: Clone + PartialEq + 'static> fmt::Debug for Selection<K> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let len = self.items.try_peek().ok().map(|items| items.len());
         f.debug_struct("Selection")
             .field("len", &len)
-            .field("has_anchor", &self.anchor.is_some())
+            .field(
+                "has_anchor",
+                &matches!(self.anchor, AnchorBacking::Tracked(_)),
+            )
             .finish()
     }
 }
@@ -82,19 +114,19 @@ impl<K: Clone + PartialEq + 'static> Selection<K> {
     /// Range operations anchor on the first selected item; use
     /// [`use_selection_from_signal`] or [`Self::from_signals`] for an independent anchor.
     #[must_use]
-    pub fn from_signal(items: Signal<Vec<K>>) -> Self {
+    pub const fn from_signal(items: Signal<Vec<K>>) -> Self {
         Self {
             items,
-            anchor: None,
+            anchor: AnchorBacking::ImplicitFirst,
         }
     }
 
     /// Non-hook constructor wrapping externally owned item and range-anchor signals.
     #[must_use]
-    pub fn from_signals(items: Signal<Vec<K>>, anchor: Signal<Option<K>>) -> Self {
+    pub const fn from_signals(items: Signal<Vec<K>>, anchor: Signal<Option<K>>) -> Self {
         Self {
             items,
-            anchor: Some(anchor),
+            anchor: AnchorBacking::Tracked(anchor),
         }
     }
 
@@ -106,9 +138,17 @@ impl<K: Clone + PartialEq + 'static> Selection<K> {
 
     /// Replace the selection with just `key`.
     pub fn select_only(&mut self, key: K) {
-        self.items.set(vec![key.clone()]);
-        if let Some(mut anchor) = self.anchor {
-            anchor.set(Some(key));
+        let items_changed = {
+            let current = self.items.peek();
+            current.len() != 1 || current[0] != key
+        };
+        if items_changed {
+            self.items.set(vec![key.clone()]);
+        }
+        if let AnchorBacking::Tracked(mut anchor) = self.anchor {
+            if anchor.peek().as_ref() != Some(&key) {
+                anchor.set(Some(key));
+            }
         }
     }
 
@@ -123,8 +163,10 @@ impl<K: Clone + PartialEq + 'static> Selection<K> {
                 items.push(key.clone());
             }
         }
-        if let Some(mut anchor) = self.anchor {
-            anchor.set(Some(key));
+        if let AnchorBacking::Tracked(mut anchor) = self.anchor {
+            if anchor.peek().as_ref() != Some(&key) {
+                anchor.set(Some(key));
+            }
         }
     }
 
@@ -133,7 +175,7 @@ impl<K: Clone + PartialEq + 'static> Selection<K> {
         if !self.items.peek().is_empty() {
             self.items.write().clear();
         }
-        if let Some(mut anchor) = self.anchor {
+        if let AnchorBacking::Tracked(mut anchor) = self.anchor {
             if anchor.peek().is_some() {
                 anchor.set(None);
             }
@@ -176,9 +218,11 @@ impl<K: Clone + PartialEq + 'static> Selection<K> {
         to: &K,
         mode: RangeMode,
     ) -> RangeSelectionOutcome {
-        let anchor = self
-            .anchor
-            .and_then(|anchor| anchor.peek().clone())
+        let tracked_anchor = match self.anchor {
+            AnchorBacking::Tracked(anchor) => anchor.peek().clone(),
+            AnchorBacking::ImplicitFirst => None,
+        };
+        let anchor = tracked_anchor
             .or_else(|| self.items.peek().first().cloned())
             .unwrap_or_else(|| to.clone());
         let Some(from_index) = ordered.iter().position(|item| item == &anchor) else {
@@ -195,19 +239,30 @@ impl<K: Clone + PartialEq + 'static> Selection<K> {
         let range = &ordered[start..=end];
         match mode {
             RangeMode::Additive => {
-                let mut selected = self.items.write();
-                for item in range {
-                    if !selected.contains(item) {
-                        selected.push(item.clone());
+                let has_missing = {
+                    let current = self.items.peek();
+                    range.iter().any(|item| !current.contains(item))
+                };
+                if has_missing {
+                    let mut selected = self.items.write();
+                    for item in range {
+                        if !selected.contains(item) {
+                            selected.push(item.clone());
+                        }
                     }
                 }
             }
             RangeMode::Replace => {
-                self.items.set(range.to_vec());
+                let changed = self.items.peek().as_slice() != range;
+                if changed {
+                    self.items.set(range.to_vec());
+                }
             }
         }
-        if let Some(mut anchor_state) = self.anchor {
-            anchor_state.set(Some(anchor));
+        if let AnchorBacking::Tracked(mut anchor_state) = self.anchor {
+            if anchor_state.peek().as_ref() != Some(&anchor) {
+                anchor_state.set(Some(anchor));
+            }
         }
         RangeSelectionOutcome::Updated
     }
@@ -244,20 +299,24 @@ impl<K: Clone + PartialEq + 'static> Selection<K> {
         let next = current.saturating_add_signed(step).min(ordered.len() - 1);
         match mode {
             KeyboardSelection::Extend => {
-                if let Some(mut anchor) = self.anchor {
-                    let anchor_valid = anchor.peek().as_ref().is_some_and(|a| ordered.contains(a));
-                    if !anchor_valid {
-                        anchor.set(Some(ordered[current].clone()));
+                match self.anchor {
+                    AnchorBacking::Tracked(mut anchor) => {
+                        let anchor_valid =
+                            anchor.peek().as_ref().is_some_and(|a| ordered.contains(a));
+                        if !anchor_valid {
+                            anchor.set(Some(ordered[current].clone()));
+                        }
                     }
-                } else {
-                    let first_valid = self
-                        .items
-                        .peek()
-                        .first()
-                        .is_some_and(|a| ordered.contains(a));
-                    if !first_valid {
-                        // Without an anchor signal, seed items[0] so select_range derives current as the anchor.
-                        self.items.set(vec![ordered[current].clone()]);
+                    AnchorBacking::ImplicitFirst => {
+                        let first_valid = self
+                            .items
+                            .peek()
+                            .first()
+                            .is_some_and(|a| ordered.contains(a));
+                        if !first_valid {
+                            // Without an anchor signal, seed items[0] so select_range derives current as the anchor.
+                            self.items.set(vec![ordered[current].clone()]);
+                        }
                     }
                 }
                 let _ = self.select_range(ordered, &ordered[next], RangeMode::Replace);
@@ -282,14 +341,8 @@ pub fn use_selection_from_signal<K: Clone + PartialEq + 'static>(
 /// Create selection state owned by this component.
 #[must_use]
 pub fn use_selection<K: Clone + PartialEq + 'static>() -> Selection<K> {
-    Selection {
-        items: use_signal(Vec::new),
-        anchor: Some(use_signal(|| None)),
-    }
+    Selection::from_signals(use_signal(Vec::new), use_signal(|| None))
 }
-
-use std::ops::Deref;
-use std::rc::Rc;
 
 /// Shared, cheaply cloneable visual item order for the `ordered` prop of [`SelectableDraggable`].
 ///
@@ -297,6 +350,12 @@ use std::rc::Rc;
 /// identity so passing the same order to every row avoids `O(N^2)` work.
 #[derive(Debug)]
 pub struct SelectionOrder<K>(Rc<[K]>);
+
+impl<K> Default for SelectionOrder<K> {
+    fn default() -> Self {
+        Self(Rc::from([]))
+    }
+}
 
 impl<K> SelectionOrder<K> {
     #[must_use]
@@ -329,6 +388,18 @@ impl<K> Deref for SelectionOrder<K> {
 
     fn deref(&self) -> &Self::Target {
         &self.0
+    }
+}
+
+impl<K> AsRef<[K]> for SelectionOrder<K> {
+    fn as_ref(&self) -> &[K] {
+        &self.0
+    }
+}
+
+impl<K> FromIterator<K> for SelectionOrder<K> {
+    fn from_iter<I: IntoIterator<Item = K>>(iter: I) -> Self {
+        Self(Rc::from_iter(iter))
     }
 }
 
@@ -392,19 +463,25 @@ pub fn SelectableDraggable<K: DndPayload>(
     #[props(extends = div, extends = GlobalAttributes)] attributes: Vec<Attribute>,
     children: Element,
 ) -> Element {
-    let selected = selection.is_selected(&item);
+    let item = Rc::new(item);
+    let item_for_memo = Rc::clone(&item);
+    let selected_memo = use_memo(use_reactive!(|(selection, item_for_memo)| {
+        selection.is_selected(item_for_memo.as_ref())
+    }));
+    let selected = selected_memo();
     let payload = if selected {
         selection.items()
     } else {
-        vec![item.clone()]
+        vec![(*item).clone()]
     };
-    let click_key = item.clone();
+    let click_key = item;
     let mut selection = selection;
     let on_select_click = use_callback(move |evt: MouseEvent| {
+        let key = (*click_key).clone();
         if let Some(ordered) = ordered.as_deref() {
-            selection.click_in_order(click_key.clone(), evt.modifiers(), ordered);
+            selection.click_in_order(key, evt.modifiers(), ordered);
         } else {
-            selection.click(click_key.clone(), evt.modifiers());
+            selection.click(key, evt.modifiers());
         }
     });
 
@@ -425,72 +502,41 @@ pub fn SelectableDraggable<K: DndPayload>(
     let drag = use_draggable_attrs(drag_opts);
 
     let mut attributes = attributes;
-    let custom_tabindex = crate::core::components::take_attribute(&mut attributes, "tabindex");
-    let custom_role = crate::core::components::take_attribute(&mut attributes, "role");
-    crate::core::components::protect_attributes(
-        &mut attributes,
-        &[
-            "data-selected",
-            "data-dragging",
-            "data-disabled",
-            "onmounted",
-            "onpointerdown",
-            "onpointermove",
-            "onpointerup",
-            "onpointercancel",
-            "onlostpointercapture",
-            "onpointerleave",
-            "onclick",
-            "onfocus",
-            "onblur",
-            "ontouchmove",
-            "oncontextmenu",
-            "aria-roledescription",
-            "onkeydown",
-            "onfocusout",
-        ],
-    );
-    let style = crate::core::components::merge_style_invariant_last(
+    let custom_tabindex = take_attribute(&mut attributes, "tabindex");
+    let custom_role = take_attribute(&mut attributes, "role");
+    protect_attributes(&mut attributes, DRAGGABLE_PROTECTED_ATTRS);
+    protect_attributes(&mut attributes, &["data-selected"]);
+    let style = merge_style_invariant_last(
         &mut attributes,
         drag.base_style(),
-        &[
-            "touch-action",
-            "user-select",
-            "-webkit-user-select",
-            "-webkit-touch-callout",
-        ],
+        DRAGGABLE_INVARIANT_STYLE_PROPS,
     );
 
     let mut merged_attrs = drag.attrs_without_mounted_or_style();
     if let Some(tabindex) = custom_tabindex {
-        if let Some(slot) = merged_attrs.iter_mut().find(|attr| attr.name == "tabindex") {
-            slot.value = tabindex;
-        } else {
-            merged_attrs.push(Attribute::new("tabindex", tabindex, None, false));
-        }
+        set_or_push_attr(
+            &mut merged_attrs,
+            Attribute::new("tabindex", tabindex, None, false),
+        );
     }
     if let Some(role) = custom_role {
-        if let Some(slot) = merged_attrs.iter_mut().find(|attr| attr.name == "role") {
-            slot.value = role;
-        } else {
-            merged_attrs.push(Attribute::new("role", role, None, false));
-        }
+        set_or_push_attr(&mut merged_attrs, Attribute::new("role", role, None, false));
     }
     if selected {
         merged_attrs.push(Attribute::new("data-selected", "true", None, false));
     }
     merged_attrs.push(Attribute::new("style", style, None, false));
-    let mounted_drag = drag.clone();
+    let on_mounted = drag.on_mounted_callback();
     merged_attrs.push(dioxus::html::events::onmounted(
         move |evt: Event<dioxus::html::MountedData>| {
-            mounted_drag.on_mounted(evt.data());
+            on_mounted.call(evt.data());
         },
     ));
     merged_attrs.extend(attributes);
     merged_attrs.sort_by_key(|attr| (attr.name, attr.namespace));
     let aux = drag.aux();
 
-    crate::core::components::render_element_tag!(as_tag, {
+    render_element_tag!(as_tag, {
         ..merged_attrs,
         {children}
         {aux}
@@ -511,9 +557,9 @@ pub fn SelectionCount<K: DndPayload>(
     let vec_dnd = try_use_dnd::<Vec<K>>();
     let sortable_dnd = crate::sortable::try_use_sortable_dnd::<K>();
     let n = if let Some(dnd) = vec_dnd {
-        dnd.payload().map(|p| p.len()).unwrap_or(0)
+        dnd.with_payload(|p| p.map_or(0, Vec::len))
     } else if let Some(dnd) = sortable_dnd {
-        dnd.payload().map(|p| p.count()).unwrap_or(0)
+        dnd.with_payload(|p| p.map_or(0, |s| s.count()))
     } else {
         let ty = std::any::type_name::<K>();
         panic!(

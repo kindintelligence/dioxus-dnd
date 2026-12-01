@@ -2,7 +2,6 @@
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
-use std::fmt;
 use std::hash::{BuildHasher, Hash};
 use std::rc::Rc;
 use std::sync::atomic::AtomicU64;
@@ -12,10 +11,11 @@ use dioxus::html::MountedData;
 use dioxus::prelude::*;
 
 use crate::core::components::{
-    merge_style_invariant_last, protect_attributes, render_element_tag, take_attribute,
-    FlatDropZone,
+    current_settle_token, duration_ms, merge_style_invariant_last, peek_settle_token,
+    protect_attributes, render_element_tag, retarget_settle_node, set_or_push_attr, FlatDropZone,
+    DRAGGABLE_INVARIANT_STYLE_PROPS, DRAGGABLE_PROTECTED_ATTRS,
 };
-use crate::core::types::{next_auto_id, AUTO_ID_BASE};
+use crate::core::types::{define_auto_id, DragGeneration, AUTO_ID_BASE};
 use crate::core::{
     use_draggable_attrs, use_drop_zone_attrs, use_joined_window, use_zone_id, use_zone_registry,
     ActivationPolicy, Axis, Direction, DndContext, DndEvent, DndProvider, DragMode, DragModifier,
@@ -63,58 +63,17 @@ where
     rendered
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct SortableGroupId(u64);
+define_auto_id! {
+    pub struct SortableGroupId {
+        counter: NEXT_GROUP,
+        label: "sortable group",
+    }
+}
 
 impl SortableGroupId {
-    /// Construct an explicit group id in the user-owned `u32` range.
-    #[must_use]
-    pub const fn new(value: u32) -> Self {
-        Self(value as u64)
-    }
-
-    /// Construct an explicit group id from a `u64` if it lies in the user-owned range (`< 2^32`).
-    #[must_use]
-    pub const fn try_new(value: u64) -> Option<Self> {
-        if value < AUTO_ID_BASE {
-            Some(Self(value))
-        } else {
-            None
-        }
-    }
-
-    #[must_use]
-    pub fn auto() -> Self {
-        Self(next_auto_id(&NEXT_GROUP, "sortable group"))
-    }
-
-    /// Raw numeric value of this group id.
-    #[must_use]
-    pub const fn as_u64(self) -> u64 {
-        self.0
-    }
-
-    /// Whether this id was minted by [`Self::auto`] (`>= 2^32`).
-    #[must_use]
-    pub const fn is_auto(self) -> bool {
-        self.0 >= AUTO_ID_BASE
-    }
-
     #[must_use]
     pub const fn get(self) -> u64 {
-        self.0
-    }
-}
-
-impl From<u32> for SortableGroupId {
-    fn from(value: u32) -> Self {
-        Self::new(value)
-    }
-}
-
-impl fmt::Display for SortableGroupId {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(formatter)
+        self.as_u64()
     }
 }
 
@@ -149,8 +108,13 @@ impl<K> SortablePayload<K> {
 
     /// Number of items carried by this drag (at least `1`).
     #[must_use]
-    pub fn count(&self) -> usize {
-        self.selected.len().max(1)
+    pub const fn count(&self) -> usize {
+        let len = self.selected.len();
+        if len > 1 {
+            len
+        } else {
+            1
+        }
     }
 
     /// Effective items carried by this drag: `selected` when non-empty, otherwise `[item]`.
@@ -195,11 +159,11 @@ impl SortStrategy {
     }
 
     #[must_use]
-    const fn edges(self) -> EdgeSet {
+    const fn edges(self) -> Option<EdgeSet> {
         match self {
-            Self::LinearVertical => EdgeSet::Vertical,
-            Self::LinearHorizontal | Self::GridInsert => EdgeSet::Horizontal,
-            Self::GridSwap => EdgeSet::All,
+            Self::LinearVertical => Some(EdgeSet::Vertical),
+            Self::LinearHorizontal | Self::GridInsert => Some(EdgeSet::Horizontal),
+            Self::GridSwap => None,
         }
     }
 
@@ -352,33 +316,215 @@ impl ReorderOutcome {
     }
 }
 
-fn project_layout_for_event<K, S>(
+enum SameGroupPlan {
+    Permute(Vec<usize>),
+    Swap(usize, usize),
+    Early(ReorderOutcome),
+}
+
+fn dedup_keys_hashed<K: Eq + Hash>(keys: &[K]) -> (Vec<&K>, HashSet<&K>) {
+    let mut seen = HashSet::with_capacity(keys.len());
+    let mut unique = Vec::with_capacity(keys.len());
+    for key in keys {
+        if seen.insert(key) {
+            unique.push(key);
+        }
+    }
+    (unique, seen)
+}
+
+fn plan_single_move_order(len: usize, from: usize, to: usize) -> Vec<usize> {
+    let mut order = Vec::with_capacity(len);
+    for idx in 0..len {
+        if idx != from {
+            order.push(idx);
+        }
+    }
+    order.insert(to, from);
+    order
+}
+
+fn plan_single_item_same_group<K: PartialEq>(
+    keys: &[K],
+    active: &K,
+    target: &DropPlacement<K>,
+) -> SameGroupPlan {
+    let Some(from) = keys.iter().position(|item| item == active) else {
+        return SameGroupPlan::Early(ReorderOutcome::MissingActive);
+    };
+    match target {
+        DropPlacement::On(over_item) => {
+            let Some(over) = keys.iter().position(|item| item == over_item) else {
+                return SameGroupPlan::Early(ReorderOutcome::MissingTarget);
+            };
+            if from == over {
+                return SameGroupPlan::Early(ReorderOutcome::NoOp);
+            }
+            SameGroupPlan::Swap(from, over)
+        }
+        DropPlacement::Before(over_item) => {
+            if over_item == active {
+                return SameGroupPlan::Early(ReorderOutcome::NoOp);
+            }
+            let Some(over) = keys.iter().position(|item| item == over_item) else {
+                return SameGroupPlan::Early(ReorderOutcome::MissingTarget);
+            };
+            let to = if from < over { over - 1 } else { over };
+            if to == from {
+                return SameGroupPlan::Early(ReorderOutcome::NoOp);
+            }
+            SameGroupPlan::Permute(plan_single_move_order(keys.len(), from, to))
+        }
+        DropPlacement::After(over_item) => {
+            if over_item == active {
+                return SameGroupPlan::Early(ReorderOutcome::NoOp);
+            }
+            let Some(over) = keys.iter().position(|item| item == over_item) else {
+                return SameGroupPlan::Early(ReorderOutcome::MissingTarget);
+            };
+            let to = if from < over { over } else { over + 1 };
+            if to == from {
+                return SameGroupPlan::Early(ReorderOutcome::NoOp);
+            }
+            SameGroupPlan::Permute(plan_single_move_order(keys.len(), from, to))
+        }
+        DropPlacement::Append => {
+            if from + 1 == keys.len() {
+                return SameGroupPlan::Early(ReorderOutcome::NoOp);
+            }
+            SameGroupPlan::Permute(plan_single_move_order(keys.len(), from, keys.len() - 1))
+        }
+    }
+}
+
+fn plan_multi_batch_same_group<K: Eq + Hash>(
+    keys: &[K],
+    batch: &[&K],
+    batch_set: &HashSet<&K>,
+    target: &DropPlacement<K>,
+) -> SameGroupPlan {
+    let mut first_index: HashMap<&K, usize> = HashMap::with_capacity(keys.len());
+    for (idx, k) in keys.iter().enumerate() {
+        first_index.entry(k).or_insert(idx);
+    }
+
+    let mut is_picked = vec![false; keys.len()];
+    let mut picked = Vec::with_capacity(batch.len());
+    for &key in batch {
+        if let Some(&idx) = first_index.get(key) {
+            is_picked[idx] = true;
+            picked.push(idx);
+        }
+    }
+    if picked.is_empty() {
+        return SameGroupPlan::Early(ReorderOutcome::MissingActive);
+    }
+
+    let target_orig_idx = match target {
+        DropPlacement::Before(over) | DropPlacement::After(over) | DropPlacement::On(over) => {
+            if batch_set.contains(over) {
+                return SameGroupPlan::Early(ReorderOutcome::NoOp);
+            }
+            let Some(&idx) = first_index.get(over) else {
+                return SameGroupPlan::Early(ReorderOutcome::MissingTarget);
+            };
+            Some(idx)
+        }
+        DropPlacement::Append => None,
+    };
+
+    let mut remaining = Vec::with_capacity(keys.len() - picked.len());
+    let mut target_rem_pos = None;
+    for (idx, &was_picked) in is_picked.iter().enumerate() {
+        if !was_picked {
+            if Some(idx) == target_orig_idx {
+                target_rem_pos = Some(remaining.len());
+            }
+            remaining.push(idx);
+        }
+    }
+
+    let insert_at = match target {
+        DropPlacement::Append => remaining.len(),
+        DropPlacement::Before(_) | DropPlacement::On(_) => {
+            let Some(pos) = target_rem_pos else {
+                return SameGroupPlan::Early(ReorderOutcome::MissingTarget);
+            };
+            pos
+        }
+        DropPlacement::After(_) => {
+            let Some(pos) = target_rem_pos else {
+                return SameGroupPlan::Early(ReorderOutcome::MissingTarget);
+            };
+            pos + 1
+        }
+    };
+
+    let mut new_order = remaining;
+    new_order.splice(insert_at..insert_at, picked);
+    if new_order.iter().enumerate().all(|(i, &orig)| i == orig) {
+        return SameGroupPlan::Early(ReorderOutcome::NoOp);
+    }
+    SameGroupPlan::Permute(new_order)
+}
+
+fn plan_same_group_order<K: Eq + Hash>(
+    keys: &[K],
+    active: &K,
+    selected: &[K],
+    target: &DropPlacement<K>,
+) -> SameGroupPlan {
+    let (batch, batch_set) = dedup_keys_hashed(selected);
+    if batch.len() <= 1 {
+        plan_single_item_same_group(keys, active, target)
+    } else {
+        plan_multi_batch_same_group(keys, &batch, &batch_set, target)
+    }
+}
+
+fn project_offsets_fast<K, S>(
     items: &[K],
     rects: &HashMap<K, Rect, S>,
-    event: &ReorderEvent<K>,
-) -> Vec<ItemTransform<K>>
+    active: &K,
+    selected: &[K],
+    target: &DropPlacement<K>,
+) -> HashMap<K, Point>
 where
     K: Clone + Eq + Hash,
     S: BuildHasher,
 {
-    let mut projected = items.to_vec();
-    if !apply_multi_reorder_with(&mut projected, event, |item, key| item == key).is_applied() {
-        return Vec::new();
+    let mut offsets = HashMap::new();
+    match plan_same_group_order(items, active, selected, target) {
+        SameGroupPlan::Early(_) => offsets,
+        SameGroupPlan::Swap(a, b) => {
+            if let (Some(ra), Some(rb)) = (rects.get(&items[a]), rects.get(&items[b])) {
+                let da = Point::new(rb.x - ra.x, rb.y - ra.y);
+                if da.is_finite() && (da.x != 0.0 || da.y != 0.0) {
+                    offsets.insert(items[a].clone(), da);
+                }
+                let db = Point::new(ra.x - rb.x, ra.y - rb.y);
+                if db.is_finite() && (db.x != 0.0 || db.y != 0.0) {
+                    offsets.insert(items[b].clone(), db);
+                }
+            }
+            offsets
+        }
+        SameGroupPlan::Permute(order) => {
+            for (new_index, orig_index) in order.into_iter().enumerate() {
+                if new_index == orig_index {
+                    continue;
+                }
+                let item = &items[orig_index];
+                if let (Some(old), Some(slot)) = (rects.get(item), rects.get(&items[new_index])) {
+                    let delta = Point::new(slot.x - old.x, slot.y - old.y);
+                    if delta.is_finite() && (delta.x != 0.0 || delta.y != 0.0) {
+                        offsets.insert(item.clone(), delta);
+                    }
+                }
+            }
+            offsets
+        }
     }
-
-    projected
-        .iter()
-        .enumerate()
-        .filter_map(|(new_index, item)| {
-            let old = rects.get(item)?;
-            let slot_id = items.get(new_index)?;
-            let slot = rects.get(slot_id)?;
-            Some(ItemTransform::new(
-                item.clone(),
-                Point::new(slot.x - old.x, slot.y - old.y),
-            ))
-        })
-        .collect()
 }
 
 /// Project a stable-ID insertion by mapping each item to the measured slot
@@ -395,9 +541,30 @@ where
     K: Clone + Eq + Hash,
     S: BuildHasher,
 {
-    let group = SortableGroupId::new(0);
-    let event = ReorderEvent::new(active.clone(), group, group, target.clone());
-    project_layout_for_event(items, rects, &event)
+    let order = match plan_single_item_same_group(items, active, target) {
+        SameGroupPlan::Early(_) => return Vec::new(),
+        SameGroupPlan::Swap(a, b) => {
+            let mut order: Vec<usize> = (0..items.len()).collect();
+            order.swap(a, b);
+            order
+        }
+        SameGroupPlan::Permute(order) => order,
+    };
+
+    order
+        .into_iter()
+        .enumerate()
+        .filter_map(|(new_index, orig_index)| {
+            let item = &items[orig_index];
+            let old = rects.get(item)?;
+            let slot_id = items.get(new_index)?;
+            let slot = rects.get(slot_id)?;
+            Some(ItemTransform::new(
+                item.clone(),
+                Point::new(slot.x - old.x, slot.y - old.y),
+            ))
+        })
+        .collect()
 }
 
 fn apply_reorder_with<T, K>(
@@ -590,225 +757,188 @@ where
     apply_group_reorder_with(groups, event, |item, target| key(item) == *target)
 }
 
-fn dedup_keys<K: PartialEq>(keys: &[K]) -> Vec<&K> {
-    let mut unique = Vec::with_capacity(keys.len());
-    for key in keys {
-        if !unique.contains(&key) {
-            unique.push(key);
-        }
-    }
-    unique
-}
-
-fn apply_multi_reorder_with<T, K>(
-    items: &mut Vec<T>,
-    event: &ReorderEvent<K>,
-    matches: impl Fn(&T, &K) -> bool,
-) -> ReorderOutcome
-where
-    K: PartialEq,
-{
-    let batch = dedup_keys(&event.selected);
-    if batch.len() <= 1 {
-        return apply_reorder_with(items, event, matches);
-    }
-    if event.from_group != event.to_group {
-        return ReorderOutcome::CrossGroup;
-    }
-
-    let mut picked: Vec<usize> = Vec::with_capacity(batch.len());
-    for key in &batch {
-        if let Some(idx) = items
-            .iter()
-            .enumerate()
-            .position(|(idx, item)| matches(item, key) && !picked.contains(&idx))
-        {
-            picked.push(idx);
-        }
-    }
-    if picked.is_empty() {
-        return ReorderOutcome::MissingActive;
-    }
-
-    match &event.target {
-        DropPlacement::Before(over) | DropPlacement::After(over) | DropPlacement::On(over) => {
-            if batch.contains(&over) {
-                return ReorderOutcome::NoOp;
-            }
-            if !items.iter().any(|item| matches(item, over)) {
-                return ReorderOutcome::MissingTarget;
-            }
-        }
-        DropPlacement::Append => {}
-    }
-
-    let remaining: Vec<usize> = (0..items.len())
-        .filter(|idx| !picked.contains(idx))
-        .collect();
-    let insert_at = match &event.target {
-        DropPlacement::Append => remaining.len(),
-        DropPlacement::Before(over) | DropPlacement::On(over) => {
-            let Some(pos) = remaining.iter().position(|&idx| matches(&items[idx], over)) else {
-                return ReorderOutcome::MissingTarget;
-            };
-            pos
-        }
-        DropPlacement::After(over) => {
-            let Some(pos) = remaining.iter().position(|&idx| matches(&items[idx], over)) else {
-                return ReorderOutcome::MissingTarget;
-            };
-            pos + 1
-        }
-    };
-
-    let mut new_order = remaining;
-    new_order.splice(insert_at..insert_at, picked);
-    if new_order.iter().enumerate().all(|(i, &orig)| i == orig) {
-        return ReorderOutcome::NoOp;
-    }
-
+fn apply_permutation<T>(items: &mut Vec<T>, new_order: Vec<usize>) {
     let mut slots: Vec<Option<T>> = items.drain(..).map(Some).collect();
     for orig_idx in new_order {
         items.push(slots[orig_idx].take().expect("valid permutation index"));
     }
-    ReorderOutcome::Applied
 }
 
-fn apply_multi_group_reorder_with<T, K, S>(
-    groups: &mut HashMap<SortableGroupId, Vec<T>, S>,
+fn apply_multi_reorder_indexed<T, K: Eq + Hash>(
+    items: &mut Vec<T>,
+    keys: &[K],
+    batch: &[&K],
+    batch_set: &HashSet<&K>,
     event: &ReorderEvent<K>,
-    matches: impl Fn(&T, &K) -> bool,
-) -> ReorderOutcome
-where
-    K: PartialEq,
-    S: BuildHasher,
-{
-    let batch = dedup_keys(&event.selected);
-    if batch.len() <= 1 {
-        return apply_group_reorder_with(groups, event, matches);
+) -> ReorderOutcome {
+    match plan_multi_batch_same_group(keys, batch, batch_set, &event.target) {
+        SameGroupPlan::Early(outcome) => outcome,
+        SameGroupPlan::Swap(a, b) => {
+            items.swap(a, b);
+            ReorderOutcome::Applied
+        }
+        SameGroupPlan::Permute(new_order) => {
+            apply_permutation(items, new_order);
+            ReorderOutcome::Applied
+        }
     }
+}
 
-    let mut search_order: Vec<SortableGroupId> = Vec::with_capacity(groups.len());
-    if groups.contains_key(&event.from_group) {
-        search_order.push(event.from_group);
+fn group_search_order<T, S: BuildHasher>(
+    groups: &HashMap<SortableGroupId, Vec<T>, S>,
+    from_group: SortableGroupId,
+    to_group: SortableGroupId,
+) -> Vec<SortableGroupId> {
+    let mut search_order = Vec::with_capacity(groups.len());
+    if groups.contains_key(&from_group) {
+        search_order.push(from_group);
     }
-    if event.to_group != event.from_group && groups.contains_key(&event.to_group) {
-        search_order.push(event.to_group);
+    if to_group != from_group && groups.contains_key(&to_group) {
+        search_order.push(to_group);
     }
     let mut rest: Vec<SortableGroupId> = groups
         .keys()
         .copied()
-        .filter(|&gid| gid != event.from_group && gid != event.to_group)
+        .filter(|&gid| gid != from_group && gid != to_group)
         .collect();
     rest.sort_unstable();
     search_order.extend(rest);
+    search_order
+}
 
-    let mut located: Vec<(SortableGroupId, usize)> = Vec::with_capacity(batch.len());
-    for key in &batch {
-        'search: for &gid in &search_order {
-            if let Some(items) = groups.get(&gid) {
-                for (idx, item) in items.iter().enumerate() {
-                    if matches(item, key) && !located.contains(&(gid, idx)) {
-                        located.push((gid, idx));
-                        break 'search;
+#[derive(Clone, Copy)]
+struct GroupItemLoc {
+    group: SortableGroupId,
+    index: usize,
+}
+
+struct MultiGroupPlan {
+    located: Vec<GroupItemLoc>,
+    insert_at: Option<usize>,
+}
+
+fn plan_multi_group_batch<K: Eq + Hash>(
+    group_slices: &[(SortableGroupId, &[K])],
+    batch: &[&K],
+    batch_set: &HashSet<&K>,
+    event: &ReorderEvent<K>,
+) -> Result<MultiGroupPlan, ReorderOutcome> {
+    let total_len: usize = group_slices.iter().map(|&(_, keys)| keys.len()).sum();
+    let target_key = match &event.target {
+        DropPlacement::Before(over) | DropPlacement::After(over) | DropPlacement::On(over) => {
+            Some(over)
+        }
+        DropPlacement::Append => None,
+    };
+
+    let mut first_location: HashMap<&K, GroupItemLoc> = HashMap::with_capacity(total_len);
+    let mut target_idx_in_to_group = None;
+    let mut to_group_len = 0usize;
+
+    for &(gid, keys) in group_slices {
+        if gid == event.to_group {
+            to_group_len = keys.len();
+        }
+        for (idx, k) in keys.iter().enumerate() {
+            first_location.entry(k).or_insert(GroupItemLoc {
+                group: gid,
+                index: idx,
+            });
+            if gid == event.to_group && target_idx_in_to_group.is_none() {
+                if let Some(over) = target_key {
+                    if k == over {
+                        target_idx_in_to_group = Some(idx);
                     }
                 }
             }
         }
     }
+
+    let mut located: Vec<GroupItemLoc> = Vec::with_capacity(batch.len());
+    for &key in batch {
+        if let Some(&loc) = first_location.get(key) {
+            located.push(loc);
+        }
+    }
     if located.is_empty() {
-        return ReorderOutcome::MissingActive;
+        return Err(ReorderOutcome::MissingActive);
     }
 
-    match &event.target {
+    let target_orig_idx = match &event.target {
         DropPlacement::Before(over) | DropPlacement::After(over) | DropPlacement::On(over) => {
-            if batch.contains(&over) {
-                return ReorderOutcome::NoOp;
+            if batch_set.contains(over) {
+                return Err(ReorderOutcome::NoOp);
             }
-            if !groups
-                .get(&event.to_group)
-                .is_some_and(|dst| dst.iter().any(|item| matches(item, over)))
-            {
-                return ReorderOutcome::MissingTarget;
-            }
-        }
-        DropPlacement::Append => {}
-    }
-
-    if located.iter().all(|&(gid, _)| gid == event.to_group) {
-        if let Some(dst) = groups.get(&event.to_group) {
-            let picked: Vec<usize> = located.iter().map(|&(_, idx)| idx).collect();
-            let remaining: Vec<usize> =
-                (0..dst.len()).filter(|idx| !picked.contains(idx)).collect();
-            let insert_at = match &event.target {
-                DropPlacement::Append => remaining.len(),
-                DropPlacement::Before(over) | DropPlacement::On(over) => {
-                    let Some(pos) = remaining.iter().position(|&idx| matches(&dst[idx], over))
-                    else {
-                        return ReorderOutcome::MissingTarget;
-                    };
-                    pos
-                }
-                DropPlacement::After(over) => {
-                    let Some(pos) = remaining.iter().position(|&idx| matches(&dst[idx], over))
-                    else {
-                        return ReorderOutcome::MissingTarget;
-                    };
-                    pos + 1
-                }
+            let Some(idx) = target_idx_in_to_group else {
+                return Err(ReorderOutcome::MissingTarget);
             };
-            let mut new_order = remaining;
-            new_order.splice(insert_at..insert_at, picked);
-            if new_order.iter().enumerate().all(|(i, &orig)| i == orig) {
-                return ReorderOutcome::NoOp;
+            Some(idx)
+        }
+        DropPlacement::Append => None,
+    };
+
+    let insert_at = target_orig_idx.map(|orig_idx| {
+        let removed_before = located
+            .iter()
+            .filter(|loc| loc.group == event.to_group && loc.index < orig_idx)
+            .count();
+        let pos = orig_idx - removed_before;
+        match &event.target {
+            DropPlacement::After(_) => pos + 1,
+            DropPlacement::Before(_) | DropPlacement::On(_) | DropPlacement::Append => pos,
+        }
+    });
+
+    if located.iter().all(|loc| loc.group == event.to_group) {
+        let mut is_picked = vec![false; to_group_len];
+        for loc in &located {
+            is_picked[loc.index] = true;
+        }
+        let mut new_order = Vec::with_capacity(to_group_len);
+        for (idx, &picked_flag) in is_picked.iter().enumerate() {
+            if !picked_flag {
+                new_order.push(idx);
             }
+        }
+        let pos = insert_at.unwrap_or(new_order.len());
+        new_order.splice(pos..pos, located.iter().map(|loc| loc.index));
+        if new_order.iter().enumerate().all(|(i, &orig)| i == orig) {
+            return Err(ReorderOutcome::NoOp);
         }
     }
 
-    let mut touched_groups: Vec<SortableGroupId> = Vec::new();
-    for &(gid, _) in &located {
-        if !touched_groups.contains(&gid) {
-            touched_groups.push(gid);
-        }
-    }
-    let mut pools: Vec<(SortableGroupId, Vec<Option<T>>)> = touched_groups
-        .into_iter()
-        .map(|gid| {
-            let pool = groups
-                .get_mut(&gid)
+    Ok(MultiGroupPlan { located, insert_at })
+}
+
+fn apply_multi_group_extraction<T, S: BuildHasher>(
+    groups: &mut HashMap<SortableGroupId, Vec<T>, S>,
+    to_group: SortableGroupId,
+    plan: MultiGroupPlan,
+) -> ReorderOutcome {
+    let mut pools: HashMap<SortableGroupId, Vec<Option<T>>> = HashMap::new();
+    for loc in &plan.located {
+        pools.entry(loc.group).or_insert_with(|| {
+            groups
+                .get_mut(&loc.group)
                 .expect("located group exists")
                 .drain(..)
                 .map(Some)
-                .collect();
-            (gid, pool)
-        })
-        .collect();
-    let mut extracted: Vec<T> = Vec::with_capacity(located.len());
-    for &(gid, idx) in &located {
-        let (_, pool) = pools
-            .iter_mut()
-            .find(|(id, _)| *id == gid)
-            .expect("touched group exists");
-        extracted.push(pool[idx].take().expect("unique located element"));
+                .collect()
+        });
+    }
+    let mut extracted: Vec<T> = Vec::with_capacity(plan.located.len());
+    for loc in &plan.located {
+        let pool = pools.get_mut(&loc.group).expect("touched group exists");
+        extracted.push(pool[loc.index].take().expect("unique located element"));
     }
     for (gid, pool) in pools {
         let vec = groups.get_mut(&gid).expect("touched group exists");
         vec.extend(pool.into_iter().flatten());
     }
 
-    let dst = groups.entry(event.to_group).or_default();
-    let insert_at = match &event.target {
-        DropPlacement::Append => dst.len(),
-        DropPlacement::Before(over) | DropPlacement::On(over) => dst
-            .iter()
-            .position(|item| matches(item, over))
-            .unwrap_or(dst.len()),
-        DropPlacement::After(over) => dst
-            .iter()
-            .position(|item| matches(item, over))
-            .map_or(dst.len(), |pos| pos + 1),
-    };
-    dst.splice(insert_at..insert_at, extracted);
+    let dst = groups.entry(to_group).or_default();
+    let pos = plan.insert_at.map_or(dst.len(), |p| p.min(dst.len()));
+    dst.splice(pos..pos, extracted);
     ReorderOutcome::Applied
 }
 
@@ -818,11 +948,29 @@ where
 /// duplicates are removed while preserving order, targets inside the batch return
 /// [`ReorderOutcome::NoOp`], missing targets leave `items` untouched, and
 /// [`DropPlacement::On`] inserts the batch contiguously immediately before `over`.
-pub fn apply_multi_reorder<K: PartialEq>(
+pub fn apply_multi_reorder<K: Eq + Hash>(
     items: &mut Vec<K>,
     event: &ReorderEvent<K>,
 ) -> ReorderOutcome {
-    apply_multi_reorder_with(items, event, |item, key| item == key)
+    let (batch, batch_set) = dedup_keys_hashed(&event.selected);
+    if batch.len() <= 1 {
+        return apply_reorder_with(items, event, |item, key| item == key);
+    }
+    if event.from_group != event.to_group {
+        return ReorderOutcome::CrossGroup;
+    }
+    let plan = plan_multi_batch_same_group(items, &batch, &batch_set, &event.target);
+    match plan {
+        SameGroupPlan::Early(outcome) => outcome,
+        SameGroupPlan::Swap(a, b) => {
+            items.swap(a, b);
+            ReorderOutcome::Applied
+        }
+        SameGroupPlan::Permute(new_order) => {
+            apply_permutation(items, new_order);
+            ReorderOutcome::Applied
+        }
+    }
 }
 
 /// Apply a single-item or multi-select batch [`ReorderEvent`] to a same-list collection of
@@ -838,9 +986,17 @@ pub fn apply_multi_reorder_by<T, K>(
     key: impl Fn(&T) -> K,
 ) -> ReorderOutcome
 where
-    K: PartialEq,
+    K: Eq + Hash,
 {
-    apply_multi_reorder_with(items, event, |item, target| key(item) == *target)
+    let (batch, batch_set) = dedup_keys_hashed(&event.selected);
+    if batch.len() <= 1 {
+        return apply_reorder_with(items, event, |item, target| key(item) == *target);
+    }
+    if event.from_group != event.to_group {
+        return ReorderOutcome::CrossGroup;
+    }
+    let keys: Vec<K> = items.iter().map(key).collect();
+    apply_multi_reorder_indexed(items, &keys, &batch, &batch_set, event)
 }
 
 /// Apply a single-item or multi-select batch [`ReorderEvent`] to a group map of keys `K`.
@@ -854,10 +1010,25 @@ pub fn apply_multi_group_reorder<K, S>(
     event: &ReorderEvent<K>,
 ) -> ReorderOutcome
 where
-    K: PartialEq,
+    K: Eq + Hash,
     S: BuildHasher,
 {
-    apply_multi_group_reorder_with(groups, event, |item, key| item == key)
+    let (batch, batch_set) = dedup_keys_hashed(&event.selected);
+    if batch.len() <= 1 {
+        return apply_group_reorder_with(groups, event, |item, key| item == key);
+    }
+    let search_order = group_search_order(groups, event.from_group, event.to_group);
+    let plan = {
+        let group_slices: Vec<(SortableGroupId, &[K])> = search_order
+            .iter()
+            .filter_map(|&gid| groups.get(&gid).map(|items| (gid, items.as_slice())))
+            .collect();
+        plan_multi_group_batch(&group_slices, &batch, &batch_set, event)
+    };
+    match plan {
+        Ok(plan) => apply_multi_group_extraction(groups, event.to_group, plan),
+        Err(outcome) => outcome,
+    }
 }
 
 /// Apply a single-item or multi-select batch [`ReorderEvent`] to a group map of values `T`
@@ -873,10 +1044,33 @@ pub fn apply_multi_group_reorder_by<T, K, S>(
     key: impl Fn(&T) -> K,
 ) -> ReorderOutcome
 where
-    K: PartialEq,
+    K: Eq + Hash,
     S: BuildHasher,
 {
-    apply_multi_group_reorder_with(groups, event, |item, target| key(item) == *target)
+    let (batch, batch_set) = dedup_keys_hashed(&event.selected);
+    if batch.len() <= 1 {
+        return apply_group_reorder_with(groups, event, |item, target| key(item) == *target);
+    }
+    let search_order = group_search_order(groups, event.from_group, event.to_group);
+    let extracted_keys: Vec<(SortableGroupId, Vec<K>)> = search_order
+        .iter()
+        .filter_map(|&gid| {
+            groups
+                .get(&gid)
+                .map(|items| (gid, items.iter().map(&key).collect()))
+        })
+        .collect();
+    let plan = {
+        let group_slices: Vec<(SortableGroupId, &[K])> = extracted_keys
+            .iter()
+            .map(|(gid, keys)| (*gid, keys.as_slice()))
+            .collect();
+        plan_multi_group_batch(&group_slices, &batch, &batch_set, event)
+    };
+    match plan {
+        Ok(plan) => apply_multi_group_extraction(groups, event.to_group, plan),
+        Err(outcome) => outcome,
+    }
 }
 
 /// Grab the nearest `DndContext<SortablePayload<K>>` provided by an ancestor
@@ -915,26 +1109,6 @@ pub fn try_use_sortable_dnd<K: Clone + 'static>() -> Option<DndContext<SortableP
     use_hook(try_consume_context)
 }
 
-fn current_settle_token<T: Clone + 'static>(
-    dnd: &DndContext<T>,
-    membership: Option<JoinedWindow<T>>,
-) -> Option<SettleGeneration> {
-    match membership {
-        Some(joined) => joined.world.settle_token(joined.key),
-        None => dnd.settle_generation(),
-    }
-}
-
-fn peek_settle_token<T: Clone + 'static>(
-    dnd: &DndContext<T>,
-    membership: Option<JoinedWindow<T>>,
-) -> Option<SettleGeneration> {
-    match membership {
-        Some(joined) => joined.world.peek_settle_token(joined.key),
-        None => dnd.settle_generation_peek(),
-    }
-}
-
 fn current_over_zone<T: Clone + 'static>(
     dnd: &DndContext<T>,
     joined: Option<JoinedWindow<T>>,
@@ -949,35 +1123,138 @@ fn current_over_zone<T: Clone + 'static>(
     }
 }
 
-fn retarget_settle_node<K: Clone + 'static>(
-    mut dnd: DndContext<SortablePayload<K>>,
-    joined: Option<JoinedWindow<SortablePayload<K>>>,
-    mounted: Rc<MountedData>,
-    generation: SettleGeneration,
-) {
-    // Sync path on web avoids a frame-0 glide toward zone center before retargeting.
-    if let Some(rect) = crate::core::platform::client_rect(&mounted) {
-        if peek_settle_token(&dnd, joined) == Some(generation) {
-            dnd.retarget_settle(rect);
-        }
-        return;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Revision(u64);
+
+impl Revision {
+    fn bump(&mut self) {
+        self.0 = self.0.wrapping_add(1);
     }
-    spawn(async move {
-        if let Ok(r) = mounted.get_client_rect().await {
-            if peek_settle_token(&dnd, joined) == Some(generation) {
-                dnd.retarget_settle(Rect::new(
-                    r.origin.x,
-                    r.origin.y,
-                    r.size.width,
-                    r.size.height,
-                ));
-            }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MountedItem {
+    position: usize,
+    zone: ZoneId,
+}
+
+#[derive(Debug, Clone)]
+struct OrderedItem<K> {
+    key: K,
+    position: usize,
+    zone: ZoneId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ItemSlot<K> {
+    key: K,
+    position: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DropTargetRecord {
+    generation: SettleGeneration,
+    group: SortableGroupId,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct LivePreviewOffset {
+    offset: Point,
+    transition_ms: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SettleVisibility {
+    Unchanged,
+    Hidden,
+    Inherit,
+}
+
+impl SettleVisibility {
+    const fn css_decl(self) -> Option<&'static str> {
+        match self {
+            Self::Unchanged => None,
+            Self::Hidden => Some(" visibility: hidden;"),
+            Self::Inherit => Some(" visibility: inherit;"),
         }
-    });
+    }
+
+    const fn overrides_visibility(self) -> bool {
+        !matches!(self, Self::Unchanged)
+    }
+}
+
+#[derive(Clone)]
+struct ProjectedOffsets<K>(Rc<HashMap<K, Point>>);
+
+impl<K> Default for ProjectedOffsets<K> {
+    fn default() -> Self {
+        Self(Rc::new(HashMap::new()))
+    }
+}
+
+impl<K: Eq + Hash> PartialEq for ProjectedOffsets<K> {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0) || self.0 == other.0
+    }
+}
+
+#[derive(Clone)]
+struct SelectedSet<K>(Rc<HashSet<K>>);
+
+impl<K> Default for SelectedSet<K> {
+    fn default() -> Self {
+        Self(Rc::new(HashSet::new()))
+    }
+}
+
+impl<K: Eq + Hash> PartialEq for SelectedSet<K> {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0) || self.0 == other.0
+    }
+}
+
+#[derive(Clone)]
+struct SelectedBatch<K>(Rc<Vec<K>>);
+
+impl<K> Default for SelectedBatch<K> {
+    fn default() -> Self {
+        Self(Rc::new(Vec::new()))
+    }
+}
+
+impl<K: PartialEq> PartialEq for SelectedBatch<K> {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0) || self.0 == other.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CachedPlacement {
+    Slot { index: usize, placement: Placement },
+    Append,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ProjectedPlacementKey {
+    drag_gen: Option<DragGeneration>,
+    mounted_rev: Revision,
+    placement: CachedPlacement,
+}
+
+fn use_synced_signal<V: PartialEq + 'static>(value: V) -> Signal<V> {
+    let mut initial = Some(value);
+    let mut sig = use_signal(|| initial.take().expect("initial signal value"));
+    if let Some(next) = initial {
+        if *sig.peek() != next {
+            sig.set(next);
+        }
+    }
+    sig
 }
 
 struct LastDropTargetGroup<K: SortableKey> {
-    slot: CopyValue<Option<(SettleGeneration, SortableGroupId)>>,
+    slot: CopyValue<Option<DropTargetRecord>>,
     marker: std::marker::PhantomData<K>,
 }
 
@@ -999,7 +1276,7 @@ impl<K: SortableKey> LastDropTargetGroup<K> {
     fn record(&self, token: Option<SettleGeneration>, group: SortableGroupId) {
         let mut slot = self.slot;
         let _ = slot.try_write().map(|mut v| {
-            *v = token.map(|gen| (gen, group));
+            *v = token.map(|generation| DropTargetRecord { generation, group });
         });
     }
 
@@ -1008,8 +1285,8 @@ impl<K: SortableKey> LastDropTargetGroup<K> {
             .try_read()
             .ok()
             .and_then(|v| *v)
-            .filter(|&(gen, _)| gen == token)
-            .map(|(_, group)| group)
+            .filter(|rec| rec.generation == token)
+            .map(|rec| rec.group)
     }
 
     fn clear(&self) {
@@ -1021,16 +1298,26 @@ impl<K: SortableKey> LastDropTargetGroup<K> {
 }
 
 struct LivePreviewCache<K> {
-    drag_gen: Option<u64>,
+    drag_gen: Option<DragGeneration>,
+    synced: bool,
+    mounted_rev: Revision,
+    ordered: Vec<OrderedItem<K>>,
+    ordered_ids: Vec<K>,
+    zone_to_index: HashMap<ZoneId, usize>,
     base_group_origin: Option<Point>,
     base_rects: HashMap<K, Rect>,
-    last_placement: Option<DropPlacement<K>>,
+    last_placement: Option<CachedPlacement>,
 }
 
 impl<K> LivePreviewCache<K> {
     fn new() -> Self {
         Self {
             drag_gen: None,
+            synced: false,
+            mounted_rev: Revision::default(),
+            ordered: Vec::new(),
+            ordered_ids: Vec::new(),
+            zone_to_index: HashMap::new(),
             base_group_origin: None,
             base_rects: HashMap::new(),
             last_placement: None,
@@ -1039,14 +1326,138 @@ impl<K> LivePreviewCache<K> {
 
     fn clear(&mut self) {
         self.drag_gen = None;
+        self.synced = false;
+        self.mounted_rev = Revision::default();
+        self.ordered.clear();
+        self.ordered_ids.clear();
+        self.zone_to_index.clear();
         self.base_group_origin = None;
         self.base_rects.clear();
         self.last_placement = None;
     }
 }
 
+impl<K: SortableKey> LivePreviewCache<K> {
+    /// Synchronize ordered item index and frozen untranslated base rects for
+    /// `current_gen`. Steady-state intra-drag calls are `O(1)` with zero clones.
+    fn sync(
+        &mut self,
+        current_gen: Option<DragGeneration>,
+        current_group_origin: Option<Point>,
+        current_mounted_rev: Revision,
+        mounted_items: &CopyValue<HashMap<K, MountedItem>>,
+        registry: &ZoneRegistry<SortablePayload<K>>,
+    ) -> Point {
+        if self.drag_gen != current_gen {
+            self.clear();
+            self.drag_gen = current_gen;
+            self.base_group_origin = current_group_origin;
+        } else if self.base_group_origin.is_none() {
+            self.base_group_origin = current_group_origin;
+        }
+
+        let delta = match (self.base_group_origin, current_group_origin) {
+            (Some(initial), Some(current)) => current - initial,
+            _ => Point::default(),
+        };
+
+        if !self.synced || self.mounted_rev != current_mounted_rev {
+            self.ordered = ordered_items_from(mounted_items);
+            self.ordered_ids.clear();
+            self.ordered_ids.reserve(self.ordered.len());
+            self.zone_to_index.clear();
+            self.zone_to_index.reserve(self.ordered.len());
+            for (idx, item) in self.ordered.iter().enumerate() {
+                self.ordered_ids.push(item.key.clone());
+                self.zone_to_index.insert(item.zone, idx);
+            }
+            self.mounted_rev = current_mounted_rev;
+            self.synced = true;
+            self.last_placement = None;
+            self.fill_missing_base_rects(delta, registry);
+        } else if self.base_rects.len() < self.ordered.len() {
+            self.fill_missing_base_rects(delta, registry);
+        }
+
+        delta
+    }
+
+    fn fill_missing_base_rects(
+        &mut self,
+        delta: Point,
+        registry: &ZoneRegistry<SortablePayload<K>>,
+    ) {
+        let neg_delta = Point::new(-delta.x, -delta.y);
+        for item in &self.ordered {
+            if !self.base_rects.contains_key(&item.key) {
+                if let Some(rect) = registry.cached_rect(item.zone) {
+                    if rect.is_finite() {
+                        self.base_rects
+                            .insert(item.key.clone(), rect.translate(neg_delta));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn ordered_items_from<K: SortableKey>(
+    mounted_items: &CopyValue<HashMap<K, MountedItem>>,
+) -> Vec<OrderedItem<K>> {
+    let Ok(map) = mounted_items.try_read() else {
+        return Vec::new();
+    };
+    let mut entries: Vec<OrderedItem<K>> = map
+        .iter()
+        .map(|(k, item)| OrderedItem {
+            key: k.clone(),
+            position: item.position,
+            zone: item.zone,
+        })
+        .collect();
+    entries.sort_unstable_by_key(|item| (item.position, item.zone));
+    entries
+}
+
+fn compute_selected_batch_from<K: SortableKey>(
+    mounted_items: &CopyValue<HashMap<K, MountedItem>>,
+    selected_set: &HashSet<K>,
+    selection: Option<Selection<K>>,
+) -> Vec<K> {
+    if selected_set.is_empty() {
+        return Vec::new();
+    }
+    let mut in_group: Vec<(&K, MountedItem)> = Vec::new();
+    let mut batch = Vec::with_capacity(selected_set.len());
+    if let Ok(map) = mounted_items.try_read() {
+        for (k, &item) in map.iter() {
+            if selected_set.contains(k) {
+                in_group.push((k, item));
+            }
+        }
+        in_group.sort_unstable_by_key(|&(_, item)| (item.position, item.zone));
+        for (k, _) in in_group {
+            batch.push(k.clone());
+        }
+    }
+    if batch.len() < selected_set.len() {
+        if let Some(sel) = selection {
+            let mut remaining: HashSet<K> = selected_set.clone();
+            for key in &batch {
+                remaining.remove(key);
+            }
+            for key in sel.items() {
+                if remaining.remove(&key) {
+                    batch.push(key);
+                }
+            }
+        }
+    }
+    batch
+}
+
 fn pointer_over_selected_peer<K: SortableKey>(
-    mounted_items: &CopyValue<HashMap<K, (usize, ZoneId)>>,
+    mounted_items: &CopyValue<HashMap<K, MountedItem>>,
     registry: &ZoneRegistry<SortablePayload<K>>,
     selected: &[K],
     point: Point,
@@ -1059,7 +1470,7 @@ fn pointer_over_selected_peer<K: SortableKey>(
     };
     selected.iter().any(|key| {
         map.get(key)
-            .and_then(|&(_, item_zone)| registry.cached_rect(item_zone))
+            .and_then(|item| registry.cached_rect(item.zone))
             .is_some_and(|rect| rect.contains(point))
     })
 }
@@ -1067,16 +1478,20 @@ fn pointer_over_selected_peer<K: SortableKey>(
 struct GroupContext<K: SortableKey> {
     id: SortableGroupId,
     zone: ZoneId,
-    strategy: Memo<SortStrategy>,
-    activation: Memo<Option<ActivationPolicy>>,
-    accepts: Callback<SortablePayload<K>, bool>,
+    strategy: Signal<SortStrategy>,
+    activation: Signal<Option<ActivationPolicy>>,
+    accepts: Signal<Option<Callback<SortablePayload<K>, bool>>>,
     on_reorder: Callback<ReorderEvent<K>>,
-    selection: Memo<Option<Selection<K>>>,
-    live_preview: Memo<bool>,
-    transition: Memo<Duration>,
-    projected_offsets: Memo<HashMap<K, Point>>,
-    mounted_items: CopyValue<HashMap<K, (usize, ZoneId)>>,
-    positions_rev: Signal<u64>,
+    selection: Signal<Option<Selection<K>>>,
+    selected_set: Memo<SelectedSet<K>>,
+    selected_batch: Memo<SelectedBatch<K>>,
+    live_preview: Signal<bool>,
+    transition: Signal<Duration>,
+    projected_offsets: Memo<ProjectedOffsets<K>>,
+    mounted_items: CopyValue<HashMap<K, MountedItem>>,
+    mounted_rev: CopyValue<Revision>,
+    batch_mounted_rev: CopyValue<Revision>,
+    positions_rev: Signal<Revision>,
 }
 
 impl<K: SortableKey> Copy for GroupContext<K> {}
@@ -1087,51 +1502,61 @@ impl<K: SortableKey> Clone for GroupContext<K> {
 }
 
 impl<K: SortableKey> GroupContext<K> {
+    fn ordered_items(&self) -> Vec<OrderedItem<K>> {
+        ordered_items_from(&self.mounted_items)
+    }
+
     fn ordered_keys(&self) -> Vec<K> {
-        let Ok(map) = self.mounted_items.try_read() else {
+        self.ordered_items().into_iter().map(|i| i.key).collect()
+    }
+
+    fn bump_mounted_rev(&mut self) {
+        if let Ok(mut rev) = self.mounted_rev.try_write() {
+            rev.bump();
+        }
+    }
+
+    fn bump_positions_rev(&mut self) {
+        let next = self.positions_rev.try_peek().map(|r| {
+            let mut next = *r;
+            next.bump();
+            next
+        });
+        if let Ok(next) = next {
+            if let Ok(mut rev) = self.positions_rev.try_write() {
+                *rev = next;
+            }
+        }
+    }
+
+    fn selected_batch_for(&self, id: &K) -> Vec<K> {
+        let sel_set = self.selected_set.read();
+        if !sel_set.0.contains(id) {
             return Vec::new();
-        };
-        let mut entries: Vec<(K, usize, ZoneId)> = map
-            .iter()
-            .map(|(k, &(pos, zid))| (k.clone(), pos, zid))
-            .collect();
-        entries.sort_by_key(|&(_, pos, zid)| (pos, zid));
-        entries.into_iter().map(|(k, _, _)| k).collect()
+        }
+        let mounted_rev = self.mounted_rev.try_read().map(|r| *r).unwrap_or_default();
+        let batch_rev = self
+            .batch_mounted_rev
+            .try_read()
+            .map(|r| *r)
+            .unwrap_or_default();
+        if mounted_rev == batch_rev {
+            (*self.selected_batch.read().0).clone()
+        } else {
+            compute_selected_batch_from(&self.mounted_items, &sel_set.0, *self.selection.peek())
+        }
     }
 }
 
-fn compute_selected_batch<K: SortableKey>(
-    group: &GroupContext<K>,
-    selection: Option<Selection<K>>,
-    id: &K,
-) -> Vec<K> {
-    let Some(sel) = selection else {
-        return Vec::new();
-    };
-    if !sel.is_selected(id) {
-        return Vec::new();
-    }
-    let selected_items = sel.items();
-    let ordered_in_group = group.ordered_keys();
-    let mut batch = Vec::with_capacity(selected_items.len());
-    for key in ordered_in_group {
-        if selected_items.contains(&key) && !batch.contains(&key) {
-            batch.push(key);
-        }
-    }
-    for key in selected_items {
-        if !batch.contains(&key) {
-            batch.push(key);
-        }
-    }
-    batch
-}
-
-const SORTABLE_ITEM_BASE_STYLE_PROPS: &[&str] = &[
-    "touch-action",
-    "user-select",
-    "-webkit-user-select",
-    "-webkit-touch-callout",
+const SORTABLE_ITEM_EXTRA_PROTECTED_ATTRS: &[&str] = &[
+    "data-sortable-item",
+    "data-selected",
+    "data-settling",
+    "data-dnd-motion",
+    "data-active",
+    "data-over",
+    "data-rejected",
+    "data-edge",
 ];
 
 const SORTABLE_ITEM_SETTLE_STYLE_PROPS: &[&str] = &[
@@ -1291,14 +1716,18 @@ pub fn SortableGroup<K: SortableKey>(
 ) -> Element {
     let auto_group_id = use_hook(SortableGroupId::auto);
     let group_id = id.unwrap_or(auto_group_id);
+    let mut label = label;
+    let mut activation = activation;
+    let mut attributes = Some(attributes);
+    let mut children = Some(children);
     rsx! {
         for keyed_group_id in [group_id] {
             SortableGroupInstance::<K> {
                 key: "{keyed_group_id}",
                 group_id: keyed_group_id,
-                label: label.clone(),
+                label: label.take(),
                 strategy,
-                activation: activation.clone(),
+                activation: activation.take(),
                 accepts,
                 priority,
                 selection,
@@ -1306,8 +1735,8 @@ pub fn SortableGroup<K: SortableKey>(
                 transition,
                 as_tag,
                 on_reorder,
-                attributes: attributes.clone(),
-                {children.clone()}
+                attributes: attributes.take().unwrap_or_default(),
+                {children.take().unwrap_or_else(VNode::empty)}
             }
         }
     }
@@ -1334,85 +1763,82 @@ fn SortableGroupInstance<K: SortableKey>(
     let registry = use_zone_registry::<SortablePayload<K>>();
     let last_drop_target = try_use_context::<LastDropTargetGroup<K>>();
     let zone = use_hook(ZoneId::auto);
-    let strategy_state = use_memo(use_reactive!(|strategy| strategy));
-    let activation_state = use_memo(use_reactive!(|activation| activation));
-    let accepts_state = use_memo(use_reactive!(|accepts| accepts));
-    let selection_state = use_memo(use_reactive!(|selection| selection));
-    let live_preview_state = use_memo(use_reactive!(|live_preview| live_preview));
-    let transition_state = use_memo(use_reactive!(|transition| transition));
-    let mounted_items = use_hook(|| CopyValue::new(HashMap::<K, (usize, ZoneId)>::new()));
-    let positions_rev = use_signal(|| 0u64);
+    let strategy_state = use_synced_signal(strategy);
+    let activation_state = use_synced_signal(activation);
+    let accepts_state = use_synced_signal(accepts);
+    let selection_state = use_synced_signal(selection);
+    let live_preview_state = use_synced_signal(live_preview);
+    let transition_state = use_synced_signal(transition);
+    let mounted_items = use_hook(|| CopyValue::new(HashMap::<K, MountedItem>::new()));
+    let mounted_rev = use_hook(|| CopyValue::new(Revision::default()));
+    let mut batch_mounted_rev = use_hook(|| CopyValue::new(Revision::default()));
+    let positions_rev = use_signal(Revision::default);
     let mut preview_cache = use_hook(|| CopyValue::new(LivePreviewCache::<K>::new()));
-    let group_accepts = use_callback(move |payload: SortablePayload<K>| {
-        let cb = *accepts_state.read();
-        cb.is_none_or(|cb| cb.call(payload))
-    });
     let reorder = use_callback(move |event| on_reorder.call(event));
 
-    let projected_offsets = use_memo(move || -> HashMap<K, Point> {
+    let empty_selected_set = use_hook(SelectedSet::<K>::default);
+    let selected_set = use_memo(move || -> SelectedSet<K> {
+        let Some(sel) = *selection_state.read() else {
+            return empty_selected_set.clone();
+        };
+        let items = sel.items();
+        if items.is_empty() {
+            return empty_selected_set.clone();
+        }
+        SelectedSet(Rc::new(items.into_iter().collect()))
+    });
+
+    let empty_selected_batch = use_hook(SelectedBatch::<K>::default);
+    let selected_batch = use_memo(move || -> SelectedBatch<K> {
+        let set = selected_set.read();
+        if set.0.is_empty() {
+            return empty_selected_batch.clone();
+        }
+        let _ = positions_rev.read();
+        let rev = mounted_rev.try_read().map(|r| *r).unwrap_or_default();
+        let batch = compute_selected_batch_from(&mounted_items, &set.0, *selection_state.peek());
+        batch_mounted_rev.set(rev);
+        SelectedBatch(Rc::new(batch))
+    });
+
+    // Stage 1: resolve the hovered `CachedPlacement` in `O(1)` with zero clones.
+    // Intra-slot pointer moves return the identical `Copy` key so Stage 2 never runs.
+    let projected_placement = use_memo(move || -> Option<ProjectedPlacementKey> {
         if !*live_preview_state.read() || !dnd.dragging() {
             if let Ok(mut cache) = preview_cache.try_write() {
                 cache.clear();
             }
-            return HashMap::new();
+            return None;
         }
-        let Some(active) = dnd.payload() else {
+        let active_meta = dnd.with_payload(|p| p.map(|p| (p.group, p.position)));
+        let Some((active_group, active_position)) = active_meta else {
             if let Ok(mut cache) = preview_cache.try_write() {
                 cache.clear();
             }
-            return HashMap::new();
+            return None;
         };
-        if active.group != group_id {
+        if active_group != group_id {
             if let Ok(mut cache) = preview_cache.try_write() {
                 cache.last_placement = None;
             }
-            return HashMap::new();
+            return None;
         }
-        let ordered = {
-            let Ok(map) = mounted_items.try_read() else {
-                return HashMap::new();
-            };
-            let mut entries: Vec<(K, usize, ZoneId)> = map
-                .iter()
-                .map(|(k, &(pos, zid))| (k.clone(), pos, zid))
-                .collect();
-            entries.sort_by_key(|&(_, pos, zid)| (pos, zid));
-            entries
-        };
 
         // Snapshot untranslated base rects once per drag generation so mid-drag
         // `RectRefresh` passes measuring CSS-translated items never corrupt offsets.
         let current_gen = dnd.drag_generation_peek();
         let current_group_origin = registry.cached_rect(zone).map(|r| r.origin());
-        let (base_rects, group_delta, prev_placement) = {
+        let current_mounted_rev = mounted_rev.try_read().map(|r| *r).unwrap_or_default();
+        let group_delta = {
             let Ok(mut cache) = preview_cache.try_write() else {
-                return HashMap::new();
+                return None;
             };
-            if cache.drag_gen != current_gen {
-                cache.clear();
-                cache.drag_gen = current_gen;
-                cache.base_group_origin = current_group_origin;
-            } else if cache.base_group_origin.is_none() {
-                cache.base_group_origin = current_group_origin;
-            }
-            let delta = match (cache.base_group_origin, current_group_origin) {
-                (Some(initial), Some(current)) => current - initial,
-                _ => Point::default(),
-            };
-            for (k, _, zid) in &ordered {
-                if !cache.base_rects.contains_key(k) {
-                    if let Some(rect) = registry.cached_rect(*zid) {
-                        cache.base_rects.insert(
-                            k.clone(),
-                            Rect::new(rect.x - delta.x, rect.y - delta.y, rect.width, rect.height),
-                        );
-                    }
-                }
-            }
-            (
-                cache.base_rects.clone(),
-                delta,
-                cache.last_placement.clone(),
+            cache.sync(
+                current_gen,
+                current_group_origin,
+                current_mounted_rev,
+                &mounted_items,
+                &registry,
             )
         };
 
@@ -1420,20 +1846,30 @@ fn SortableGroupInstance<K: SortableKey>(
             if let Ok(mut cache) = preview_cache.try_write() {
                 cache.last_placement = None;
             }
-            return HashMap::new();
+            return None;
         };
+
         let strategy = *strategy_state.read();
         let placement = if over_zone == zone {
-            if ordered.is_empty() || !dnd.mode().is_pointer() {
-                DropPlacement::Append
+            let is_empty = preview_cache
+                .try_read()
+                .ok()
+                .is_none_or(|cache| cache.ordered.is_empty());
+            if is_empty || !dnd.mode().is_pointer() {
+                CachedPlacement::Append
             } else {
                 let pointer = crate::core::hooks::zone_pointer(&dnd, joined);
-                let last_rect = ordered
-                    .last()
-                    .and_then(|(k, _, _)| base_rects.get(k).copied())
-                    .map(|r| {
-                        Rect::new(r.x + group_delta.x, r.y + group_delta.y, r.width, r.height)
-                    });
+                let (last_rect, prev_placement) = {
+                    let Ok(cache) = preview_cache.try_read() else {
+                        return None;
+                    };
+                    let last = cache
+                        .ordered
+                        .last()
+                        .and_then(|item| cache.base_rects.get(&item.key).copied())
+                        .map(|r| r.translate(group_delta));
+                    (last, cache.last_placement)
+                };
                 let is_tail = match last_rect {
                     None => true,
                     Some(r) => {
@@ -1460,61 +1896,120 @@ fn SortableGroupInstance<K: SortableKey>(
                     }
                 };
                 if is_tail {
-                    DropPlacement::Append
-                } else if let Some(prev) = prev_placement {
-                    prev
+                    CachedPlacement::Append
                 } else {
-                    return HashMap::new();
+                    prev_placement?
                 }
             }
-        } else if let Some((over_id, over_pos, item_zone)) =
-            ordered.iter().find(|&&(_, _, zid)| zid == over_zone)
-        {
-            if *over_id == active.item
-                || (active.selected.len() > 1 && active.selected.contains(over_id))
-            {
+        } else {
+            let hit = {
+                let Ok(cache) = preview_cache.try_read() else {
+                    return None;
+                };
+                cache.zone_to_index.get(&over_zone).copied().map(|idx| {
+                    let item = &cache.ordered[idx];
+                    let is_dragged_or_selected = dnd.with_payload_peek(|p| {
+                        p.is_some_and(|p| {
+                            p.item == item.key
+                                || (p.selected.len() > 1 && p.selected.contains(&item.key))
+                        })
+                    });
+                    (idx, item.position, item.zone, is_dragged_or_selected)
+                })
+            };
+            let Some((idx, over_pos, item_zone, is_dragged_or_selected)) = hit else {
+                // Hovering outside this group: return without subscribing to pointer moves.
                 if let Ok(mut cache) = preview_cache.try_write() {
                     cache.last_placement = None;
                 }
-                return HashMap::new();
+                return None;
+            };
+            if is_dragged_or_selected {
+                if let Ok(mut cache) = preview_cache.try_write() {
+                    cache.last_placement = None;
+                }
+                return None;
             }
             let mode = dnd.mode();
-            let edge = if mode.is_pointer() && strategy != SortStrategy::GridSwap {
-                let r = registry.cached_rect(*item_zone);
-                let pointer = crate::core::hooks::zone_pointer(&dnd, joined);
-                r.map(|rect| crate::core::edge_of(pointer, rect, strategy.edges()))
+            let edge = if mode.is_pointer() {
+                strategy.edges().and_then(|edges| {
+                    let rect = registry.cached_rect(item_zone)?;
+                    let pointer = crate::core::hooks::zone_pointer(&dnd, joined);
+                    Some(crate::core::edge_of(pointer, rect, edges))
+                })
             } else {
                 None
             };
             let pl = item_drop_placement(
                 strategy,
                 mode,
-                active.group,
+                active_group,
                 group_id,
-                active.position,
-                *over_pos,
+                active_position,
+                over_pos,
                 edge,
             );
-            DropPlacement::from_item(over_id.clone(), pl)
-        } else {
-            // Hovering outside this group: return without subscribing to pointer moves.
-            if let Ok(mut cache) = preview_cache.try_write() {
-                cache.last_placement = None;
+            CachedPlacement::Slot {
+                index: idx,
+                placement: pl,
             }
-            return HashMap::new();
         };
 
-        if let Ok(mut cache) = preview_cache.try_write() {
-            cache.last_placement = Some(placement.clone());
-        }
+        let resolved_rev = {
+            let Ok(mut cache) = preview_cache.try_write() else {
+                return None;
+            };
+            cache.last_placement = Some(placement);
+            cache.mounted_rev
+        };
+        Some(ProjectedPlacementKey {
+            drag_gen: current_gen,
+            mounted_rev: resolved_rev,
+            placement,
+        })
+    });
 
-        let ordered_ids: Vec<K> = ordered.iter().map(|(k, _, _)| k.clone()).collect();
-        let event = ReorderEvent::new(active.item, group_id, group_id, placement)
-            .with_selected(active.selected);
-        project_layout_for_event(&ordered_ids, &base_rects, &event)
-            .into_iter()
-            .map(|t| (t.id, t.offset))
-            .collect()
+    // Stage 2: project displaced offsets only when the resolved slot changes.
+    let empty_offsets = use_hook(ProjectedOffsets::<K>::default);
+    let projected_offsets = use_memo(move || -> ProjectedOffsets<K> {
+        let Some(key) = *projected_placement.read() else {
+            return empty_offsets.clone();
+        };
+        let Ok(cache) = preview_cache.try_read() else {
+            return empty_offsets.clone();
+        };
+        if cache.drag_gen != key.drag_gen || cache.mounted_rev != key.mounted_rev {
+            return empty_offsets.clone();
+        }
+        let placement = match key.placement {
+            CachedPlacement::Append => DropPlacement::Append,
+            CachedPlacement::Slot { index, placement } => {
+                let Some(item) = cache.ordered.get(index) else {
+                    return empty_offsets.clone();
+                };
+                DropPlacement::from_item(item.key.clone(), placement)
+            }
+        };
+        let offsets = dnd.with_payload_peek(|active| {
+            let Some(active) = active else {
+                return HashMap::new();
+            };
+            if active.group != group_id {
+                return HashMap::new();
+            }
+            project_offsets_fast(
+                &cache.ordered_ids,
+                &cache.base_rects,
+                &active.item,
+                &active.selected,
+                &placement,
+            )
+        });
+        if offsets.is_empty() {
+            empty_offsets.clone()
+        } else {
+            ProjectedOffsets(Rc::new(offsets))
+        }
     });
 
     use_context_provider(|| GroupContext {
@@ -1522,19 +2017,25 @@ fn SortableGroupInstance<K: SortableKey>(
         zone,
         strategy: strategy_state,
         activation: activation_state,
-        accepts: group_accepts,
+        accepts: accepts_state,
         on_reorder: reorder,
         selection: selection_state,
+        selected_set,
+        selected_batch,
         live_preview: live_preview_state,
         transition: transition_state,
         projected_offsets,
         mounted_items,
+        mounted_rev,
+        batch_mounted_rev,
         positions_rev,
     });
 
     let accepts_query = use_callback(move |query: DropQuery<SortablePayload<K>>| {
-        if !group_accepts.call(query.payload.clone()) {
-            return false;
+        if let Some(cb) = *accepts_state.peek() {
+            if !cb.call(query.payload.clone()) {
+                return false;
+            }
         }
         if query.mode.is_pointer() && query.payload.selected.len() > 1 && dnd.dragging_peek() {
             let pointer = crate::core::hooks::zone_pointer_peek(&dnd, joined);
@@ -1551,7 +2052,9 @@ fn SortableGroupInstance<K: SortableKey>(
     });
 
     let mut attributes = attributes;
-    protect_attributes(&mut attributes, &["data-sortable-group"]);
+    if !attributes.is_empty() {
+        protect_attributes(&mut attributes, &["data-sortable-group"]);
+    }
 
     rsx! {
         FlatDropZone::<SortablePayload<K>> {
@@ -1701,56 +2204,130 @@ pub fn SortableItem<K: SortableKey>(
     let item_zone_id = use_zone_id();
 
     let mut attributes = attributes;
-    let caller_onclick = take_attribute(&mut attributes, "onclick");
-    let custom_role = take_attribute(&mut attributes, "role");
-    let custom_tabindex = take_attribute(&mut attributes, "tabindex");
+    let mut caller_onclick = None;
+    let mut custom_role = None;
+    let mut custom_tabindex = None;
+    if !attributes.is_empty() {
+        attributes.retain(|attr| {
+            if attr.name == "onclick" {
+                if !matches!(attr.value, dioxus::core::AttributeValue::None) {
+                    caller_onclick = Some(attr.value.clone());
+                }
+                return false;
+            }
+            if attr.name == "role" {
+                if !matches!(attr.value, dioxus::core::AttributeValue::None) {
+                    custom_role = Some(attr.value.clone());
+                }
+                return false;
+            }
+            if attr.name == "tabindex" {
+                if !matches!(attr.value, dioxus::core::AttributeValue::None) {
+                    custom_tabindex = Some(attr.value.clone());
+                }
+                return false;
+            }
+            !SORTABLE_ITEM_EXTRA_PROTECTED_ATTRS.contains(&attr.name)
+                && !DRAGGABLE_PROTECTED_ATTRS.contains(&attr.name)
+        });
+    }
+
+    let mut item_id_sig = use_signal(|| id.clone());
+    if *item_id_sig.peek() != id {
+        item_id_sig.set(id.clone());
+    }
 
     // Register `(position, zone_id)` non-reactively; guard removal with `item_zone_id`
     // so an unmounting key never deletes a freshly mounted replacement.
-    let mut prev_registered_key = use_hook(|| CopyValue::new(None::<K>));
+    let mut prev_registered_slot = use_hook(|| CopyValue::new(None::<ItemSlot<K>>));
+    let mut slot_change_rev = use_hook(|| CopyValue::new(Revision::default()));
+    let mut prev_key_for_effect = use_hook(|| CopyValue::new(None::<K>));
     {
-        let prev = prev_registered_key.try_read().ok().and_then(|k| k.clone());
-        if let Ok(mut map) = group.mounted_items.try_write() {
-            if let Some(old_key) = prev {
-                if old_key != id && map.get(&old_key).is_some_and(|&(_, z)| z == item_zone_id) {
-                    map.remove(&old_key);
+        let unchanged = prev_registered_slot.try_read().ok().is_some_and(|slot| {
+            slot.as_ref()
+                .is_some_and(|s| s.position == position && s.key == id)
+        });
+        if !unchanged {
+            let old_key = prev_registered_slot
+                .try_read()
+                .ok()
+                .and_then(|slot| slot.as_ref().map(|s| s.key.clone()));
+            if let Ok(mut map) = group.mounted_items.try_write() {
+                if let Some(ref old_key) = old_key {
+                    if *old_key != id
+                        && map
+                            .get(old_key)
+                            .is_some_and(|item| item.zone == item_zone_id)
+                    {
+                        map.remove(old_key);
+                    }
                 }
+                map.insert(
+                    id.clone(),
+                    MountedItem {
+                        position,
+                        zone: item_zone_id,
+                    },
+                );
             }
-            map.insert(id.clone(), (position, item_zone_id));
+            group.bump_mounted_rev();
+            prev_key_for_effect.set(old_key);
+            prev_registered_slot.set(Some(ItemSlot {
+                key: id.clone(),
+                position,
+            }));
+            if let Ok(mut rev) = slot_change_rev.try_write() {
+                rev.bump();
+            }
         }
-        prev_registered_key.set(Some(id.clone()));
     }
-    let mut notified_slot = use_hook(|| CopyValue::new(None::<(K, usize)>));
-    let slot_id = id.clone();
-    use_effect(use_reactive!(|(slot_id, position)| {
-        let current = (slot_id, position);
-        let changed = notified_slot
-            .try_read()
-            .ok()
-            .is_none_or(|prev| prev.as_ref() != Some(&current));
-        if changed {
-            notified_slot.set(Some(current));
-            let next = group.positions_rev.peek().wrapping_add(1);
-            group.positions_rev.set(next);
+    let current_slot_rev = slot_change_rev.try_read().map(|r| *r).unwrap_or_default();
+    use_effect(use_reactive!(|current_slot_rev| {
+        let _ = current_slot_rev;
+        if group.selection.peek().is_none() {
+            return;
+        }
+        let affects_selection = group.selected_set.try_peek().is_ok_and(|set| {
+            if set.0.is_empty() {
+                return false;
+            }
+            let current_selected = item_id_sig.try_peek().is_ok_and(|k| set.0.contains(&*k));
+            let prev_selected = prev_key_for_effect
+                .try_read()
+                .ok()
+                .is_some_and(|old| old.as_ref().is_some_and(|k| set.0.contains(k)));
+            current_selected || prev_selected
+        });
+        if affects_selection {
+            group.bump_positions_rev();
         }
     }));
-    let mut drop_items = group.mounted_items;
-    let mut drop_positions_rev = group.positions_rev;
+    let mut drop_group = group;
     use_drop(move || {
-        let key = prev_registered_key.try_read().ok().and_then(|k| k.clone());
+        let key = prev_registered_slot
+            .try_read()
+            .ok()
+            .and_then(|slot| slot.as_ref().map(|s| s.key.clone()));
         if let Some(key) = key {
             let mut removed = false;
-            if let Ok(mut map) = drop_items.try_write() {
-                if map.get(&key).is_some_and(|&(_, z)| z == item_zone_id) {
+            if let Ok(mut map) = drop_group.mounted_items.try_write() {
+                if map.get(&key).is_some_and(|item| item.zone == item_zone_id) {
                     map.remove(&key);
                     removed = true;
                 }
             }
             if removed {
-                if let Ok(next) = drop_positions_rev.try_peek().map(|v| v.wrapping_add(1)) {
-                    if let Ok(mut rev) = drop_positions_rev.try_write() {
-                        *rev = next;
-                    }
+                drop_group.bump_mounted_rev();
+                let should_notify = drop_group
+                    .selection
+                    .try_peek()
+                    .is_ok_and(|sel| sel.is_some())
+                    && drop_group
+                        .selected_set
+                        .try_peek()
+                        .is_ok_and(|set| set.0.contains(&key));
+                if should_notify {
+                    drop_group.bump_positions_rev();
                 }
             }
         }
@@ -1758,28 +2335,25 @@ pub fn SortableItem<K: SortableKey>(
 
     let mut mounted_node = use_hook(|| CopyValue::new(None::<Rc<MountedData>>));
     let mut was_settling = use_hook(|| CopyValue::new(false));
-    let mut batch_rev = use_signal(|| 0u64);
-    let _ = batch_rev();
 
-    let selection = *group.selection.read();
-    let is_selected = selection.is_some_and(|sel| sel.is_selected(&id));
-    let positions_rev = if is_selected {
-        *group.positions_rev.read()
-    } else {
-        0
-    };
-    let selected_batch = compute_selected_batch(&group, selection, &id);
-    let payload =
-        SortablePayload::new(group.id, id.clone(), position).with_selected(selected_batch.clone());
+    let is_selected_memo = use_memo(move || {
+        let set = group.selected_set.read();
+        if set.0.is_empty() {
+            return false;
+        }
+        set.0.contains(&*item_id_sig.read())
+    });
+    let is_selected = is_selected_memo();
+    let has_selection = group.selection.read().is_some();
 
     let click_allowed = use_hook(|| Rc::new(Cell::new(false)));
-    let click_id = id.clone();
     let click_allowed_flag = click_allowed.clone();
     let composed_click = use_callback(move |evt: MouseEvent| {
         click_allowed_flag.set(true);
         if let Some(mut sel) = *group.selection.peek() {
             let ordered = group.ordered_keys();
-            sel.click_in_order(click_id.clone(), evt.modifiers(), &ordered);
+            let key = item_id_sig.peek().clone();
+            sel.click_in_order(key, evt.modifiers(), &ordered);
         }
     });
     let has_caller_click = matches!(
@@ -1787,23 +2361,23 @@ pub fn SortableItem<K: SortableKey>(
         Some(dioxus::core::AttributeValue::Listener(_))
     );
 
-    let target = id.clone();
-    let accepts_target = id.clone();
     let strategy = *group.strategy.read();
     let activation = group.activation.read().clone().unwrap_or_default();
     let accepts_query = use_callback(move |query: DropQuery<SortablePayload<K>>| {
-        if !group.accepts.call(query.payload.clone()) {
+        if let Some(cb) = *group.accepts.peek() {
+            if !cb.call(query.payload.clone()) {
+                return false;
+            }
+        }
+        let target = item_id_sig.peek();
+        if query.payload.selected.len() > 1 && query.payload.selected.contains(&*target) {
             return false;
         }
-        if query.payload.selected.len() > 1 && query.payload.selected.contains(&accepts_target) {
-            return false;
-        }
-        query.mode.is_pointer()
-            || query.payload.group != group.id
-            || query.payload.item != accepts_target
+        query.mode.is_pointer() || query.payload.group != group.id || query.payload.item != *target
     });
     let on_drop = use_callback(move |outcome: DropOutcome<SortablePayload<K>>| {
         let active = outcome.payload;
+        let target = item_id_sig.peek().clone();
         if (active.group == group.id && active.item == target)
             || (active.selected.len() > 1 && active.selected.contains(&target))
             || (outcome.mode.is_pointer()
@@ -1834,7 +2408,7 @@ pub fn SortableItem<K: SortableKey>(
                 active.item,
                 active.group,
                 group.id,
-                DropPlacement::from_item(target.clone(), placement),
+                DropPlacement::from_item(target, placement),
             )
             .with_selected(active.selected),
         );
@@ -1849,40 +2423,16 @@ pub fn SortableItem<K: SortableKey>(
     }
     let drop_attrs = use_drop_zone_attrs(drop_opts);
 
-    let mut drag_opts = DraggableOptions::new(payload)
-        .with_zone(group.zone)
-        .with_disabled(disabled)
-        .with_activation(activation)
-        .with_touch(touch)
-        .with_as_tag(as_tag)
-        .with_on_click((selection.is_some() || has_caller_click).then_some(composed_click));
-    if custom_role.is_some() {
-        drag_opts = drag_opts.with_role(None);
-    }
-    if let Some(drag_label) = label {
-        drag_opts = drag_opts.with_label(drag_label);
-    }
-    let drag_attrs = use_draggable_attrs(drag_opts);
-
-    // Refresh visual batch order once if siblings finished updating positions later in the render pass.
-    let sync_id = id.clone();
-    let rendered_batch = selected_batch;
-    use_effect(use_reactive!(|(
-        is_selected,
-        position,
-        positions_rev,
-        rendered_batch,
-    )| {
-        let _ = (position, positions_rev);
-        if !is_selected {
-            return;
+    let payload_resolver = use_callback(move |()| {
+        let key = item_id_sig.peek().clone();
+        if dnd.dragging_peek()
+            && dnd.with_payload_peek(|p| p.is_some_and(|p| p.group != group.id || p.item != key))
+        {
+            return SortablePayload::new(group.id, key, position);
         }
-        let latest = compute_selected_batch(&group, *group.selection.peek(), &sync_id);
-        if latest != rendered_batch {
-            let next = batch_rev.peek().wrapping_add(1);
-            batch_rev.set(next);
-        }
-    }));
+        let selected = group.selected_batch_for(&key);
+        SortablePayload::new(group.id, key, position).with_selected(selected)
+    });
 
     let settle_token = current_settle_token(&dnd, joined);
     if settle_token.is_none() {
@@ -1893,122 +2443,147 @@ pub fn SortableItem<K: SortableKey>(
     let settle_target_group =
         settle_token.and_then(|gen| last_drop_target.and_then(|lt| lt.group_for(gen)));
     let matches_settle_group = settle_target_group.is_none_or(|g| g == group.id);
-    let settle_payload = settle_token
-        .filter(|_| matches_settle_group)
-        .and_then(|_| dnd.payload());
-    let auto_settling = settle_payload
-        .as_ref()
-        .is_some_and(|p| p.item == id || p.selected.contains(&id));
-    let is_primary_settle_target = settle_payload.as_ref().is_some_and(|p| p.item == id);
+    let (auto_settling, is_primary_settle_target) =
+        if settle_token.is_some() && matches_settle_group {
+            dnd.with_payload(|p| {
+                p.map_or((false, false), |p| {
+                    let is_primary = p.item == id;
+                    let is_settling = is_primary || p.selected.contains(&id);
+                    (is_settling, is_primary)
+                })
+            })
+        } else {
+            (false, false)
+        };
 
     // Retarget settle when an already-mounted item becomes the landing target
     // (same-group reorder); `onmounted` handles freshly mounted cross-group moves.
-    use_effect(use_reactive!(|(is_primary_settle_target, settle_token)| {
-        if is_primary_settle_target {
-            if let (Some(mounted), Some(generation)) = (
-                mounted_node.try_read().ok().and_then(|m| m.clone()),
-                settle_token,
-            ) {
-                retarget_settle_node(dnd, joined, mounted, generation);
+    let primary_settle_token = is_primary_settle_target.then_some(settle_token).flatten();
+    use_effect(use_reactive!(|primary_settle_token| {
+        if let Some(generation) = primary_settle_token {
+            if let Some(mounted) = mounted_node.try_read().ok().and_then(|m| m.clone()) {
+                retarget_settle_node(dnd, joined, generation, mounted);
             }
         }
     }));
 
-    let live_preview_transform = if *group.live_preview.read() && !drag_attrs.dragging {
-        if dnd.dragging() {
-            let active_in_group = dnd
-                .payload()
-                .is_some_and(|p| p.group == group.id && p.item != id && !p.selected.contains(&id));
-            if active_in_group {
-                let offset = group
-                    .projected_offsets
-                    .read()
-                    .get(&id)
-                    .copied()
-                    .filter(|p| p.is_finite())
-                    .unwrap_or_default();
-                let transition_ms = group.transition.read().as_secs_f64() * 1000.0;
-                Some((offset, transition_ms))
-            } else {
-                None
-            }
-        } else {
-            None
+    let payload = SortablePayload::new(group.id, id, position);
+    let mut drag_opts = DraggableOptions::new(payload)
+        .with_zone(group.zone)
+        .with_disabled(disabled)
+        .with_activation(activation)
+        .with_touch(touch)
+        .with_as_tag(as_tag)
+        .with_on_click((has_selection || has_caller_click).then_some(composed_click))
+        .with_payload_resolver(payload_resolver);
+    if custom_role.is_some() {
+        drag_opts = drag_opts.with_role(None);
+    }
+    if let Some(drag_label) = label {
+        drag_opts = drag_opts.with_label(drag_label);
+    }
+    let drag_attrs = use_draggable_attrs(drag_opts);
+
+    // Isolate per-item displacement so crossing one slot boundary only re-renders
+    // the 1-2 items whose offset actually changed.
+    let item_offset = use_memo(move || -> Option<Point> {
+        if !*group.live_preview.read() || !dnd.dragging() {
+            return None;
         }
+        let id_ref = item_id_sig.read();
+        let active_in_group = dnd.with_payload(|p| {
+            p.is_some_and(|p| {
+                p.group == group.id && p.item != *id_ref && !p.selected.contains(&*id_ref)
+            })
+        });
+        if !active_in_group {
+            return None;
+        }
+        let offsets = group.projected_offsets.read();
+        Some(
+            offsets
+                .0
+                .get(&*id_ref)
+                .copied()
+                .filter(|p| p.is_finite())
+                .unwrap_or_default(),
+        )
+    });
+
+    let live_preview_transform = if !drag_attrs.dragging {
+        item_offset().map(|offset| LivePreviewOffset {
+            offset,
+            transition_ms: duration_ms(*group.transition.read()),
+        })
     } else {
         None
     };
-
-    protect_attributes(
-        &mut attributes,
-        &[
-            "data-sortable-item",
-            "data-selected",
-            "data-settling",
-            "data-dnd-motion",
-            "data-active",
-            "data-over",
-            "data-rejected",
-            "data-edge",
-            "data-dragging",
-            "data-disabled",
-            "onmounted",
-            "onpointerdown",
-            "onpointermove",
-            "onpointerup",
-            "onpointercancel",
-            "onlostpointercapture",
-            "onpointerleave",
-            "onfocus",
-            "onblur",
-            "ontouchmove",
-            "oncontextmenu",
-            "aria-roledescription",
-            "onkeydown",
-            "onfocusout",
-        ],
-    );
 
     let prev_settling = was_settling.try_read().is_ok_and(|v| *v);
     let visibility_override = if auto_settling {
         was_settling.set(true);
-        Some(" visibility: hidden;")
+        SettleVisibility::Hidden
     } else if prev_settling {
         was_settling.set(false);
-        Some(" visibility: inherit;")
+        SettleVisibility::Inherit
     } else if settle_token.is_some() && matches_settle_group {
-        Some(" visibility: inherit;")
+        SettleVisibility::Inherit
     } else {
-        None
+        SettleVisibility::Unchanged
     };
 
-    let mut functional_style = String::with_capacity(160);
-    functional_style.push_str(drag_attrs.base_style());
-    if let Some(vis) = visibility_override {
-        functional_style.push_str(vis);
-    }
-    if let Some((offset, transition_ms)) = live_preview_transform {
-        let _ = std::fmt::Write::write_fmt(
-            &mut functional_style,
-            format_args!(
-                " transform: translate3d({}px, {}px, 0); transition: transform {transition_ms}ms ease;",
-                offset.x, offset.y
+    let style_attr = match (live_preview_transform, visibility_override.css_decl()) {
+        (None, None) if attributes.is_empty() => {
+            Attribute::new("style", drag_attrs.base_style(), None, false)
+        }
+        (None, None) => Attribute::new(
+            "style",
+            merge_style_invariant_last(
+                &mut attributes,
+                drag_attrs.base_style(),
+                DRAGGABLE_INVARIANT_STYLE_PROPS,
             ),
-        );
-    }
-    let invariant_props = match (
-        live_preview_transform.is_some(),
-        visibility_override.is_some(),
-    ) {
-        (true, true) => SORTABLE_ITEM_MOTION_SETTLE_STYLE_PROPS,
-        (true, false) => SORTABLE_ITEM_MOTION_STYLE_PROPS,
-        (false, true) => SORTABLE_ITEM_SETTLE_STYLE_PROPS,
-        (false, false) => SORTABLE_ITEM_BASE_STYLE_PROPS,
+            None,
+            false,
+        ),
+        (motion, vis_decl) => {
+            let mut functional_style = String::with_capacity(160);
+            functional_style.push_str(drag_attrs.base_style());
+            if let Some(vis) = vis_decl {
+                functional_style.push_str(vis);
+            }
+            if let Some(LivePreviewOffset {
+                offset,
+                transition_ms,
+            }) = motion
+            {
+                let _ = std::fmt::Write::write_fmt(
+                    &mut functional_style,
+                    format_args!(
+                        " transform: translate3d({}px, {}px, 0); transition: transform {transition_ms}ms ease;",
+                        offset.x, offset.y
+                    ),
+                );
+            }
+            let style = if attributes.is_empty() {
+                functional_style
+            } else {
+                let invariant_props =
+                    match (motion.is_some(), visibility_override.overrides_visibility()) {
+                        (true, true) => SORTABLE_ITEM_MOTION_SETTLE_STYLE_PROPS,
+                        (true, false) => SORTABLE_ITEM_MOTION_STYLE_PROPS,
+                        (false, true) => SORTABLE_ITEM_SETTLE_STYLE_PROPS,
+                        (false, false) => DRAGGABLE_INVARIANT_STYLE_PROPS,
+                    };
+                merge_style_invariant_last(&mut attributes, &functional_style, invariant_props)
+            };
+            Attribute::new("style", style, None, false)
+        }
     };
-    let style = merge_style_invariant_last(&mut attributes, &functional_style, invariant_props);
 
     let aux = drag_attrs.aux_for_tag(as_tag);
     let zone_id = drop_attrs.zone_id;
+    let drag_on_mounted = drag_attrs.on_mounted_callback();
     let mut merged_attrs = drag_attrs.attrs_without_mounted_or_style();
     if let Some(dioxus::core::AttributeValue::Listener(caller_listener)) = caller_onclick {
         if let Some(slot) = merged_attrs.iter_mut().find(|attr| attr.name == "onclick") {
@@ -2028,20 +2603,15 @@ pub fn SortableItem<K: SortableKey>(
         }
     }
     if let Some(role) = custom_role {
-        if let Some(slot) = merged_attrs.iter_mut().find(|attr| attr.name == "role") {
-            slot.value = role;
-        } else {
-            merged_attrs.push(Attribute::new("role", role, None, false));
-        }
+        set_or_push_attr(&mut merged_attrs, Attribute::new("role", role, None, false));
     }
     if let Some(tabindex) = custom_tabindex {
-        if let Some(slot) = merged_attrs.iter_mut().find(|attr| attr.name == "tabindex") {
-            slot.value = tabindex;
-        } else {
-            merged_attrs.push(Attribute::new("tabindex", tabindex, None, false));
-        }
+        set_or_push_attr(
+            &mut merged_attrs,
+            Attribute::new("tabindex", tabindex, None, false),
+        );
     }
-    merged_attrs.extend(drop_attrs.data_attrs());
+    drop_attrs.push_data_attrs(&mut merged_attrs);
     merged_attrs.push(Attribute::new("data-sortable-item", "true", None, false));
     if is_selected {
         merged_attrs.push(Attribute::new("data-selected", "true", None, false));
@@ -2052,20 +2622,23 @@ pub fn SortableItem<K: SortableKey>(
     if live_preview_transform.is_some() {
         merged_attrs.push(Attribute::new("data-dnd-motion", "true", None, false));
     }
-    merged_attrs.push(Attribute::new("style", style, None, false));
-    let mounted_id = id;
+    merged_attrs.push(style_attr);
     merged_attrs.push(dioxus::html::events::onmounted(
         move |evt: Event<MountedData>| {
             let mounted: Rc<MountedData> = evt.data();
             drop_attrs.on_mounted(mounted.clone());
-            drag_attrs.on_mounted(mounted.clone());
+            drag_on_mounted.call(mounted.clone());
             mounted_node.set(Some(mounted.clone()));
             if let Some(generation) = peek_settle_token(&dnd, joined) {
                 let matches_group = last_drop_target
                     .and_then(|lt| lt.group_for(generation))
                     .is_none_or(|g| g == group.id);
-                if matches_group && dnd.payload_peek().is_some_and(|p| p.item == mounted_id) {
-                    retarget_settle_node(dnd, joined, mounted, generation);
+                let is_primary = matches_group
+                    && item_id_sig.try_peek().is_ok_and(|mounted_id| {
+                        dnd.with_payload_peek(|p| p.is_some_and(|p| p.item == *mounted_id))
+                    });
+                if is_primary {
+                    retarget_settle_node(dnd, joined, generation, mounted);
                 }
             }
         },
@@ -2329,18 +2902,14 @@ mod tests {
     fn grid_insert_uses_horizontal_edges_across_row() {
         use crate::core::{edge_of, Point};
 
-        assert_eq!(SortStrategy::GridInsert.edges(), EdgeSet::Horizontal);
+        assert_eq!(SortStrategy::GridInsert.edges(), Some(EdgeSet::Horizontal));
+        assert_eq!(SortStrategy::GridSwap.edges(), None);
+        let edges = SortStrategy::GridInsert
+            .edges()
+            .expect("GridInsert tracks horizontal edges");
         let tile = Rect::new(100.0, 20.0, 200.0, 50.0);
-        let left_edge = edge_of(
-            Point::new(140.0, 65.0),
-            tile,
-            SortStrategy::GridInsert.edges(),
-        );
-        let right_edge = edge_of(
-            Point::new(260.0, 25.0),
-            tile,
-            SortStrategy::GridInsert.edges(),
-        );
+        let left_edge = edge_of(Point::new(140.0, 65.0), tile, edges);
+        let right_edge = edge_of(Point::new(260.0, 25.0), tile, edges);
         assert_eq!(left_edge, Edge::Left);
         assert_eq!(right_edge, Edge::Right);
         assert_eq!(
@@ -2981,15 +3550,15 @@ mod tests {
             retarget_settle_node(
                 dnd,
                 None,
-                Rc::new(MountedData::new(StubMountedRect(landed_rect))),
                 gen,
+                Rc::new(MountedData::new(StubMountedRect(landed_rect))),
             );
             // A stale generation token must not overwrite the active settle target.
             retarget_settle_node(
                 dnd,
                 None,
-                Rc::new(MountedData::new(StubMountedRect(stale_rect))),
                 SettleGeneration::from_raw(0),
+                Rc::new(MountedData::new(StubMountedRect(stale_rect))),
             );
         });
         flush_effects(&mut dom);

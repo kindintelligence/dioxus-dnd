@@ -115,6 +115,10 @@ pub struct DndWorld<T: Clone + 'static> {
     /// AppKit logical points on macOS); kept separate from `active` so pointer
     /// ticks do not invalidate session-metadata subscribers.
     pub(super) global_pointer: Signal<Option<GlobalPoint>>,
+    /// Coarse window currently presenting the floating drag overlay during
+    /// `WorldPhase::Dragging`; equality-guarded so intra-window pointer moves
+    /// never wake non-presenting sibling windows.
+    pub(super) presenting_window: Signal<Option<WindowKey>>,
     /// Window-qualified hover; `DragState` keeps the unqualified id for single-window callers.
     pub(super) over_location: Signal<Option<ZoneLocation>>,
     /// Window-qualified zones under the pointer rejecting the active drag.
@@ -160,6 +164,7 @@ impl<T: Clone + 'static> DndWorld<T> {
             active: Signal::new(None),
             modifiers: Signal::new(Modifiers::empty()),
             global_pointer: Signal::new(None),
+            presenting_window: Signal::new(None),
             over_location: Signal::new(None),
             rejected_locations: Signal::new(Vec::new()),
             settle_claim: Signal::new(None),
@@ -291,7 +296,6 @@ impl<T: Clone + 'static> DndWorld<T> {
                 // Claimless or presenter already gone: no surviving window can finish it.
                 let mut ctx = self.ctx;
                 ctx.finish_settle();
-                self.clear_rejected_locations();
                 self.clear_world_state();
                 false
             }
@@ -379,7 +383,6 @@ impl<T: Clone + 'static> DndWorld<T> {
                             Some(WorldPhase::Dragging { generation: current, .. }) if current == generation
                         )
                     {
-                        self.clear_rejected_locations();
                         self.clear_world_state();
                     }
                     return;
@@ -401,7 +404,6 @@ impl<T: Clone + 'static> DndWorld<T> {
                     self.active_phase(),
                     Some(WorldPhase::Dragging { generation: current, .. }) if current == generation
                 ) {
-                    self.clear_rejected_locations();
                     self.clear_world_state();
                 }
                 return;
@@ -410,10 +412,14 @@ impl<T: Clone + 'static> DndWorld<T> {
                 if ctx.settling_peek() {
                     self.reconcile_settle_on_leave(key);
                 } else {
-                    self.clear_rejected_locations();
                     self.clear_world_state();
                 }
                 return;
+            }
+            Some(WorldPhase::Dragging { .. })
+                if try_peek_copy(self.presenting_window).flatten() == Some(key) =>
+            {
+                self.sync_presenting_window(try_peek_copy(self.global_pointer).flatten());
             }
             _ => {}
         }

@@ -1,15 +1,18 @@
 #![doc = include_str!("../docs/api/trees.md")]
 
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::time::Duration;
 
 use dioxus::html::MountedData;
 use dioxus::prelude::*;
 
+use crate::core::components::CssAnimationTimer;
 use crate::core::hooks::is_zone_over;
 use crate::core::{
     try_use_rect_refresh, use_dnd, use_joined_window, use_parent_zone, use_zone_id,
-    use_zone_registry, DndPayload, DragMode, DropOutcome, ElementTag, Rect,
+    use_zone_registry, Direction, DndPayload, DragMode, DropEffect, DropOutcome, ElementTag, Rect,
 };
 
 /// Identifies a tree node.
@@ -227,6 +230,58 @@ pub fn would_create_cycle(
     false
 }
 
+/// Classify which indices in `ids` are strict descendants of `ancestor` in `O(N)`.
+fn compute_descendants(
+    ids: &[NodeId],
+    parents: &[Option<NodeId>],
+    id_to_idx: &HashMap<NodeId, usize>,
+    ancestor: NodeId,
+) -> Vec<bool> {
+    const UNKNOWN: u8 = 0;
+    const VISITING: u8 = 1;
+    const NO: u8 = 2;
+    const YES: u8 = 3;
+
+    let n = ids.len();
+    let mut state = vec![UNKNOWN; n];
+    let mut path = Vec::new();
+
+    for start in 0..n {
+        let canonical = id_to_idx[&ids[start]];
+        if state[canonical] != UNKNOWN {
+            continue;
+        }
+        if ids[canonical] == ancestor {
+            state[canonical] = NO;
+            continue;
+        }
+        path.clear();
+        let mut cur = canonical;
+        let outcome = loop {
+            if state[cur] != UNKNOWN {
+                break if state[cur] == YES { YES } else { NO };
+            }
+            state[cur] = VISITING;
+            path.push(cur);
+            let Some(parent_id) = parents[cur] else {
+                break NO;
+            };
+            if parent_id == ancestor {
+                break YES;
+            }
+            let Some(&parent_idx) = id_to_idx.get(&parent_id) else {
+                break NO;
+            };
+            cur = parent_idx;
+        };
+        for &idx in &path {
+            state[idx] = outcome;
+        }
+    }
+
+    ids.iter().map(|id| state[id_to_idx[id]] == YES).collect()
+}
+
 /// Apply a [`TreeDropEvent`] to a flat `Vec<N>` of parent-linked tree nodes.
 ///
 /// Guards against cycles (via [`would_create_cycle`]) and missing nodes before
@@ -242,30 +297,43 @@ pub fn apply_tree_drop<N, T>(
     mut set_parent: impl FnMut(&mut N, Option<NodeId>),
 ) -> TreeDropOutcome {
     let dragged = dragged_id(&event.payload);
-    let Some(drag_pos) = nodes.iter().position(|n| id_of(n) == dragged) else {
+    let n = nodes.len();
+    let mut ids = Vec::with_capacity(n);
+    let mut parents = Vec::with_capacity(n);
+    let mut id_to_idx = HashMap::with_capacity(n);
+    for (idx, node) in nodes.iter().enumerate() {
+        let id = id_of(node);
+        ids.push(id);
+        parents.push(parent_of(node));
+        // Preserve first-match semantics on duplicate ids.
+        id_to_idx.entry(id).or_insert(idx);
+    }
+
+    let Some(&drag_pos) = id_to_idx.get(&dragged) else {
         return TreeDropOutcome::MissingDragged;
     };
     if dragged == event.target {
         return TreeDropOutcome::NoOp;
     }
-    if !nodes.iter().any(|n| id_of(n) == event.target) {
+    if !id_to_idx.contains_key(&event.target) {
         return TreeDropOutcome::MissingTarget;
     }
 
-    let lookup_parent = |id: NodeId| -> Option<NodeId> {
-        nodes.iter().find(|n| id_of(n) == id).and_then(&parent_of)
-    };
+    let lookup_parent =
+        |id: NodeId| -> Option<NodeId> { id_to_idx.get(&id).and_then(|&idx| parents[idx]) };
 
     // Outdent along `After` when `target_depth` is shallower than `target`'s depth.
     let effective_target = if event.intent == DropIntent::After {
         if let Some(desired) = event.target_depth {
             let mut chain = vec![event.target];
+            let mut seen = HashSet::new();
+            seen.insert(event.target);
             let mut cur = event.target;
             while let Some(parent) = lookup_parent(cur) {
-                if chain.contains(&parent) {
+                if !seen.insert(parent) {
                     return TreeDropOutcome::Cycle;
                 }
-                if !nodes.iter().any(|n| id_of(n) == parent) {
+                if !id_to_idx.contains_key(&parent) {
                     break;
                 }
                 chain.push(parent);
@@ -291,63 +359,48 @@ pub fn apply_tree_drop<N, T>(
         return TreeDropOutcome::Cycle;
     }
 
-    let Some(target_pos) = nodes.iter().position(|n| id_of(n) == effective_target) else {
+    let Some(&target_pos) = id_to_idx.get(&effective_target) else {
         return TreeDropOutcome::MissingTarget;
     };
-    let old_parent = parent_of(&nodes[drag_pos]);
+    let old_parent = parents[drag_pos];
     let new_parent = match event.intent {
         DropIntent::Into => Some(effective_target),
-        DropIntent::Before | DropIntent::After => parent_of(&nodes[target_pos]),
-    };
-
-    let is_descendant_of = |candidate: NodeId, ancestor: NodeId| -> bool {
-        if candidate == ancestor {
-            return false;
-        }
-        let mut visited = Vec::new();
-        let mut cur = lookup_parent(candidate);
-        while let Some(parent) = cur {
-            if parent == ancestor {
-                return true;
-            }
-            if visited.contains(&parent) {
-                return false;
-            }
-            visited.push(parent);
-            cur = lookup_parent(parent);
-        }
-        false
+        DropIntent::Before | DropIntent::After => parents[target_pos],
     };
 
     // Extract `[dragged, ...descendants]` together so subtrees move intact in DFS pre-order.
+    let is_dragged_desc = compute_descendants(&ids, &parents, &id_to_idx, dragged);
+    let mut is_dragged = vec![false; n];
+    is_dragged[drag_pos] = true;
     let mut dragged_indices = vec![drag_pos];
-    for (idx, node) in nodes.iter().enumerate() {
-        if idx != drag_pos && is_descendant_of(id_of(node), dragged) {
+    for (idx, &desc) in is_dragged_desc.iter().enumerate() {
+        if idx != drag_pos && desc {
+            is_dragged[idx] = true;
             dragged_indices.push(idx);
         }
     }
-    let remaining_indices: Vec<usize> = (0..nodes.len())
-        .filter(|idx| !dragged_indices.contains(idx))
-        .collect();
+    let remaining_indices: Vec<usize> = (0..n).filter(|&idx| !is_dragged[idx]).collect();
     let Some(rem_target_pos) = remaining_indices
         .iter()
-        .position(|&idx| id_of(&nodes[idx]) == effective_target)
+        .position(|&idx| ids[idx] == effective_target)
     else {
         return TreeDropOutcome::MissingTarget;
     };
 
     let insert_at = match event.intent {
         DropIntent::Before => rem_target_pos,
-        DropIntent::After | DropIntent::Into => remaining_indices
-            .iter()
-            .enumerate()
-            .filter(|&(_, &orig_idx)| {
-                let nid = id_of(&nodes[orig_idx]);
-                nid == effective_target || is_descendant_of(nid, effective_target)
-            })
-            .map(|(rem_pos, _)| rem_pos + 1)
-            .max()
-            .unwrap_or(rem_target_pos + 1),
+        DropIntent::After | DropIntent::Into => {
+            let is_target_desc = compute_descendants(&ids, &parents, &id_to_idx, effective_target);
+            remaining_indices
+                .iter()
+                .enumerate()
+                .filter(|&(_, &orig_idx)| {
+                    ids[orig_idx] == effective_target || is_target_desc[orig_idx]
+                })
+                .map(|(rem_pos, _)| rem_pos + 1)
+                .max()
+                .unwrap_or(rem_target_pos + 1)
+        }
     };
 
     let mut new_order = remaining_indices;
@@ -372,107 +425,172 @@ pub fn apply_tree_drop<N, T>(
     TreeDropOutcome::Applied
 }
 
-#[must_use]
-fn effective_row_height(measured_rect: Option<Rect>, row_height: f64) -> f64 {
-    match measured_rect {
-        Some(rect) if rect.height.is_finite() && rect.height > 0.0 => rect.height,
-        _ => row_height,
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum RowHeight {
+    Measured(f64),
+    Fallback(f64),
+}
+
+impl RowHeight {
+    #[must_use]
+    fn from_rect(measured_rect: Option<Rect>, fallback: f64) -> Self {
+        match measured_rect {
+            Some(rect) if rect.height.is_finite() && rect.height > 0.0 => {
+                Self::Measured(rect.height)
+            }
+            _ => Self::Fallback(fallback),
+        }
     }
+
+    #[must_use]
+    const fn px(self) -> f64 {
+        match self {
+            Self::Measured(height) | Self::Fallback(height) => height,
+        }
+    }
+
+    #[must_use]
+    const fn is_measured(self) -> bool {
+        matches!(self, Self::Measured(_))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TreeHoverState {
+    intent: DropIntent,
+    target_depth: Option<usize>,
+}
+
+struct TreeHoverProps<T: Clone + 'static> {
+    row_height_bits: u64,
+    depth: Option<usize>,
+    indent_width_bits: Option<u64>,
+    accepts: Option<Callback<(T, DropIntent), bool>>,
+}
+
+impl<T: Clone + 'static> Copy for TreeHoverProps<T> {}
+impl<T: Clone + 'static> Clone for TreeHoverProps<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<T: Clone + 'static> PartialEq for TreeHoverProps<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.row_height_bits == other.row_height_bits
+            && self.depth == other.depth
+            && self.indent_width_bits == other.indent_width_bits
+            && self.accepts == other.accepts
+    }
+}
+
+impl<T: Clone + 'static> TreeHoverProps<T> {
+    fn new(
+        row_height: f64,
+        depth: Option<usize>,
+        indent_width: Option<f64>,
+        accepts: Option<Callback<(T, DropIntent), bool>>,
+    ) -> Self {
+        Self {
+            row_height_bits: row_height.to_bits(),
+            depth,
+            indent_width_bits: indent_width.map(f64::to_bits),
+            accepts,
+        }
+    }
+
+    fn row_height(self) -> f64 {
+        f64::from_bits(self.row_height_bits)
+    }
+
+    fn indent_width(self) -> Option<f64> {
+        self.indent_width_bits.map(f64::from_bits)
+    }
+
+    const fn has_accepts(self) -> bool {
+        self.accepts.is_some()
+    }
+}
+
+const DEPTH_STRS: [&str; 32] = [
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16",
+    "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31",
+];
+
+#[must_use]
+fn depth_attr(depth: usize) -> Cow<'static, str> {
+    DEPTH_STRS
+        .get(depth)
+        .map_or_else(|| Cow::Owned(depth.to_string()), |&s| Cow::Borrowed(s))
+}
+
+#[must_use]
+fn projected_target_depth(
+    local_x: f64,
+    direction: Direction,
+    measured_rect: Option<Rect>,
+    depth: Option<usize>,
+    indent_width: Option<f64>,
+    intent: DropIntent,
+) -> Option<usize> {
+    let (row_depth, width) = depth.zip(indent_width)?;
+    let x_from_start = match (direction, measured_rect) {
+        (Direction::Rtl, Some(r)) if r.width.is_finite() => r.width - local_x,
+        _ => local_x,
+    };
+    target_depth_from_offset(x_from_start, row_depth, width, intent)
 }
 
 #[must_use]
 fn resolve_drop_intent<T: Clone + 'static>(
     y: f64,
-    height: f64,
-    measured: bool,
+    row_height: RowHeight,
     mode: DragMode,
-    payload: &T,
+    payload: Option<T>,
     accepts: Option<Callback<(T, DropIntent), bool>>,
 ) -> Option<DropIntent> {
-    let is_accepted = |intent: DropIntent| match accepts {
-        Some(cb) => cb.call((payload.clone(), intent)),
-        None => true,
-    };
+    let height = row_height.px();
     // Unmeasured keyboard drops receive (0, 0) from keyboard_drop_points(None);
     // map that to center Into rather than Before.
-    let primary = if mode == DragMode::Keyboard && !measured && y == 0.0 {
+    let primary = if mode == DragMode::Keyboard && !row_height.is_measured() && y == 0.0 {
         DropIntent::Into
     } else {
         intent_from_offset(y, height)
     };
-    if is_accepted(primary) {
+    let Some(cb) = accepts else {
         return Some(primary);
+    };
+    let payload = payload?;
+    if primary != DropIntent::Into {
+        return cb.call((payload, primary)).then_some(primary);
+    }
+    if cb.call((payload.clone(), DropIntent::Into)) {
+        return Some(DropIntent::Into);
     }
     // If Into is rejected (e.g. leaf nodes), fall back to an accepted sibling
     // intent: nearer half for pointer, After then Before for keyboard.
-    if primary == DropIntent::Into {
-        let fallbacks =
-            if mode.is_pointer() && height.is_finite() && height > 0.0 && y < height * 0.5 {
-                [DropIntent::Before, DropIntent::After]
-            } else {
-                [DropIntent::After, DropIntent::Before]
-            };
-        for fallback in fallbacks {
-            if is_accepted(fallback) {
-                return Some(fallback);
-            }
-        }
+    let [first, second] =
+        if mode.is_pointer() && height.is_finite() && height > 0.0 && y < height * 0.5 {
+            [DropIntent::Before, DropIntent::After]
+        } else {
+            [DropIntent::After, DropIntent::Before]
+        };
+    if cb.call((payload.clone(), first)) {
+        return Some(first);
     }
-    None
+    cb.call((payload, second)).then_some(second)
 }
-
-const EXPAND_KEYFRAMES: &str =
-    "@keyframes dnd-tree-expand { from { opacity: 0.99; } to { opacity: 1; } }";
 
 /// Renderer-neutral spring-loaded folder timer using a zero-size CSS animation
 /// sentinel; unmounting cancels any pending `animationend` automatically.
 #[component]
 fn ExpandTimer(delay: Duration, as_tag: ElementTag, on_fire: EventHandler<()>) -> Element {
-    let delay_ms = delay.as_secs_f64() * 1000.0;
-    match as_tag {
-        ElementTag::Tr => rsx! {
-            td {
-                style: "position: absolute; width: 0; height: 0; padding: 0; border: 0; \
-                        overflow: hidden; animation: dnd-tree-expand {delay_ms}ms linear forwards;",
-                aria_hidden: true,
-                onanimationend: move |_| on_fire.call(()),
-                style { style: "display: none;", "{EXPAND_KEYFRAMES}" }
-            }
-        },
-        ElementTag::Tbody => rsx! {
-            tr {
-                style: "position: absolute; width: 0; height: 0; overflow: hidden;",
-                aria_hidden: true,
-                td {
-                    style: "position: absolute; width: 0; height: 0; padding: 0; border: 0; \
-                            overflow: hidden; animation: dnd-tree-expand {delay_ms}ms linear forwards;",
-                    aria_hidden: true,
-                    onanimationend: move |_| on_fire.call(()),
-                    style { style: "display: none;", "{EXPAND_KEYFRAMES}" }
-                }
-            }
-        },
-        ElementTag::Ul | ElementTag::Ol => rsx! {
-            li {
-                style: "position: absolute; width: 0; height: 0; padding: 0; border: 0; \
-                        list-style: none; overflow: hidden; \
-                        animation: dnd-tree-expand {delay_ms}ms linear forwards;",
-                aria_hidden: true,
-                onanimationend: move |_| on_fire.call(()),
-                style { style: "display: none;", "{EXPAND_KEYFRAMES}" }
-            }
-        },
-        _ => rsx! {
-            // Keep `display: none`: dioxus-web renders bare `style {}` text visibly
-            // (mirrors `HoldTimer` and `a11y::use_reduced_motion_css`).
-            style { style: "display: none;", "{EXPAND_KEYFRAMES}" }
-            span {
-                style: "position: absolute; width: 0; height: 0; overflow: hidden; \
-                        animation: dnd-tree-expand {delay_ms}ms linear forwards;",
-                aria_hidden: true,
-                onanimationend: move |_| on_fire.call(()),
-            }
-        },
+    rsx! {
+        CssAnimationTimer {
+            key_name: "dnd-tree-expand",
+            delay,
+            as_tag,
+            on_fire,
+        }
     }
 }
 
@@ -533,7 +651,14 @@ pub fn TreeNodeTarget<T: DndPayload>(
     let registry = use_zone_registry::<T>();
     let rect_refresh = try_use_rect_refresh();
     let mut expanded_for = use_signal(|| Option::<NodeId>::None);
-    let mut pending_refresh = use_signal(|| false);
+    let mut pending_refresh_gen = use_signal(|| 0u64);
+    let mut handled_refresh_gen = use_hook(|| CopyValue::new(0u64));
+
+    let next_hover_props = TreeHoverProps::new(row_height, depth, indent_width, accepts);
+    let mut hover_props = use_signal(|| next_hover_props);
+    if *hover_props.peek() != next_hover_props {
+        hover_props.set(next_hover_props);
+    }
 
     let zone_id = use_zone_id();
     let parent = use_parent_zone();
@@ -547,14 +672,13 @@ pub fn TreeNodeTarget<T: DndPayload>(
             if let Some(r) = registry.cached_rect(zone_id) {
                 let pointer = crate::core::hooks::zone_pointer_peek(&dnd, joined);
                 if r.contains(pointer) {
-                    let height = effective_row_height(Some(r), row_height);
+                    let resolved_height = RowHeight::from_rect(Some(r), row_height);
                     return resolve_drop_intent(
                         pointer.y - r.y,
-                        height,
-                        true,
+                        resolved_height,
                         query.mode,
-                        &query.payload,
-                        accepts,
+                        Some(query.payload),
+                        Some(cb),
                     )
                     .is_some();
                 }
@@ -566,21 +690,24 @@ pub fn TreeNodeTarget<T: DndPayload>(
     });
     let registered_drop = use_callback(move |o: DropOutcome<T>| {
         let measured_rect = registry.cached_rect(zone_id);
-        let measured = measured_rect.is_some_and(|r| r.height.is_finite() && r.height > 0.0);
-        let height = effective_row_height(measured_rect, row_height);
-        if let Some(intent) =
-            resolve_drop_intent(o.element.y, height, measured, o.mode, &o.payload, accepts)
-        {
+        let resolved_height = RowHeight::from_rect(measured_rect, row_height);
+        let payload_for_accepts = accepts.is_some().then(|| o.payload.clone());
+        if let Some(intent) = resolve_drop_intent(
+            o.element.y,
+            resolved_height,
+            o.mode,
+            payload_for_accepts,
+            accepts,
+        ) {
             let target_depth = if o.mode.is_pointer() {
-                depth.zip(indent_width).and_then(|(row_depth, width)| {
-                    let x_from_start = match (registry.direction(), measured_rect) {
-                        (crate::core::Direction::Rtl, Some(r)) if r.width.is_finite() => {
-                            r.width - o.element.x
-                        }
-                        _ => o.element.x,
-                    };
-                    target_depth_from_offset(x_from_start, row_depth, width, intent)
-                })
+                projected_target_depth(
+                    o.element.x,
+                    registry.direction(),
+                    measured_rect,
+                    depth,
+                    indent_width,
+                    intent,
+                )
             } else {
                 None
             };
@@ -605,40 +732,66 @@ pub fn TreeNodeTarget<T: DndPayload>(
         },
     );
 
-    let dragging = dnd.dragging();
-    let is_over = dragging && is_zone_over(&dnd, joined, zone_id);
-    let current_hover = (|| -> Option<(DropIntent, Option<usize>)> {
-        if !is_over {
+    let is_over = use_memo(move || dnd.dragging() && is_zone_over(&dnd, joined, zone_id));
+    let current_hover = use_memo(move || -> Option<TreeHoverState> {
+        if !is_over() {
             return None;
         }
         let mode = dnd.mode();
-        if dnd.proposed_effect() == crate::core::DropEffect::None || !mode.is_pointer() {
+        if dnd.proposed_effect() == DropEffect::None || !mode.is_pointer() {
             return None;
         }
         let r = registry.cached_rect(zone_id)?;
         let pointer = crate::core::hooks::zone_pointer(&dnd, joined);
-        let height = effective_row_height(Some(r), row_height);
-        let payload = dnd.payload()?;
-        let intent = resolve_drop_intent(pointer.y - r.y, height, true, mode, &payload, accepts)?;
-        let x_from_start = if registry.direction() == crate::core::Direction::Rtl {
-            r.width - (pointer.x - r.x)
-        } else {
-            pointer.x - r.x
+        let props = *hover_props.read();
+        let resolved_height = RowHeight::from_rect(Some(r), props.row_height());
+        let intent = match props.accepts {
+            Some(cb) => {
+                let payload = dnd.payload()?;
+                resolve_drop_intent(
+                    pointer.y - r.y,
+                    resolved_height,
+                    mode,
+                    Some(payload),
+                    Some(cb),
+                )?
+            }
+            None => {
+                if !dnd.has_payload() {
+                    return None;
+                }
+                resolve_drop_intent::<T>(pointer.y - r.y, resolved_height, mode, None, None)?
+            }
         };
-        let target_depth = depth.zip(indent_width).and_then(|(row_depth, width)| {
-            target_depth_from_offset(x_from_start, row_depth, width, intent)
-        });
-        Some((intent, target_depth))
-    })();
-    let current_intent = current_hover.map(|(intent, _)| intent);
-    let current_target_depth = current_hover.and_then(|(_, d)| d);
+        let target_depth = projected_target_depth(
+            pointer.x - r.x,
+            registry.direction(),
+            Some(r),
+            props.depth,
+            props.indent_width(),
+            intent,
+        );
+        Some(TreeHoverState {
+            intent,
+            target_depth,
+        })
+    });
     // Gate rejected check so idle, accepted, or unconditionally-accepting rows
-    // never subscribe to `rejected_over`.
-    let is_rejected = dragging
-        && !is_over
-        && current_intent.is_none()
-        && (accepts.is_some() || dnd.proposed_effect() == crate::core::DropEffect::None)
-        && crate::core::hooks::is_zone_rejected(&dnd, joined, zone_id);
+    // never subscribe to `rejected_over`, and isolate `false == false` via `Memo`.
+    let is_rejected = use_memo(move || {
+        if !dnd.dragging() || is_over() {
+            return false;
+        }
+        if !hover_props.read().has_accepts() && dnd.proposed_effect() != DropEffect::None {
+            return false;
+        }
+        crate::core::hooks::is_zone_rejected(&dnd, joined, zone_id)
+    });
+
+    let current_hover_state = current_hover();
+    let current_intent = current_hover_state.map(|h| h.intent);
+    let current_target_depth = current_hover_state.and_then(|h| h.target_depth);
+    let is_rejected_now = is_rejected();
     let hovering_into = current_intent == Some(DropIntent::Into);
 
     use_effect(use_reactive!(|(
@@ -668,22 +821,23 @@ pub fn TreeNodeTarget<T: DndPayload>(
             expanded_for.set(Some(node));
             handler.call(node);
             if rect_refresh.is_some() {
-                pending_refresh.set(true);
+                let next = pending_refresh_gen.peek().wrapping_add(1);
+                pending_refresh_gen.set(next);
             }
         }
     }));
 
-    // Defer `RectRefresh` to the post-render effect so newly revealed children
-    // mount before their client rects are measured.
-    let pending_rect_refresh = pending_refresh();
-    use_effect(use_reactive!(|(pending_rect_refresh)| {
-        if pending_rect_refresh {
-            pending_refresh.set(false);
+    // Defer `RectRefresh` to a post-render effect read only here (never in render)
+    // so newly revealed children mount before measuring without re-rendering this row.
+    use_effect(move || {
+        let gen = pending_refresh_gen();
+        if gen != *handled_refresh_gen.peek() {
+            handled_refresh_gen.set(gen);
             if let Some(refresh) = rect_refresh {
                 refresh.refresh_all();
             }
         }
-    }));
+    });
 
     let still_hovering_into = move || -> bool {
         if !dnd.dragging_peek() {
@@ -697,20 +851,52 @@ pub fn TreeNodeTarget<T: DndPayload>(
             return false;
         }
         let mode = dnd.mode_peek();
-        if dnd.proposed_effect_peek() == crate::core::DropEffect::None || !mode.is_pointer() {
+        if dnd.proposed_effect_peek() == DropEffect::None || !mode.is_pointer() {
             return false;
         }
         let Some(r) = registry.cached_rect(zone_id) else {
             return false;
         };
         let pointer = crate::core::hooks::zone_pointer_peek(&dnd, joined);
-        let height = effective_row_height(Some(r), row_height);
-        let Some(payload) = dnd.payload_peek() else {
-            return false;
+        let resolved_height = RowHeight::from_rect(Some(r), row_height);
+        let intent = match accepts {
+            Some(cb) => {
+                let Some(payload) = dnd.payload_peek() else {
+                    return false;
+                };
+                resolve_drop_intent(
+                    pointer.y - r.y,
+                    resolved_height,
+                    mode,
+                    Some(payload),
+                    Some(cb),
+                )
+            }
+            None => {
+                if !dnd.with_payload_peek(|p| p.is_some()) {
+                    return false;
+                }
+                resolve_drop_intent::<T>(pointer.y - r.y, resolved_height, mode, None, None)
+            }
         };
-        resolve_drop_intent(pointer.y - r.y, height, true, mode, &payload, accepts)
-            == Some(DropIntent::Into)
+        intent == Some(DropIntent::Into)
     };
+
+    let on_expand_fire = use_callback(move |()| {
+        let Some(handler) = on_expand else {
+            return;
+        };
+        let already_expanded = *expanded_for.peek() == Some(node);
+        if already_expanded || !still_hovering_into() {
+            return;
+        }
+        expanded_for.set(Some(node));
+        handler.call(node);
+        if rect_refresh.is_some() {
+            let next = pending_refresh_gen.peek().wrapping_add(1);
+            pending_refresh_gen.set(next);
+        }
+    });
 
     let timer_delay = match (hovering_into, expand_after, on_expand) {
         (true, Some(delay), Some(_)) if !delay.is_zero() && expanded_for() != Some(node) => {
@@ -720,44 +906,34 @@ pub fn TreeNodeTarget<T: DndPayload>(
     };
 
     let intent_str = current_intent.map(DropIntent::as_str);
-    let target_depth_str = current_target_depth.map(|d| d.to_string());
+    let target_depth_cow = current_target_depth.map(depth_attr);
+    let target_depth_str = target_depth_cow.as_deref();
     let mut attributes = attributes;
-    crate::core::components::protect_attributes(
-        &mut attributes,
-        &[
-            "data-intent",
-            "data-rejected",
-            "data-target-depth",
-            "onmounted",
-        ],
-    );
+    if !attributes.is_empty() {
+        crate::core::components::protect_attributes(
+            &mut attributes,
+            &[
+                "data-intent",
+                "data-rejected",
+                "data-target-depth",
+                "onmounted",
+            ],
+        );
+    }
     let content = rsx! {
         {children}
         if let Some(delay) = timer_delay {
             ExpandTimer {
                 delay,
                 as_tag,
-                on_fire: move |()| {
-                    let Some(handler) = on_expand else {
-                        return;
-                    };
-                    let already_expanded = *expanded_for.peek() == Some(node);
-                    if already_expanded || !still_hovering_into() {
-                        return;
-                    }
-                    expanded_for.set(Some(node));
-                    handler.call(node);
-                    if rect_refresh.is_some() {
-                        pending_refresh.set(true);
-                    }
-                },
+                on_fire: on_expand_fire,
             }
         }
     };
     crate::core::components::render_element_tag!(
         as_tag,
         "data-intent": intent_str,
-        "data-rejected": if is_rejected { "true" },
+        "data-rejected": if is_rejected_now { "true" },
         "data-target-depth": target_depth_str,
         onmounted: move |evt: Event<MountedData>| {
             if let Ok(reg) = registration.try_read() {
@@ -864,19 +1040,21 @@ mod tests {
 
     #[test]
     fn effective_row_height_prefers_positive_measured_rect() {
-        assert_eq!(
-            effective_row_height(Some(Rect::new(0.0, 0.0, 200.0, 80.0)), 28.0),
-            80.0
-        );
-        assert_eq!(
-            effective_row_height(Some(Rect::new(0.0, 0.0, 200.0, 0.0)), 28.0),
-            28.0
-        );
-        assert_eq!(
-            effective_row_height(Some(Rect::new(0.0, 0.0, 200.0, f64::NAN)), 28.0),
-            28.0
-        );
-        assert_eq!(effective_row_height(None, 28.0), 28.0);
+        let measured = RowHeight::from_rect(Some(Rect::new(0.0, 0.0, 200.0, 80.0)), 28.0);
+        assert_eq!(measured, RowHeight::Measured(80.0));
+        assert_eq!(measured.px(), 80.0);
+        assert!(measured.is_measured());
+
+        let zero = RowHeight::from_rect(Some(Rect::new(0.0, 0.0, 200.0, 0.0)), 28.0);
+        assert_eq!(zero, RowHeight::Fallback(28.0));
+        assert_eq!(zero.px(), 28.0);
+        assert!(!zero.is_measured());
+
+        let nan = RowHeight::from_rect(Some(Rect::new(0.0, 0.0, 200.0, f64::NAN)), 28.0);
+        assert_eq!(nan, RowHeight::Fallback(28.0));
+
+        let none = RowHeight::from_rect(None, 28.0);
+        assert_eq!(none, RowHeight::Fallback(28.0));
     }
 
     #[test]

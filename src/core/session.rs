@@ -170,14 +170,10 @@ impl<T: Clone + 'static> DndContext<T> {
     /// Commit outcome before receiver callbacks run so a synchronous unmount
     /// finalizes this result instead of cancelling it.
     pub(crate) fn commit_source(&mut self, id: DragSessionId, result: DragCompletion) -> bool {
-        if self.active_session() != Some(id) {
-            return false;
-        }
-        let mut slot = self.runtime.completion;
-        let Ok(mut completion) = slot.try_write() else {
+        let Ok(mut slot) = self.runtime.completion.try_write() else {
             return false;
         };
-        let Some(completion) = completion.as_mut() else {
+        let Some(completion) = slot.as_mut().filter(|c| c.id == id) else {
             return false;
         };
         if matches!(completion.status, CompletionStatus::Pending) {
@@ -188,19 +184,22 @@ impl<T: Clone + 'static> DndContext<T> {
 
     /// Fire a previously committed result exactly once.
     pub(crate) fn finalize_source(&mut self, id: DragSessionId) -> bool {
-        let Some(result) = self.session_result(id) else {
+        let completion = {
+            let Ok(mut slot) = self.runtime.completion.try_write() else {
+                return false;
+            };
+            let Some(entry) = slot.as_ref().filter(|c| c.id == id) else {
+                return false;
+            };
+            let CompletionStatus::Committed(result) = entry.status else {
+                return false;
+            };
+            slot.take().map(|entry| (entry.callback, result))
+        };
+        let Some((callback, result)) = completion else {
             return false;
         };
-        let completion = self
-            .runtime
-            .completion
-            .try_write()
-            .ok()
-            .and_then(|mut slot| slot.take());
-        let Some(completion) = completion else {
-            return false;
-        };
-        completion.callback.call(result);
+        callback.call(result);
         true
     }
 
@@ -226,17 +225,21 @@ impl<T: Clone + 'static> DndContext<T> {
     /// Cancel a session during teardown without invoking its source callback
     /// (safety net when a source did not cancel itself).
     pub(crate) fn abandon_session(&mut self, id: DragSessionId, reason: CancelReason) -> bool {
-        if !self.is_session(id) {
-            return false;
-        }
-        let should_cancel = self.session_result(id).is_none();
         // Detach before `cancel_state` emits so a reentrant replacement drag
         // neither invokes this dead callback nor gets its own completion cleared.
-        if let Ok(mut slot) = self.runtime.completion.try_write() {
-            if slot.as_ref().is_some_and(|c| c.id == id) {
-                *slot = None;
-            }
-        }
+        let Some(should_cancel) = (match self.runtime.completion.try_write() {
+            Ok(mut slot) => match slot.as_ref().filter(|c| c.id == id) {
+                Some(entry) => {
+                    let pending = matches!(entry.status, CompletionStatus::Pending);
+                    *slot = None;
+                    Some(pending)
+                }
+                None => None,
+            },
+            Err(_) => None,
+        }) else {
+            return false;
+        };
         if should_cancel {
             self.cancel_state(reason);
         }

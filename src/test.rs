@@ -1,6 +1,7 @@
 #![doc = include_str!("../docs/api/testing.md")]
 
 use std::any::{Any, TypeId};
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt;
@@ -13,25 +14,34 @@ use crate::core::components::{
 };
 use crate::core::hooks::SettleFlag;
 use crate::core::monitor::CancelReason;
+use crate::core::registry::UnmountedWarnContext;
 use crate::core::world::{JoinedWindow, WorldMembership};
 use crate::core::{
-    use_dnd, use_dnd_strings, use_zone_registry, DndContext, DndPayload, DndStrings,
+    use_dnd, use_dnd_strings, use_zone_registry, Axis, DndContext, DndPayload, DndStrings,
     DragCompletion, DragMode, DragStart, DropEffect, Point, Rect, Size, Step, WindowKey, ZoneId,
     ZoneRegistry,
 };
 use crate::sortable::{checked_sort_event, SortSimRegistry};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ProbeGeneration(u64);
+
+impl ProbeGeneration {
+    fn next() -> Self {
+        static NEXT_SIM_GENERATION: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT_SIM_GENERATION.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 struct CapturedSim {
-    generation: u64,
+    generation: ProbeGeneration,
     sim: Box<dyn Any>,
 }
 
 struct CapturedSortSim {
-    generation: u64,
+    generation: ProbeGeneration,
     sim: SortSim,
 }
-
-static NEXT_SIM_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 thread_local! {
     /// Per-type captured [`DragSim`] handles; the most recently mounted probe wins.
@@ -68,7 +78,7 @@ pub fn DragSimProbe<T: DndPayload>(
         strings,
     };
     let generation = use_hook(move || {
-        let generation = NEXT_SIM_GENERATION.fetch_add(1, Ordering::Relaxed);
+        let generation = ProbeGeneration::next();
         SIMS.with_borrow_mut(|m| {
             m.insert(
                 TypeId::of::<T>(),
@@ -213,6 +223,38 @@ impl<T: DndPayload> DragSim<T> {
         })
     }
 
+    fn auto_layout(
+        &self,
+        dom: &VirtualDom,
+        item_size: Size,
+        gap: f64,
+        axis: Axis,
+    ) -> Vec<(ZoneId, Rect)> {
+        dom.in_runtime(|| {
+            let mut registry = self.registry;
+            let step = match axis {
+                Axis::Vertical => item_size.height + gap,
+                Axis::Horizontal => item_size.width + gap,
+            };
+            registry
+                .records()
+                .into_iter()
+                .enumerate()
+                .map(|(i, record)| {
+                    let offset = (i as f64) * step;
+                    let rect = match axis {
+                        Axis::Vertical => Rect::new(0.0, offset, item_size.width, item_size.height),
+                        Axis::Horizontal => {
+                            Rect::new(offset, 0.0, item_size.width, item_size.height)
+                        }
+                    };
+                    registry.set_rect(record.id, rect);
+                    (record.id, rect)
+                })
+                .collect()
+        })
+    }
+
     /// Assign non-overlapping vertically stacked rects starting at `(0.0, 0.0)`
     /// with step `item_size.height + gap` to every registered zone in
     /// registration order, returning the assigned `(ZoneId, Rect)` pairs.
@@ -222,20 +264,7 @@ impl<T: DndPayload> DragSim<T> {
         item_size: Size,
         gap: f64,
     ) -> Vec<(ZoneId, Rect)> {
-        dom.in_runtime(|| {
-            let mut registry = self.registry;
-            let step = item_size.height + gap;
-            registry
-                .records()
-                .into_iter()
-                .enumerate()
-                .map(|(i, record)| {
-                    let rect = Rect::new(0.0, (i as f64) * step, item_size.width, item_size.height);
-                    registry.set_rect(record.id, rect);
-                    (record.id, rect)
-                })
-                .collect()
-        })
+        self.auto_layout(dom, item_size, gap, Axis::Vertical)
     }
 
     /// Assign non-overlapping horizontally stacked rects starting at
@@ -247,20 +276,7 @@ impl<T: DndPayload> DragSim<T> {
         item_size: Size,
         gap: f64,
     ) -> Vec<(ZoneId, Rect)> {
-        dom.in_runtime(|| {
-            let mut registry = self.registry;
-            let step = item_size.width + gap;
-            registry
-                .records()
-                .into_iter()
-                .enumerate()
-                .map(|(i, record)| {
-                    let rect = Rect::new((i as f64) * step, 0.0, item_size.width, item_size.height);
-                    registry.set_rect(record.id, rect);
-                    (record.id, rect)
-                })
-                .collect()
-        })
+        self.auto_layout(dom, item_size, gap, Axis::Horizontal)
     }
 
     /// The key this sim's provider joined its world under, when it did.
@@ -392,7 +408,8 @@ impl<T: DndPayload> DragSim<T> {
                         })
                         .is_some();
                     if !delivered {
-                        rec.registry.warn_if_unmounted("cancelled with NoTarget");
+                        rec.registry
+                            .warn_if_unmounted(UnmountedWarnContext::DroppedWithoutTarget);
                         j.world.finish_active(
                             session,
                             DragCompletion::Cancelled(CancelReason::NoTarget),
@@ -441,7 +458,7 @@ impl<T: DndPayload> DragSim<T> {
                 })
                 .is_some();
             if !delivered {
-                registry.warn_if_unmounted("cancelled with NoTarget");
+                registry.warn_if_unmounted(UnmountedWarnContext::DroppedWithoutTarget);
                 match membership {
                     Some(j) => j
                         .world
@@ -528,9 +545,10 @@ impl<T: DndPayload> DragSim<T> {
                 joined.world.begin_from(joined.key);
             }
             let strings = self.strings();
-            let name = label
-                .map(ToOwned::to_owned)
-                .unwrap_or_else(|| (strings.item)());
+            let name = match label {
+                Some(label) => Cow::Borrowed(label),
+                None => Cow::Owned((strings.item)()),
+            };
             dnd.announce((strings.picked_up)(&name));
         });
     }
@@ -641,9 +659,7 @@ impl<T: DndPayload> DragSim<T> {
                 .cached_rect(target)
                 .map_or_else(Point::default, |r| r.center());
             let session = dnd.active_session();
-            let expected_drag_id = dnd.drag_id_peek();
-            let expected_session_id = dnd.drag_session_id_peek();
-            let expected_generation = dnd.drag_generation_peek();
+            let expected_drag = dnd.active_drag_token_peek();
             let delivery = match membership {
                 Some(joined) => deliver_drop(
                     registry,
@@ -671,11 +687,7 @@ impl<T: DndPayload> DragSim<T> {
                 ),
             };
             if !delivery.is_delivered() {
-                let same_drag = dnd.dragging_peek()
-                    && dnd.drag_id_peek() == expected_drag_id
-                    && dnd.drag_session_id_peek() == expected_session_id
-                    && dnd.drag_generation_peek() == expected_generation;
-                if same_drag {
+                if expected_drag.is_some() && dnd.active_drag_token_peek() == expected_drag {
                     dnd.announce((strings.no_target_selected)());
                 }
                 return None;
@@ -795,7 +807,7 @@ pub fn SortSimProbe(#[props(default)] children: Element) -> Element {
     let registry = use_context_provider(SortSimRegistry::new);
     let sim = SortSim { registry };
     let generation = use_hook(move || {
-        let generation = NEXT_SIM_GENERATION.fetch_add(1, Ordering::Relaxed);
+        let generation = ProbeGeneration::next();
         SORT_SIM.with_borrow_mut(|slot| {
             *slot = Some(CapturedSortSim { generation, sim });
         });
@@ -830,15 +842,19 @@ impl fmt::Debug for SortSim {
 }
 
 impl SortSim {
-    /// Trigger a reorder (`from -> to`) on the most recently mounted
-    /// [`crate::sortable::SortableList`] or [`crate::grid::SortableGrid`] and
-    /// flush reactivity via [`rerender`].
-    ///
-    /// Returns `true` when `on_sort` fired, or `false` when no sortable
-    /// component is registered, `from == to`, or either index is out of bounds.
-    pub fn sort(&self, dom: &mut VirtualDom, from: usize, to: usize) -> bool {
+    fn dispatch_sort(
+        &self,
+        dom: &mut VirtualDom,
+        target: Option<usize>,
+        from: usize,
+        to: usize,
+    ) -> bool {
         let fired = dom.in_runtime(|| {
-            let Some((len, on_sort)) = self.registry.latest() else {
+            let entry = match target {
+                Some(index) => self.registry.entries().get(index).copied(),
+                None => self.registry.latest(),
+            };
+            let Some((len, on_sort)) = entry else {
                 return false;
             };
             let Some(event) = checked_sort_event(Some(from), Some(to), len) else {
@@ -853,6 +869,16 @@ impl SortSim {
         fired
     }
 
+    /// Trigger a reorder (`from -> to`) on the most recently mounted
+    /// [`crate::sortable::SortableList`] or [`crate::grid::SortableGrid`] and
+    /// flush reactivity via [`rerender`].
+    ///
+    /// Returns `true` when `on_sort` fired, or `false` when no sortable
+    /// component is registered, `from == to`, or either index is out of bounds.
+    pub fn sort(&self, dom: &mut VirtualDom, from: usize, to: usize) -> bool {
+        self.dispatch_sort(dom, None, from, to)
+    }
+
     /// Trigger a reorder (`from -> to`) on the `index`-th registered
     /// [`crate::sortable::SortableList`] or [`crate::grid::SortableGrid`] (in
     /// registration order) and flush reactivity via [`rerender`].
@@ -860,21 +886,7 @@ impl SortSim {
     /// Returns `true` when `on_sort` fired, or `false` when `index` is out of
     /// range, `from == to`, or either item index is out of bounds.
     pub fn sort_at(&self, dom: &mut VirtualDom, index: usize, from: usize, to: usize) -> bool {
-        let fired = dom.in_runtime(|| {
-            let entries = self.registry.entries();
-            let Some((len, on_sort)) = entries.get(index).copied() else {
-                return false;
-            };
-            let Some(event) = checked_sort_event(Some(from), Some(to), len) else {
-                return false;
-            };
-            on_sort.call(event);
-            true
-        });
-        if fired {
-            rerender(dom);
-        }
-        fired
+        self.dispatch_sort(dom, Some(index), from, to)
     }
 
     /// Number of currently mounted [`crate::sortable::SortableList`] and

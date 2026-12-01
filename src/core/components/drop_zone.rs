@@ -41,6 +41,7 @@ struct LiveParentZone(Option<LiveParent>);
 ///
 /// Public only for `bridge_drop_zone!` expansions in downstream crates.
 #[doc(hidden)]
+#[must_use]
 pub fn use_parent_zone() -> Option<ZoneId> {
     let live = try_use_context::<LiveParentZone>().and_then(|parent| parent.0);
     let fixed = try_use_context::<ParentZone>().map(|parent| parent.0);
@@ -242,11 +243,9 @@ impl fmt::Debug for DropZoneAttrs {
 }
 
 impl DropZoneAttrs {
-    /// Presence-only `data-*` attributes (`data-active`, `data-edge`,
-    /// `data-over`, `data-rejected`) without `onmounted`, in sorted name order.
-    #[must_use]
-    pub fn data_attrs(&self) -> Vec<Attribute> {
-        let mut attrs = Vec::with_capacity(4);
+    /// Push presence-only `data-*` attributes (`data-active`, `data-edge`,
+    /// `data-over`, `data-rejected`) in sorted name order into `attrs`.
+    pub(crate) fn push_data_attrs(&self, attrs: &mut Vec<Attribute>) {
         if self.active {
             attrs.push(Attribute::new("data-active", "true", None, false));
         }
@@ -259,6 +258,21 @@ impl DropZoneAttrs {
         if self.rejected {
             attrs.push(Attribute::new("data-rejected", "true", None, false));
         }
+    }
+
+    /// Presence-only `data-*` attributes (`data-active`, `data-edge`,
+    /// `data-over`, `data-rejected`) without `onmounted`, in sorted name order.
+    #[must_use]
+    pub fn data_attrs(&self) -> Vec<Attribute> {
+        let cap = usize::from(self.active)
+            + usize::from(self.edge.is_some())
+            + usize::from(self.over)
+            + usize::from(self.rejected);
+        if cap == 0 {
+            return Vec::new();
+        }
+        let mut attrs = Vec::with_capacity(cap);
+        self.push_data_attrs(&mut attrs);
         attrs
     }
 
@@ -272,7 +286,13 @@ impl DropZoneAttrs {
     /// and `onmounted`) ready to spread onto an element via `..zone.attrs()`.
     #[must_use]
     pub fn attrs(&self) -> Vec<Attribute> {
-        let mut attrs = self.data_attrs();
+        let cap = 1
+            + usize::from(self.active)
+            + usize::from(self.edge.is_some())
+            + usize::from(self.over)
+            + usize::from(self.rejected);
+        let mut attrs = Vec::with_capacity(cap);
+        self.push_data_attrs(&mut attrs);
         let on_mounted = self.on_mounted_cb;
         attrs.push(dioxus::html::events::onmounted(
             move |evt: Event<MountedData>| {
@@ -322,38 +342,47 @@ fn use_drop_zone_attrs_with_parent<T: DndPayload>(
     );
 
     let dragging = dnd.dragging();
-    let is_over = dragging && is_zone_over(&dnd, joined, zone_id);
+    // Evaluate acceptance before hover so rejecting zones never subscribe to `over`,
+    // and unconditional zones check payload presence without cloning `T`.
     let is_acceptable = dragging && {
         let proposed = dnd.proposed_effect();
         proposed != crate::core::DropEffect::None
             && allowed_effects.negotiate(proposed).is_some()
-            && match dnd.payload() {
-                Some(payload) => match (accepts, accepts_query) {
-                    (Some(cb), Some(query_cb)) => {
-                        cb.call(payload.clone())
-                            && query_cb.call(super::delivery::drop_query(&dnd, payload, proposed))
-                    }
-                    (Some(cb), None) => cb.call(payload),
-                    (None, Some(query_cb)) => {
-                        query_cb.call(super::delivery::drop_query(&dnd, payload, proposed))
-                    }
-                    (None, None) => true,
-                },
-                None => false,
+            && match (accepts, accepts_query) {
+                (None, None) => dnd.has_payload(),
+                (Some(cb), None) => dnd.payload().is_some_and(|payload| cb.call(payload)),
+                (None, Some(query_cb)) => dnd.payload().is_some_and(|payload| {
+                    query_cb.call(super::delivery::drop_query(&dnd, payload, proposed))
+                }),
+                (Some(cb), Some(query_cb)) => dnd.payload().is_some_and(|payload| {
+                    cb.call(payload.clone())
+                        && query_cb.call(super::delivery::drop_query(&dnd, payload, proposed))
+                }),
             }
     };
+    // Memoize hover, rejection, and nearest edge so hovering unrelated zones or
+    // moving within the same edge of a hovered zone does not re-render this scope.
+    let is_over_memo = use_memo(use_reactive!(|(is_acceptable, zone_id)| {
+        is_acceptable && is_zone_over(&dnd, joined, zone_id)
+    }));
+    let is_over = is_over_memo();
     // Gate rejected check on `!is_acceptable` so acceptable zones never subscribe to `rejected_over`.
-    let is_rejected = dragging && !is_acceptable && is_zone_rejected(&dnd, joined, zone_id);
-    // Read the pointer signal only after the hover/mode guards so non-hovered
-    // zones do not subscribe to per-move re-renders.
-    let live_edge = edge.and_then(|set| {
-        if !is_over || !is_acceptable || !dnd.mode().is_pointer() {
+    let is_rejected_memo = use_memo(use_reactive!(|(dragging, is_acceptable, zone_id)| {
+        dragging && !is_acceptable && is_zone_rejected(&dnd, joined, zone_id)
+    }));
+    let is_rejected = is_rejected_memo();
+    // Read the pointer signal only after hover/mode guards so non-hovered zones
+    // never subscribe to per-move re-renders.
+    let live_edge_memo = use_memo(use_reactive!(|(edge, zone_id)| {
+        let set = edge?;
+        if !is_over_memo() || !dnd.mode().is_pointer() {
             return None;
         }
-        let r = registry.cached_rect(zone_id)?;
         let pointer = zone_pointer(&dnd, joined);
+        let r = registry.cached_rect(zone_id)?;
         Some(edge_of(pointer, r, set))
-    });
+    }));
+    let live_edge = live_edge_memo();
     let on_mounted_cb = use_callback(move |mounted: Rc<MountedData>| {
         if let Ok(reg) = registration.try_read() {
             crate::core::hooks::mount_and_measure_zone(registry, *reg, mounted);
@@ -363,7 +392,7 @@ fn use_drop_zone_attrs_with_parent<T: DndPayload>(
     DropZoneAttrs {
         zone_id,
         active: is_acceptable,
-        over: is_over && is_acceptable,
+        over: is_over,
         rejected: is_rejected,
         edge: live_edge,
         on_mounted_cb,
@@ -436,13 +465,13 @@ pub fn DropZone<T: DndPayload>(
     let zone_id = id.unwrap_or(auto_id);
     let parent = use_parent_zone();
     rsx! {
-        for keyed_zone_id in [zone_id] {
+        for (keyed_zone_id, label, attributes, children) in [(zone_id, label, attributes, children)] {
             DropZoneInstance::<T> {
                 key: "{keyed_zone_id}",
                 zone_id: keyed_zone_id,
                 parent,
                 parent_scope: ParentScope::Provide,
-                label: label.clone(),
+                label,
                 accepts,
                 accepts_query,
                 allowed_effects,
@@ -450,8 +479,8 @@ pub fn DropZone<T: DndPayload>(
                 priority,
                 as_tag,
                 on_drop,
-                attributes: attributes.clone(),
-                {children.clone()}
+                attributes,
+                {children}
             }
         }
     }
@@ -497,9 +526,21 @@ fn DropZoneInstance<T: DndPayload>(
             "onmounted",
         ],
     );
-    let mut merged_attrs = zone.attrs();
-    merged_attrs.extend(attributes);
-    merged_attrs.sort_by_key(|attr| (attr.name, attr.namespace));
+    let merged_attrs = if attributes.is_empty() {
+        zone.attrs()
+    } else {
+        let mut merged = Vec::with_capacity(attributes.len() + 5);
+        zone.push_data_attrs(&mut merged);
+        let on_mounted = zone.on_mounted_cb;
+        merged.push(dioxus::html::events::onmounted(
+            move |evt: Event<MountedData>| {
+                on_mounted.call(evt.data());
+            },
+        ));
+        merged.extend(attributes);
+        merged.sort_by_key(|attr| (attr.name, attr.namespace));
+        merged
+    };
 
     let content = match parent_scope {
         ParentScope::Provide => rsx! {
@@ -527,13 +568,13 @@ pub(crate) fn FlatDropZone<T: DndPayload>(
 ) -> Element {
     let parent = use_parent_zone();
     rsx! {
-        for keyed_zone_id in [zone_id] {
+        for (keyed_zone_id, label, attributes, children) in [(zone_id, label, attributes, children)] {
             DropZoneInstance::<T> {
                 key: "{keyed_zone_id}",
                 zone_id: keyed_zone_id,
                 parent,
                 parent_scope: ParentScope::Inherit,
-                label: label.clone(),
+                label,
                 accepts: None,
                 accepts_query,
                 allowed_effects: DropEffects::default(),
@@ -541,8 +582,8 @@ pub(crate) fn FlatDropZone<T: DndPayload>(
                 priority,
                 as_tag,
                 on_drop,
-                attributes: attributes.clone(),
-                {children.clone()}
+                attributes,
+                {children}
             }
         }
     }
@@ -591,20 +632,20 @@ pub fn BridgeDropZone<A: DndPayload, B: DndPayload>(
     let zone_id = id.unwrap_or(auto_id);
     let parent = use_parent_zone();
     rsx! {
-        for keyed_zone_id in [zone_id] {
+        for (keyed_zone_id, label, attributes, children) in [(zone_id, label, attributes, children)] {
             BridgeDropZoneInstance::<A, B> {
                 key: "{keyed_zone_id}",
                 zone_id: keyed_zone_id,
                 parent,
-                label: label.clone(),
+                label,
                 priority,
                 as_tag,
                 accepts_a,
                 accepts_b,
                 on_drop_a,
                 on_drop_b,
-                attributes: attributes.clone(),
-                {children.clone()}
+                attributes,
+                {children}
             }
         }
     }
@@ -666,8 +707,10 @@ fn BridgeDropZoneInstance<A: DndPayload, B: DndPayload>(
             geometry.mount_and_measure(evt.data());
         },
     ));
-    merged_attrs.extend(attributes);
-    merged_attrs.sort_by_key(|attr| (attr.name, attr.namespace));
+    if !attributes.is_empty() {
+        merged_attrs.extend(attributes);
+        merged_attrs.sort_by_key(|attr| (attr.name, attr.namespace));
+    }
 
     super::render_element_tag!(as_tag, { ..merged_attrs, {children} })
 }
@@ -801,8 +844,10 @@ macro_rules! bridge_drop_zone {
                     geometry.mount_and_measure(evt.data());
                 },
             ));
-            merged_attrs.extend(attributes);
-            merged_attrs.sort_by_key(|attr| (attr.name, attr.namespace));
+            if !attributes.is_empty() {
+                merged_attrs.extend(attributes);
+                merged_attrs.sort_by_key(|attr| (attr.name, attr.namespace));
+            }
 
             #[allow(unreachable_patterns)]
             let element = match as_tag {

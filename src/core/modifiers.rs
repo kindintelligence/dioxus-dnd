@@ -165,11 +165,8 @@ impl DragModifier {
 
 /// Run a chain of modifiers in order over a proposed position.
 #[must_use]
-pub fn apply_modifiers(chain: &[DragModifier], mut p: Point, ctx: &ModifierCtx) -> Point {
-    for m in chain {
-        p = m.apply(p, ctx);
-    }
-    p
+pub fn apply_modifiers(chain: &[DragModifier], p: Point, ctx: &ModifierCtx) -> Point {
+    chain.iter().fold(p, |acc, m| m.apply(acc, ctx))
 }
 
 fn snap(v: f64, step: f64) -> f64 {

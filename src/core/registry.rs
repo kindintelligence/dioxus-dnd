@@ -2,23 +2,77 @@
 //! spatial keyboard navigation.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 
 use dioxus::html::MountedData;
 use dioxus::prelude::*;
 
 use super::collision::{
-    point_rect_distance, rank_collisions, score_builtin_candidate, BuiltInRankKey,
+    point_rect_distance_within, rank_collisions, sanitize_non_negative,
+    score_builtin_candidate_prepared, ActiveRectState, BuiltInRankKey, Collision,
     CollisionDetector, CollisionRequest, CollisionStrategy, HoverRetention, ReleasePolicy,
     ZoneCandidate,
 };
 use super::effects::{DropEffects, DropQuery};
-use super::types::{Direction, DropEffect, DropOutcome, EdgeSet, Point, Rect, Step, ZoneId};
+use super::types::{
+    next_auto_id, Direction, DropEffect, DropOutcome, EdgeSet, Point, Rect, Step, ZoneId,
+};
 
-// Monotonic identity only; Relaxed suffices and u64 must not be narrowed (assumes no wrap).
-static NEXT_ZONE_REGISTRATION: AtomicU64 = AtomicU64::new(1);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct ZoneGeneration(u64);
+
+impl ZoneGeneration {
+    fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(next_auto_id(&NEXT, "zone registration"))
+    }
+
+    const fn as_u64(self) -> u64 {
+        self.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct MountRevision(u64);
+
+impl MountRevision {
+    const fn next(self) -> Self {
+        Self(self.0.wrapping_add(1))
+    }
+}
+
+/// Lifecycle context reported when warning about unmounted/unmeasured zones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnmountedWarnContext {
+    DragStarted,
+    DroppedWithoutTarget,
+}
+
+impl UnmountedWarnContext {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::DragStarted => "started",
+            Self::DroppedWithoutTarget => "cancelled with NoTarget",
+        }
+    }
+}
+
+/// Resolved drop target hit paired with its negotiated drop effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ZoneHit {
+    pub(crate) zone: ZoneId,
+    pub(crate) effect: DropEffect,
+}
+
+/// Combined result of a single hover hit-test and rejection pass.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct HoverResolution {
+    pub(crate) hit: Option<ZoneHit>,
+    pub(crate) rejected: Vec<ZoneId>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct RefreshThunkId(u64);
@@ -26,7 +80,7 @@ pub(crate) struct RefreshThunkId(u64);
 impl RefreshThunkId {
     pub(crate) fn next() -> Self {
         static NEXT_REFRESH_THUNK: AtomicU64 = AtomicU64::new(1);
-        Self(NEXT_REFRESH_THUNK.fetch_add(1, Ordering::Relaxed))
+        Self(next_auto_id(&NEXT_REFRESH_THUNK, "refresh thunk"))
     }
 }
 
@@ -34,7 +88,7 @@ fn trace_registry_failure(
     operation: &'static str,
     storage: &'static str,
     zone: Option<ZoneId>,
-    generation: Option<u64>,
+    generation: Option<ZoneGeneration>,
     error: &impl fmt::Display,
 ) {
     tracing::trace!(
@@ -42,7 +96,7 @@ fn trace_registry_failure(
         operation,
         storage,
         zone_id = ?zone,
-        registration_generation = ?generation,
+        registration_generation = ?generation.map(ZoneGeneration::as_u64),
         error = %error,
         "zone registry operation skipped"
     );
@@ -53,7 +107,15 @@ fn trace_registry_failure(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ZoneRegistration {
     id: ZoneId,
-    generation: u64,
+    generation: ZoneGeneration,
+}
+
+impl ZoneRegistration {
+    /// The [`ZoneId`] associated with this registration.
+    #[must_use]
+    pub const fn zone_id(self) -> ZoneId {
+        self.id
+    }
 }
 
 /// One registered drop zone.
@@ -179,19 +241,315 @@ struct ZoneEntry<T: Clone + 'static> {
 
 impl<T: Clone + 'static> ZoneEntry<T> {
     fn negotiate(&self, query: &DropQuery<T>) -> Option<DropEffect> {
-        if query.proposed_effect == DropEffect::None || !self.record.accepts_payload(&query.payload)
-        {
-            return None;
-        }
-        if self
+        let effect = self
             .policy
-            .accepts_query
-            .is_some_and(|callback| !callback.call(query.clone()))
-        {
-            return None;
-        }
-        self.policy.allowed_effects.negotiate(query.proposed_effect)
+            .allowed_effects
+            .negotiate(query.proposed_effect)?;
+        accepts_drop_query(self.record.accepts, self.policy.accepts_query, query).then_some(effect)
     }
+}
+
+struct ZoneStorage<T: Clone + 'static> {
+    entries: Vec<ZoneEntry<T>>,
+    index: HashMap<ZoneId, usize>,
+}
+
+impl<T: Clone + 'static> Default for ZoneStorage<T> {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            index: HashMap::new(),
+        }
+    }
+}
+
+impl<T: Clone + 'static> ZoneStorage<T> {
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    fn iter(&self) -> std::slice::Iter<'_, ZoneEntry<T>> {
+        self.entries.iter()
+    }
+
+    fn get(&self, id: ZoneId) -> Option<&ZoneEntry<T>> {
+        self.index.get(&id).and_then(|&ix| self.entries.get(ix))
+    }
+
+    fn get_mut(&mut self, id: ZoneId) -> Option<&mut ZoneEntry<T>> {
+        let ix = *self.index.get(&id)?;
+        self.entries.get_mut(ix)
+    }
+
+    fn get_registration(&self, registration: ZoneRegistration) -> Option<&ZoneEntry<T>> {
+        self.get(registration.id)
+            .filter(|entry| entry.registration == registration)
+    }
+
+    fn get_registration_mut(
+        &mut self,
+        registration: ZoneRegistration,
+    ) -> Option<&mut ZoneEntry<T>> {
+        self.get_mut(registration.id)
+            .filter(|entry| entry.registration == registration)
+    }
+
+    fn upsert(&mut self, entry: ZoneEntry<T>) {
+        let id = entry.record.id;
+        if let Some(&ix) = self.index.get(&id) {
+            self.entries[ix] = entry;
+        } else {
+            let ix = self.entries.len();
+            self.entries.push(entry);
+            self.index.insert(id, ix);
+        }
+    }
+
+    fn remove_by_id(&mut self, id: ZoneId) -> bool {
+        let Some(ix) = self.index.remove(&id) else {
+            return false;
+        };
+        self.entries.remove(ix);
+        for (new_ix, entry) in self.entries.iter().enumerate().skip(ix) {
+            self.index.insert(entry.record.id, new_ix);
+        }
+        true
+    }
+
+    fn remove_registration(&mut self, registration: ZoneRegistration) -> bool {
+        if self.get_registration(registration).is_none() {
+            return false;
+        }
+        self.remove_by_id(registration.id)
+    }
+}
+
+/// Memoizes acceptance callback outcomes within a single hit-test so a zone is
+/// evaluated at most once across strategies, sticky retention, and rejection passes.
+enum AcceptanceCache {
+    Small(Vec<(ZoneId, bool)>),
+    Large(HashMap<ZoneId, bool>),
+}
+
+impl Default for AcceptanceCache {
+    fn default() -> Self {
+        Self::Small(Vec::new())
+    }
+}
+
+impl AcceptanceCache {
+    const SPILL_THRESHOLD: usize = 8;
+
+    fn get(&self, zone: ZoneId) -> Option<bool> {
+        match self {
+            Self::Small(list) => list.iter().find_map(|&(id, ok)| (id == zone).then_some(ok)),
+            Self::Large(map) => map.get(&zone).copied(),
+        }
+    }
+
+    fn insert(&mut self, zone: ZoneId, accepted: bool) {
+        match self {
+            Self::Small(list) => {
+                if let Some(entry) = list.iter_mut().find(|(id, _)| *id == zone) {
+                    entry.1 = accepted;
+                    return;
+                }
+                if list.len() >= Self::SPILL_THRESHOLD {
+                    let mut map = HashMap::with_capacity(list.len() + 1);
+                    for &(id, ok) in list.iter() {
+                        map.insert(id, ok);
+                    }
+                    map.insert(zone, accepted);
+                    *self = Self::Large(map);
+                } else {
+                    list.push((zone, accepted));
+                }
+            }
+            Self::Large(map) => {
+                map.insert(zone, accepted);
+            }
+        }
+    }
+}
+
+enum QuerySource<'a, T, F> {
+    Borrowed(&'a DropQuery<T>),
+    Lazy {
+        proposed: DropEffect,
+        make_query: F,
+        cached: Option<Option<DropQuery<T>>>,
+    },
+}
+
+impl<T: Clone + 'static, F: FnMut() -> Option<DropQuery<T>>> QuerySource<'_, T, F> {
+    fn proposed(&self) -> DropEffect {
+        match self {
+            Self::Borrowed(query) => query.proposed_effect,
+            Self::Lazy { proposed, .. } => *proposed,
+        }
+    }
+
+    fn get(&mut self) -> Option<&DropQuery<T>> {
+        match self {
+            Self::Borrowed(query) => Some(*query),
+            Self::Lazy {
+                make_query, cached, ..
+            } => {
+                if cached.is_none() {
+                    *cached = Some((make_query)());
+                }
+                cached.as_ref().and_then(Option::as_ref)
+            }
+        }
+    }
+
+    fn accepts(
+        &mut self,
+        accepts: Option<Callback<T, bool>>,
+        accepts_query: Option<Callback<DropQuery<T>, bool>>,
+    ) -> bool {
+        if accepts.is_none() && accepts_query.is_none() {
+            return true;
+        }
+        let Some(query) = self.get() else {
+            return false;
+        };
+        accepts_drop_query(accepts, accepts_query, query)
+    }
+}
+
+enum SmallStrategies {
+    Inline {
+        buf: [CollisionStrategy; 4],
+        len: usize,
+    },
+    Heap(Vec<CollisionStrategy>),
+}
+
+impl SmallStrategies {
+    fn from_slice(src: &[CollisionStrategy]) -> Self {
+        if src.len() <= 4 {
+            let mut buf = [CollisionStrategy::PointerWithin; 4];
+            buf[..src.len()].copy_from_slice(src);
+            Self::Inline {
+                buf,
+                len: src.len(),
+            }
+        } else {
+            Self::Heap(src.to_vec())
+        }
+    }
+
+    fn as_slice(&self) -> &[CollisionStrategy] {
+        match self {
+            Self::Inline { buf, len } => &buf[..*len],
+            Self::Heap(vec) => vec.as_slice(),
+        }
+    }
+}
+
+enum DetectorSnapshot<T: 'static> {
+    BuiltIn(CollisionStrategy),
+    FirstMatch(SmallStrategies),
+    Fn(fn(CollisionRequest<T>) -> Vec<Collision>),
+    Custom(Callback<CollisionRequest<T>, Vec<Collision>>),
+}
+
+struct PolicySnapshot<T: 'static> {
+    detector: DetectorSnapshot<T>,
+    recovery_radius: f64,
+    retention: HoverRetention,
+}
+
+enum ContainingZone<T: Clone + 'static> {
+    EffectRejected(ZoneId),
+    Conditional {
+        id: ZoneId,
+        priority: i32,
+        order: usize,
+        effect: DropEffect,
+        accepts: Option<Callback<T, bool>>,
+        accepts_query: Option<Callback<DropQuery<T>, bool>>,
+    },
+}
+
+impl<T: Clone + 'static> Copy for ContainingZone<T> {}
+impl<T: Clone + 'static> Clone for ContainingZone<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+struct SmallContaining<T: Clone + 'static> {
+    inline: [Option<ContainingZone<T>>; 4],
+    inline_len: usize,
+    overflow: Vec<ContainingZone<T>>,
+}
+
+impl<T: Clone + 'static> SmallContaining<T> {
+    const fn new() -> Self {
+        Self {
+            inline: [None; 4],
+            inline_len: 0,
+            overflow: Vec::new(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.inline_len == 0
+    }
+
+    fn push(&mut self, item: ContainingZone<T>) {
+        if self.inline_len < self.inline.len() {
+            self.inline[self.inline_len] = Some(item);
+            self.inline_len += 1;
+        } else {
+            self.overflow.push(item);
+        }
+    }
+
+    fn for_each(self, mut f: impl FnMut(ContainingZone<T>)) {
+        for item in self.inline[..self.inline_len].iter().copied().flatten() {
+            f(item);
+        }
+        for item in self.overflow {
+            f(item);
+        }
+    }
+}
+
+#[derive(Clone)]
+struct BatchBarrier {
+    remaining: Rc<Cell<usize>>,
+    on_complete: Rc<dyn Fn()>,
+}
+
+impl BatchBarrier {
+    fn new(total: usize, on_complete: Rc<dyn Fn()>) -> Self {
+        Self {
+            remaining: Rc::new(Cell::new(total)),
+            on_complete,
+        }
+    }
+
+    fn complete_one(&self) {
+        let pending = self.remaining.get();
+        debug_assert!(pending > 0, "rect refresh completion counted twice");
+        self.remaining.set(pending.saturating_sub(1));
+        if pending == 1 {
+            (self.on_complete)();
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct RefreshEntry {
+    id: RefreshThunkId,
+    callback: Callback<()>,
 }
 
 struct BuiltInCandidate<T: Clone + 'static> {
@@ -259,9 +617,9 @@ pub(crate) struct NegotiatedZone<T: Clone + 'static> {
 
 /// Registry of the currently registered drop zones, in registration order.
 pub struct ZoneRegistry<T: Clone + 'static> {
-    entries: Signal<Vec<ZoneEntry<T>>>,
+    entries: Signal<ZoneStorage<T>>,
     /// Bumped only on register/unregister/mount so subscribers ignore rect writes.
-    mount_revision: Signal<u64>,
+    mount_revision: Signal<MountRevision>,
     /// Layout direction for spatial ordering (keyboard navigation).
     dir: Signal<Direction>,
     release: Signal<ReleasePolicy<T>>,
@@ -300,12 +658,36 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            entries: Signal::new(Vec::new()),
-            mount_revision: Signal::new(0),
+            entries: Signal::new(ZoneStorage::default()),
+            mount_revision: Signal::new(MountRevision::default()),
             dir: Signal::new(Direction::default()),
             release: Signal::new(ReleasePolicy::default()),
             warned_unmounted: CopyValue::new(false),
         }
+    }
+
+    fn peek_policy(&self) -> PolicySnapshot<T> {
+        self.release
+            .try_peek()
+            .map(|policy| PolicySnapshot {
+                detector: match &policy.collision {
+                    CollisionDetector::BuiltIn(strategy) => DetectorSnapshot::BuiltIn(*strategy),
+                    CollisionDetector::FirstMatch(strategies) => {
+                        DetectorSnapshot::FirstMatch(SmallStrategies::from_slice(strategies))
+                    }
+                    CollisionDetector::Fn(func) => DetectorSnapshot::Fn(*func),
+                    CollisionDetector::Custom(callback) => DetectorSnapshot::Custom(*callback),
+                },
+                recovery_radius: sanitize_non_negative(policy.recovery_radius),
+                retention: policy.retention,
+            })
+            .unwrap_or(PolicySnapshot {
+                detector: DetectorSnapshot::BuiltIn(CollisionStrategy::PointerWithin),
+                recovery_radius: sanitize_non_negative(
+                    ReleasePolicy::<T>::default().recovery_radius,
+                ),
+                retention: HoverRetention::Exact,
+            })
     }
 
     /// Current collision and release policy.
@@ -367,10 +749,10 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
     ) -> ZoneRegistration {
         let registration = ZoneRegistration {
             id: record.id,
-            generation: NEXT_ZONE_REGISTRATION.fetch_add(1, Ordering::Relaxed),
+            generation: ZoneGeneration::next(),
         };
-        let mut entries = match self.entries.try_write() {
-            Ok(entries) => entries,
+        let mut storage = match self.entries.try_write() {
+            Ok(storage) => storage,
             Err(error) => {
                 trace_registry_failure(
                     "register",
@@ -382,17 +764,12 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
                 return registration;
             }
         };
-        let entry = ZoneEntry {
+        storage.upsert(ZoneEntry {
             registration,
             record,
             policy,
-        };
-        if let Some(existing) = entries.iter_mut().find(|e| e.record.id == entry.record.id) {
-            *existing = entry;
-        } else {
-            entries.push(entry);
-        }
-        drop(entries);
+        });
+        drop(storage);
         self.bump_mount_revision();
         registration
     }
@@ -400,9 +777,9 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
     /// Update a zone's label in place (no-op if unchanged or unknown).
     pub fn sync_label(&mut self, id: ZoneId, label: Option<String>) {
         let needs = match self.entries.try_peek() {
-            Ok(entries) => entries
-                .iter()
-                .any(|e| e.record.id == id && e.record.label != label),
+            Ok(storage) => storage
+                .get(id)
+                .is_some_and(|entry| entry.record.label != label),
             Err(error) => {
                 trace_registry_failure("sync_label", "entries", Some(id), None, &error);
                 return;
@@ -410,8 +787,8 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
         };
         if needs {
             match self.entries.try_write() {
-                Ok(mut entries) => {
-                    if let Some(entry) = entries.iter_mut().find(|e| e.record.id == id) {
+                Ok(mut storage) => {
+                    if let Some(entry) = storage.get_mut(id) {
                         entry.record.label = label;
                     }
                 }
@@ -422,21 +799,31 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
         }
     }
 
-    pub(crate) fn sync_label_registration(
-        &self,
-        registration: ZoneRegistration,
-        label: Option<String>,
+    /// Update a zone's label, parent, priority, and acceptance policy in one
+    /// `O(1)` equality-guarded pass without clearing its cached rect.
+    pub(crate) fn sync_registration(
+        &mut self,
+        reg: ZoneRegistration,
+        label: Option<&str>,
+        parent: Option<ZoneId>,
+        priority: i32,
+        accepts: Option<Callback<T, bool>>,
+        policy: ZonePolicy<T>,
     ) {
         let needs = match self.entries.try_peek() {
-            Ok(entries) => entries
-                .iter()
-                .any(|e| e.registration == registration && e.record.label != label),
+            Ok(storage) => storage.get_registration(reg).is_some_and(|e| {
+                e.record.label.as_deref() != label
+                    || e.record.parent != parent
+                    || e.record.priority != priority
+                    || e.record.accepts != accepts
+                    || e.policy != policy
+            }),
             Err(error) => {
                 trace_registry_failure(
-                    "sync_label_registration",
+                    "sync_registration",
                     "entries",
-                    Some(registration.id),
-                    Some(registration.generation),
+                    Some(reg.id),
+                    Some(reg.generation),
                     &error,
                 );
                 return;
@@ -445,68 +832,23 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
         if !needs {
             return;
         }
-        let mut entries = self.entries;
-        match entries.try_write() {
-            Ok(mut entries) => {
-                if let Some(entry) = entries.iter_mut().find(|e| e.registration == registration) {
-                    entry.record.label = label;
-                }
-            }
-            Err(error) => trace_registry_failure(
-                "sync_label_registration",
-                "entries",
-                Some(registration.id),
-                Some(registration.generation),
-                &error,
-            ),
-        };
-    }
-
-    pub(crate) fn sync_parent(&mut self, registration: ZoneRegistration, parent: Option<ZoneId>) {
-        let needs = self.entries.try_peek().is_ok_and(|entries| {
-            entries
-                .iter()
-                .any(|e| e.registration == registration && e.record.parent != parent)
-        });
-        if !needs {
-            return;
-        }
         match self.entries.try_write() {
-            Ok(mut entries) => {
-                if let Some(entry) = entries.iter_mut().find(|e| e.registration == registration) {
+            Ok(mut storage) => {
+                if let Some(entry) = storage.get_registration_mut(reg) {
+                    if entry.record.label.as_deref() != label {
+                        entry.record.label = label.map(str::to_owned);
+                    }
                     entry.record.parent = parent;
-                }
-            }
-            Err(error) => trace_registry_failure(
-                "sync_parent",
-                "entries",
-                Some(registration.id),
-                Some(registration.generation),
-                &error,
-            ),
-        }
-    }
-
-    pub(crate) fn sync_priority(&mut self, registration: ZoneRegistration, priority: i32) {
-        let needs = self.entries.try_peek().is_ok_and(|entries| {
-            entries
-                .iter()
-                .any(|e| e.registration == registration && e.record.priority != priority)
-        });
-        if !needs {
-            return;
-        }
-        match self.entries.try_write() {
-            Ok(mut entries) => {
-                if let Some(entry) = entries.iter_mut().find(|e| e.registration == registration) {
                     entry.record.priority = priority;
+                    entry.record.accepts = accepts;
+                    entry.policy = policy;
                 }
             }
             Err(error) => trace_registry_failure(
-                "sync_priority",
+                "sync_registration",
                 "entries",
-                Some(registration.id),
-                Some(registration.generation),
+                Some(reg.id),
+                Some(reg.generation),
                 &error,
             ),
         }
@@ -515,85 +857,51 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
     /// Warn once when a pointer drag runs against registered drop zones that
     /// have neither mounted handles nor measured rects (for example, when the
     /// `dioxus` `"mounted"` feature is missing).
-    pub(crate) fn warn_if_unmounted(&self, context: &'static str) {
+    pub(crate) fn warn_if_unmounted(&self, context: UnmountedWarnContext) {
         if self.warned_unmounted.try_read().is_ok_and(|warned| *warned) {
             return;
         }
         let zone_count = {
-            let Ok(entries) = self.entries.try_peek() else {
+            let Ok(storage) = self.entries.try_peek() else {
                 return;
             };
-            if entries.is_empty()
-                || !entries
+            if storage.is_empty()
+                || !storage
                     .iter()
                     .all(|e| e.record.mounted.is_none() && e.record.rect.is_none())
             {
                 return;
             }
-            entries.len()
+            storage.len()
         };
         let mut warned = self.warned_unmounted;
         if let Ok(mut slot) = warned.try_write() {
             *slot = true;
         }
+        let context_label = context.as_str();
         tracing::warn!(
             target: "dioxus_dnd::registry",
             zone_count,
-            context,
+            context = context_label,
             "pointer drag {} with {} registered drop zone(s), but none have mounted handles \
              or measured rects; ensure `dioxus` has the `\"mounted\"` feature enabled (or call \
              `DragSim::place` / `auto_layout_vertical` in headless tests)",
-            context,
+            context_label,
             zone_count
         );
     }
 
-    /// Updates policy in place without replacing the zone or clearing its cached rect.
-    pub(crate) fn sync_policy(
-        &mut self,
-        registration: ZoneRegistration,
-        accepts: Option<Callback<T, bool>>,
-        policy: ZonePolicy<T>,
-    ) {
-        let needs = self.entries.try_peek().is_ok_and(|entries| {
-            entries.iter().any(|e| {
-                e.registration == registration
-                    && (e.record.accepts != accepts || e.policy != policy)
-            })
-        });
-        if !needs {
-            return;
-        }
-        match self.entries.try_write() {
-            Ok(mut entries) => {
-                if let Some(entry) = entries.iter_mut().find(|e| e.registration == registration) {
-                    entry.record.accepts = accepts;
-                    entry.policy = policy;
-                }
-            }
-            Err(error) => trace_registry_failure(
-                "sync_policy",
-                "entries",
-                Some(registration.id),
-                Some(registration.generation),
-                &error,
-            ),
-        }
-    }
-
     /// Remove a zone (call when its component unmounts).
     pub fn unregister(&mut self, id: ZoneId) {
-        let mut entries = match self.entries.try_write() {
-            Ok(entries) => entries,
+        let mut storage = match self.entries.try_write() {
+            Ok(storage) => storage,
             Err(error) => {
                 trace_registry_failure("unregister", "entries", Some(id), None, &error);
                 return;
             }
         };
-        let old_len = entries.len();
-        entries.retain(|e| e.record.id != id);
-        let removed = entries.len() != old_len;
-        drop(entries);
+        let removed = storage.remove_by_id(id);
+        drop(storage);
         if removed {
             self.bump_mount_revision();
         }
@@ -602,8 +910,8 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
     /// Remove this registration only if it is still current, preventing a
     /// stale unmount from deleting a same-id replacement.
     pub fn unregister_registration(&mut self, registration: ZoneRegistration) {
-        let mut entries = match self.entries.try_write() {
-            Ok(entries) => entries,
+        let mut storage = match self.entries.try_write() {
+            Ok(storage) => storage,
             Err(error) => {
                 trace_registry_failure(
                     "unregister_registration",
@@ -615,10 +923,8 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
                 return;
             }
         };
-        let old_len = entries.len();
-        entries.retain(|e| e.registration != registration);
-        let removed = entries.len() != old_len;
-        drop(entries);
+        let removed = storage.remove_registration(registration);
+        drop(storage);
         if removed {
             self.bump_mount_revision();
         }
@@ -629,8 +935,8 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
     pub fn set_mounted(&mut self, registration: ZoneRegistration, mounted: Rc<MountedData>) {
         let mut changed = false;
         match self.entries.try_write() {
-            Ok(mut entries) => {
-                if let Some(entry) = entries.iter_mut().find(|e| e.registration == registration) {
+            Ok(mut storage) => {
+                if let Some(entry) = storage.get_registration_mut(registration) {
                     entry.record.mounted = Some(mounted);
                     changed = true;
                 }
@@ -651,17 +957,17 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
     /// Store a rect only if `registration` is still current; never resurrects
     /// an unmounted zone.
     pub fn set_rect_if_present(&mut self, registration: ZoneRegistration, rect: Rect) {
-        let unchanged = self.entries.try_peek().is_ok_and(|entries| {
-            entries
-                .iter()
-                .any(|e| e.registration == registration && e.record.rect == Some(rect))
+        let unchanged = self.entries.try_peek().is_ok_and(|storage| {
+            storage
+                .get_registration(registration)
+                .is_some_and(|e| e.record.rect == Some(rect))
         });
         if unchanged {
             return;
         }
         match self.entries.try_write() {
-            Ok(mut entries) => {
-                if let Some(entry) = entries.iter_mut().find(|e| e.registration == registration) {
+            Ok(mut storage) => {
+                if let Some(entry) = storage.get_registration_mut(registration) {
                     entry.record.rect = Some(rect);
                 }
             }
@@ -689,8 +995,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
         self.entries
             .try_peek()
             .ok()?
-            .iter()
-            .find(|e| e.record.id == id)
+            .get(id)
             .map(|e| e.record.clone())
     }
 
@@ -701,8 +1006,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
         self.entries
             .try_peek()
             .ok()?
-            .iter()
-            .find(|e| e.record.id == id)
+            .get(id)
             .and_then(|e| e.record.cached_rect())
     }
 
@@ -713,8 +1017,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
         self.entries
             .try_peek()
             .ok()?
-            .iter()
-            .find(|e| e.record.id == id)
+            .get(id)
             .and_then(|e| e.record.mounted_handle())
     }
 
@@ -724,7 +1027,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
     pub fn records(&self) -> Vec<ZoneRecord<T>> {
         self.entries
             .try_read()
-            .map(|entries| entries.iter().map(|e| e.record.clone()).collect())
+            .map(|storage| storage.iter().map(|e| e.record.clone()).collect())
             .unwrap_or_default()
     }
 
@@ -733,7 +1036,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
     fn snapshot(&self) -> Vec<ZoneEntry<T>> {
         self.entries
             .try_peek()
-            .map(|entries| entries.to_vec())
+            .map(|storage| storage.entries.clone())
             .unwrap_or_default()
     }
 
@@ -743,7 +1046,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
     pub fn contains(&self, id: ZoneId) -> bool {
         self.entries
             .try_peek()
-            .is_ok_and(|entries| entries.iter().any(|e| e.record.id == id))
+            .is_ok_and(|storage| storage.get(id).is_some())
     }
 
     /// Parent of `current` if it is registered in this registry (ignoring
@@ -768,13 +1071,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
         id: ZoneId,
         query: &DropQuery<T>,
     ) -> Option<NegotiatedZone<T>> {
-        let entry = self
-            .entries
-            .try_peek()
-            .ok()?
-            .iter()
-            .find(|e| e.record.id == id)
-            .cloned()?;
+        let entry = self.entries.try_peek().ok()?.get(id).cloned()?;
         let effect = entry.negotiate(query)?;
         Some(NegotiatedZone {
             record: entry.record,
@@ -802,13 +1099,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
     /// The parent of a zone, if it's nested.
     #[must_use]
     pub fn parent_of(&self, id: ZoneId) -> Option<ZoneId> {
-        self.entries
-            .try_peek()
-            .ok()?
-            .iter()
-            .find(|e| e.record.id == id)?
-            .record
-            .parent
+        self.entries.try_peek().ok()?.get(id)?.record.parent
     }
 
     /// Zones directly inside `parent` (`None` = root level) accepting `query`,
@@ -876,89 +1167,134 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
             .map(|(_, e)| e.record.id)
     }
 
-    fn resolve_builtin_strategy(
+    fn resolve_builtin_strategy<F: FnMut() -> Option<DropQuery<T>>>(
         &self,
         strategy: CollisionStrategy,
-        query: &DropQuery<T>,
+        query: &mut QuerySource<'_, T, F>,
         point: Point,
         active_rect: Option<Rect>,
         max_distance: f64,
-        mut evaluated: Option<&mut Vec<(ZoneId, bool)>>,
-    ) -> Option<(ZoneId, DropEffect)> {
+        mut evaluated: Option<&mut AcceptanceCache>,
+    ) -> Option<ZoneHit> {
+        let proposed = query.proposed();
+        let pointer_finite = point.is_finite();
+        let active_state = ActiveRectState::from_option(active_rect);
+        if !pointer_finite
+            && (strategy == CollisionStrategy::PointerWithin
+                || !matches!(active_state, ActiveRectState::Finite(_)))
+        {
+            return None;
+        }
         // Drop peek guard before user callbacks so reentrant registry mutations cannot panic.
-        let mut candidates: Vec<BuiltInCandidate<T>> = {
-            let Ok(entries) = self.entries.try_peek() else {
+        let (mut candidates, best_unconditional) = {
+            let Ok(storage) = self.entries.try_peek() else {
                 return None;
             };
-            entries
-                .iter()
-                .enumerate()
-                .filter_map(|(order, zone)| {
-                    let rect = zone.record.cached_rect()?;
-                    let effect = zone
-                        .policy
-                        .allowed_effects
-                        .negotiate(query.proposed_effect)?;
-                    let hit =
-                        score_builtin_candidate(strategy, point, active_rect, rect, max_distance)?;
-                    Some(BuiltInCandidate {
-                        id: zone.record.id,
-                        rank: BuiltInRankKey {
-                            exact: hit.exact,
-                            priority: zone.record.priority,
-                            score: hit.score,
-                            order,
-                        },
-                        effect,
-                        accepts: zone.record.accepts,
-                        accepts_query: zone.policy.accepts_query,
-                    })
-                })
-                .collect()
+            let mut candidates: Vec<BuiltInCandidate<T>> = Vec::new();
+            let mut best_unconditional: Option<BuiltInCandidate<T>> = None;
+            for (order, zone) in storage.iter().enumerate() {
+                let Some(rect) = zone.record.cached_rect() else {
+                    continue;
+                };
+                let Some(effect) = zone.policy.allowed_effects.negotiate(proposed) else {
+                    continue;
+                };
+                let Some(hit) = score_builtin_candidate_prepared(
+                    strategy,
+                    point,
+                    pointer_finite,
+                    active_state,
+                    rect,
+                    max_distance,
+                ) else {
+                    continue;
+                };
+                let rank = BuiltInRankKey {
+                    precision: hit.precision,
+                    priority: zone.record.priority,
+                    score: hit.score,
+                    order,
+                };
+                if best_unconditional.is_some_and(|best| rank.cmp_rank(best.rank).is_gt()) {
+                    continue;
+                }
+                let candidate = BuiltInCandidate {
+                    id: zone.record.id,
+                    rank,
+                    effect,
+                    accepts: zone.record.accepts,
+                    accepts_query: zone.policy.accepts_query,
+                };
+                if candidate.accepts.is_none() && candidate.accepts_query.is_none() {
+                    best_unconditional = Some(candidate);
+                } else {
+                    candidates.push(candidate);
+                }
+            }
+            (candidates, best_unconditional)
         };
+        if let Some(best) = best_unconditional {
+            candidates.retain(|c| c.rank.cmp_rank(best.rank).is_lt());
+            if candidates.is_empty() {
+                return Some(ZoneHit {
+                    zone: best.id,
+                    effect: best.effect,
+                });
+            }
+            candidates.push(best);
+        }
         if candidates.len() > 1 {
             candidates.sort_by(|a, b| a.rank.cmp_rank(b.rank));
         }
         for candidate in candidates {
+            if candidate.accepts.is_none() && candidate.accepts_query.is_none() {
+                return Some(ZoneHit {
+                    zone: candidate.id,
+                    effect: candidate.effect,
+                });
+            }
             if let Some(seen) = evaluated
                 .as_deref()
-                .and_then(|list| list.iter().find(|(id, _)| *id == candidate.id))
+                .and_then(|cache| cache.get(candidate.id))
             {
-                if seen.1 {
-                    return Some((candidate.id, candidate.effect));
+                if seen {
+                    return Some(ZoneHit {
+                        zone: candidate.id,
+                        effect: candidate.effect,
+                    });
                 }
                 continue;
             }
-            let accepted = accepts_drop_query(candidate.accepts, candidate.accepts_query, query);
-            if let Some(list) = evaluated.as_deref_mut() {
-                list.push((candidate.id, accepted));
+            let accepted = query.accepts(candidate.accepts, candidate.accepts_query);
+            if let Some(cache) = evaluated.as_deref_mut() {
+                cache.insert(candidate.id, accepted);
             }
             if accepted {
-                return Some((candidate.id, candidate.effect));
+                return Some(ZoneHit {
+                    zone: candidate.id,
+                    effect: candidate.effect,
+                });
             }
         }
         None
     }
 
-    fn resolve_with_trace(
+    fn resolve_with_policy<F: FnMut() -> Option<DropQuery<T>>>(
         &self,
-        query: &DropQuery<T>,
+        detector: DetectorSnapshot<T>,
+        query: &mut QuerySource<'_, T, F>,
         point: Point,
         active_rect: Option<Rect>,
         max_distance: f64,
-        mut evaluated: Option<&mut Vec<(ZoneId, bool)>>,
-    ) -> Option<(ZoneId, DropEffect)> {
-        if query.proposed_effect == DropEffect::None {
+        mut evaluated: Option<&mut AcceptanceCache>,
+    ) -> Option<ZoneHit> {
+        let proposed = query.proposed();
+        if proposed == DropEffect::None {
             return None;
         }
-        let policy = self.release_policy();
-        let max_distance = if max_distance.is_nan() {
-            0.0
-        } else {
-            max_distance.max(0.0)
-        };
-        match policy.collision {
-            CollisionDetector::BuiltIn(strategy) => self.resolve_builtin_strategy(
+        let max_distance = sanitize_non_negative(max_distance);
+        match detector {
+            DetectorSnapshot::BuiltIn(strategy) => self.resolve_builtin_strategy(
                 strategy,
                 query,
                 point,
@@ -966,14 +1302,14 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
                 max_distance,
                 evaluated,
             ),
-            CollisionDetector::FirstMatch(strategies) => {
-                let mut local_cache = Vec::new();
+            DetectorSnapshot::FirstMatch(strategies) => {
+                let mut local_cache = AcceptanceCache::default();
                 let cache = match evaluated.as_deref_mut() {
-                    Some(list) => list,
+                    Some(cache) => cache,
                     None => &mut local_cache,
                 };
                 if max_distance > 0.0 {
-                    for &strategy in &strategies {
+                    for &strategy in strategies.as_slice() {
                         if let Some(hit) = self.resolve_builtin_strategy(
                             strategy,
                             query,
@@ -986,7 +1322,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
                         }
                     }
                 }
-                for strategy in strategies {
+                for &strategy in strategies.as_slice() {
                     if let Some(hit) = self.resolve_builtin_strategy(
                         strategy,
                         query,
@@ -1000,63 +1336,90 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
                 }
                 None
             }
-            detector @ (CollisionDetector::Fn(_) | CollisionDetector::Custom(_)) => {
-                let raw: Vec<CustomCandidate<T>> = {
-                    let Ok(entries) = self.entries.try_peek() else {
-                        return None;
-                    };
-                    entries
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(order, zone)| {
-                            let rect = zone.record.cached_rect()?;
-                            let effect = zone
-                                .policy
-                                .allowed_effects
-                                .negotiate(query.proposed_effect)?;
-                            Some(CustomCandidate {
-                                zone: ZoneCandidate::new(zone.record.id, rect, order)
-                                    .with_priority(zone.record.priority),
-                                effect,
-                                accepts: zone.record.accepts,
-                                accepts_query: zone.policy.accepts_query,
-                            })
-                        })
-                        .collect()
-                };
-                let mut accepted = Vec::with_capacity(raw.len());
-                let mut candidates = Vec::with_capacity(raw.len());
-                for candidate in raw {
-                    let ok = accepts_drop_query(candidate.accepts, candidate.accepts_query, query);
-                    if let Some(list) = evaluated.as_deref_mut() {
-                        list.push((candidate.zone.id, ok));
-                    }
-                    if ok {
-                        accepted.push((candidate.zone, candidate.effect));
-                        candidates.push(candidate.zone);
-                    }
-                }
-                let ranked = rank_collisions(
-                    detector,
-                    CollisionRequest {
-                        pointer: point,
-                        active_rect,
-                        payload: query.payload.clone(),
-                        candidates,
-                        max_distance,
-                    },
-                );
-                for collision in ranked {
-                    if let Some((candidate, effect)) = accepted
-                        .iter()
-                        .find(|(candidate, _)| candidate.id == collision.zone)
-                    {
-                        return Some((candidate.id, *effect));
-                    }
-                }
-                None
+            DetectorSnapshot::Fn(func) => self.resolve_custom_detector(
+                CollisionDetector::Fn(func),
+                query,
+                point,
+                active_rect,
+                max_distance,
+                evaluated,
+            ),
+            DetectorSnapshot::Custom(callback) => self.resolve_custom_detector(
+                CollisionDetector::Custom(callback),
+                query,
+                point,
+                active_rect,
+                max_distance,
+                evaluated,
+            ),
+        }
+    }
+
+    fn resolve_custom_detector<F: FnMut() -> Option<DropQuery<T>>>(
+        &self,
+        detector: CollisionDetector<T>,
+        query: &mut QuerySource<'_, T, F>,
+        point: Point,
+        active_rect: Option<Rect>,
+        max_distance: f64,
+        mut evaluated: Option<&mut AcceptanceCache>,
+    ) -> Option<ZoneHit> {
+        let proposed = query.proposed();
+        let raw: Vec<CustomCandidate<T>> = {
+            let Ok(storage) = self.entries.try_peek() else {
+                return None;
+            };
+            storage
+                .iter()
+                .enumerate()
+                .filter_map(|(order, zone)| {
+                    let rect = zone.record.cached_rect()?;
+                    let effect = zone.policy.allowed_effects.negotiate(proposed)?;
+                    Some(CustomCandidate {
+                        zone: ZoneCandidate::new(zone.record.id, rect, order)
+                            .with_priority(zone.record.priority),
+                        effect,
+                        accepts: zone.record.accepts,
+                        accepts_query: zone.policy.accepts_query,
+                    })
+                })
+                .collect()
+        };
+        let mut accepted = Vec::with_capacity(raw.len());
+        let mut candidates = Vec::with_capacity(raw.len());
+        for candidate in raw {
+            let ok = query.accepts(candidate.accepts, candidate.accepts_query);
+            if let Some(cache) = evaluated.as_deref_mut() {
+                cache.insert(candidate.zone.id, ok);
+            }
+            if ok {
+                accepted.push((candidate.zone, candidate.effect));
+                candidates.push(candidate.zone);
             }
         }
+        let payload = query.get()?.payload.clone();
+        let ranked = rank_collisions(
+            detector,
+            CollisionRequest {
+                pointer: point,
+                active_rect,
+                payload,
+                candidates,
+                max_distance,
+            },
+        );
+        for collision in ranked {
+            if let Some((candidate, effect)) = accepted
+                .iter()
+                .find(|(candidate, _)| candidate.id == collision.zone)
+            {
+                return Some(ZoneHit {
+                    zone: candidate.id,
+                    effect: *effect,
+                });
+            }
+        }
+        None
     }
 
     /// Resolve the highest-ranked accepting zone and its negotiated effect
@@ -1069,7 +1432,17 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
         active_rect: Option<Rect>,
         max_distance: f64,
     ) -> Option<(ZoneId, DropEffect)> {
-        self.resolve_with_trace(query, point, active_rect, max_distance, None)
+        let policy = self.peek_policy();
+        let mut source = QuerySource::<T, fn() -> Option<DropQuery<T>>>::Borrowed(query);
+        self.resolve_with_policy(
+            policy.detector,
+            &mut source,
+            point,
+            active_rect,
+            max_distance,
+            None,
+        )
+        .map(|hit| (hit.zone, hit.effect))
     }
 
     /// Zones whose cached rect contains `point` that reject `query` (by
@@ -1077,24 +1450,45 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
     /// Never invokes callbacks on zones whose cached rect does not contain `point`.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn rejected_under(&self, query: &DropQuery<T>, point: Point) -> Vec<ZoneId> {
-        self.rejected_under_with_cache(query, point, &[])
+        let mut source = QuerySource::<T, fn() -> Option<DropQuery<T>>>::Borrowed(query);
+        let cache = AcceptanceCache::default();
+        self.rejected_under_with_cache(&mut source, point, &cache)
     }
 
-    fn rejected_under_with_cache(
+    fn all_containing(&self, point: Point) -> Vec<ZoneId> {
+        if !point.is_finite() {
+            return Vec::new();
+        }
+        self.entries
+            .try_peek()
+            .map(|storage| {
+                storage
+                    .iter()
+                    .filter_map(|zone| {
+                        let rect = zone.record.cached_rect()?;
+                        (rect.is_finite() && rect.contains(point)).then_some(zone.record.id)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn rejected_under_with_cache<F: FnMut() -> Option<DropQuery<T>>>(
         &self,
-        query: &DropQuery<T>,
+        query: &mut QuerySource<'_, T, F>,
         point: Point,
-        evaluated: &[(ZoneId, bool)],
+        evaluated: &AcceptanceCache,
     ) -> Vec<ZoneId> {
         if !point.is_finite() {
             return Vec::new();
         }
+        let proposed = query.proposed();
         // Snapshot only zones containing `point` and drop peek guard before callbacks.
         let containing: Vec<RejectCheckCandidate<T>> = {
-            let Ok(entries) = self.entries.try_peek() else {
+            let Ok(storage) = self.entries.try_peek() else {
                 return Vec::new();
             };
-            entries
+            storage
                 .iter()
                 .filter_map(|zone| {
                     let rect = zone.record.cached_rect()?;
@@ -1112,84 +1506,257 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
         };
         let mut rejected = Vec::new();
         for candidate in containing {
-            if let Some((_, accepted)) = evaluated.iter().find(|(id, _)| *id == candidate.id) {
+            if let Some(accepted) = evaluated.get(candidate.id) {
                 if !accepted {
                     rejected.push(candidate.id);
                 }
                 continue;
             }
-            if query.proposed_effect == DropEffect::None
-                || candidate
-                    .allowed_effects
-                    .negotiate(query.proposed_effect)
-                    .is_none()
+            if proposed == DropEffect::None
+                || candidate.allowed_effects.negotiate(proposed).is_none()
             {
                 rejected.push(candidate.id);
                 continue;
             }
-            if !accepts_drop_query(candidate.accepts, candidate.accepts_query, query) {
+            if !query.accepts(candidate.accepts, candidate.accepts_query) {
                 rejected.push(candidate.id);
             }
         }
         rejected
     }
 
+    /// Fused single-pass hot path for `BuiltIn(PointerWithin)` live hover
+    /// (`max_distance == 0.0`): avoids scanning the registry twice, keeps up to
+    /// 4 overlapping conditional zones on the stack, and never invokes
+    /// `make_query` when all containing zones are unconditional.
+    fn resolve_pointer_within_hover_and_rejected<F: FnMut() -> Option<DropQuery<T>>>(
+        &self,
+        query: &mut QuerySource<'_, T, F>,
+        point: Point,
+        current: Option<ZoneId>,
+        retention: HoverRetention,
+        recovery_radius: f64,
+    ) -> HoverResolution {
+        if !point.is_finite() {
+            return HoverResolution::default();
+        }
+        let proposed = query.proposed();
+        let mut best_unconditional: Option<(ZoneId, DropEffect, (i32, usize))> = None;
+        let mut containing = SmallContaining::<T>::new();
+        {
+            let Ok(storage) = self.entries.try_peek() else {
+                return HoverResolution::default();
+            };
+            for (order, zone) in storage.iter().enumerate() {
+                let Some(rect) = zone.record.cached_rect() else {
+                    continue;
+                };
+                if !rect.is_finite() || !rect.contains(point) {
+                    continue;
+                }
+                match zone.policy.allowed_effects.negotiate(proposed) {
+                    None => containing.push(ContainingZone::EffectRejected(zone.record.id)),
+                    Some(effect)
+                        if zone.record.accepts.is_none() && zone.policy.accepts_query.is_none() =>
+                    {
+                        let rank = (zone.record.priority, order);
+                        if best_unconditional.is_none_or(|(_, _, best_rank)| rank > best_rank) {
+                            best_unconditional = Some((zone.record.id, effect, rank));
+                        }
+                    }
+                    Some(effect) => containing.push(ContainingZone::Conditional {
+                        id: zone.record.id,
+                        priority: zone.record.priority,
+                        order,
+                        effect,
+                        accepts: zone.record.accepts,
+                        accepts_query: zone.policy.accepts_query,
+                    }),
+                }
+            }
+        }
+
+        if containing.is_empty() {
+            if let Some((zone, effect, _)) = best_unconditional {
+                return HoverResolution {
+                    hit: Some(ZoneHit { zone, effect }),
+                    rejected: Vec::new(),
+                };
+            }
+            let hit = if retention == HoverRetention::Sticky {
+                self.resolve_sticky_hover_with(query, point, current, recovery_radius, None)
+            } else {
+                None
+            };
+            return HoverResolution {
+                hit,
+                rejected: Vec::new(),
+            };
+        }
+
+        let mut best_hit = best_unconditional;
+        let mut rejected = Vec::new();
+        let mut current_rejected = false;
+        containing.for_each(|item| match item {
+            ContainingZone::EffectRejected(id) => {
+                rejected.push(id);
+                if current == Some(id) {
+                    current_rejected = true;
+                }
+            }
+            ContainingZone::Conditional {
+                id,
+                priority,
+                order,
+                effect,
+                accepts,
+                accepts_query,
+            } => {
+                if query.accepts(accepts, accepts_query) {
+                    let rank = (priority, order);
+                    if best_hit.is_none_or(|(_, _, best_rank)| rank > best_rank) {
+                        best_hit = Some((id, effect, rank));
+                    }
+                } else {
+                    rejected.push(id);
+                    if current == Some(id) {
+                        current_rejected = true;
+                    }
+                }
+            }
+        });
+
+        let hit = match best_hit {
+            Some((zone, effect, _)) => Some(ZoneHit { zone, effect }),
+            None if retention == HoverRetention::Sticky && !current_rejected => {
+                self.resolve_sticky_hover_with(query, point, current, recovery_radius, None)
+            }
+            None => None,
+        };
+        HoverResolution { hit, rejected }
+    }
+
+    fn resolve_hover_and_rejected_core<F: FnMut() -> Option<DropQuery<T>>>(
+        &self,
+        query: &mut QuerySource<'_, T, F>,
+        point: Point,
+        active_rect: Option<Rect>,
+        current: Option<ZoneId>,
+    ) -> HoverResolution {
+        if query.proposed() == DropEffect::None {
+            return HoverResolution {
+                hit: None,
+                rejected: self.all_containing(point),
+            };
+        }
+        let policy = self.peek_policy();
+        if matches!(
+            policy.detector,
+            DetectorSnapshot::BuiltIn(CollisionStrategy::PointerWithin)
+        ) {
+            return self.resolve_pointer_within_hover_and_rejected(
+                query,
+                point,
+                current,
+                policy.retention,
+                policy.recovery_radius,
+            );
+        }
+        let mut evaluated = AcceptanceCache::default();
+        let hit = self
+            .resolve_with_policy(
+                policy.detector,
+                query,
+                point,
+                active_rect,
+                0.0,
+                Some(&mut evaluated),
+            )
+            .or_else(|| {
+                (policy.retention == HoverRetention::Sticky).then(|| {
+                    self.resolve_sticky_hover_with(
+                        query,
+                        point,
+                        current,
+                        policy.recovery_radius,
+                        Some(&mut evaluated),
+                    )
+                })?
+            });
+        let rejected = self.rejected_under_with_cache(query, point, &evaluated);
+        HoverResolution { hit, rejected }
+    }
+
+    /// Resolve live hover and rejecting zones under `point` in one pass with
+    /// lazy `DropQuery` materialization so unconditional zones never clone `T`.
+    pub(crate) fn resolve_hover_and_rejected_lazy(
+        &self,
+        point: Point,
+        active_rect: Option<Rect>,
+        current: Option<ZoneId>,
+        proposed: DropEffect,
+        make_query: impl FnMut() -> Option<DropQuery<T>>,
+    ) -> HoverResolution {
+        let mut source = QuerySource::Lazy {
+            proposed,
+            make_query,
+            cached: None,
+        };
+        self.resolve_hover_and_rejected_core(&mut source, point, active_rect, current)
+    }
+
     /// Resolve live hover and rejecting zones under `point` in one pass, reusing
     /// acceptance decisions so each containing zone's callbacks run at most once.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn resolve_hover_and_rejected(
         &self,
         query: &DropQuery<T>,
         point: Point,
         active_rect: Option<Rect>,
         current: Option<ZoneId>,
-    ) -> (Option<(ZoneId, DropEffect)>, Vec<ZoneId>) {
-        if query.proposed_effect == DropEffect::None {
-            return (None, self.rejected_under_with_cache(query, point, &[]));
-        }
-        let mut evaluated = Vec::new();
-        if let Some(hit) =
-            self.resolve_with_trace(query, point, active_rect, 0.0, Some(&mut evaluated))
-        {
-            let rejected = self.rejected_under_with_cache(query, point, &evaluated);
-            return (Some(hit), rejected);
-        }
-        let sticky_hit = self.resolve_sticky_hover(query, point, current, &mut evaluated);
-        let rejected = self.rejected_under_with_cache(query, point, &evaluated);
-        (sticky_hit, rejected)
+    ) -> HoverResolution {
+        let mut source = QuerySource::<T, fn() -> Option<DropQuery<T>>>::Borrowed(query);
+        self.resolve_hover_and_rejected_core(&mut source, point, active_rect, current)
     }
 
-    fn resolve_sticky_hover(
+    fn resolve_sticky_hover_with<F: FnMut() -> Option<DropQuery<T>>>(
         &self,
-        query: &DropQuery<T>,
+        query: &mut QuerySource<'_, T, F>,
         point: Point,
         current: Option<ZoneId>,
-        evaluated: &mut Vec<(ZoneId, bool)>,
-    ) -> Option<(ZoneId, DropEffect)> {
-        let policy = self.release_policy();
-        if policy.retention != HoverRetention::Sticky {
-            return None;
-        }
+        recovery_radius: f64,
+        evaluated: Option<&mut AcceptanceCache>,
+    ) -> Option<ZoneHit> {
         let current = current?;
+        let proposed = query.proposed();
         let (effect, accepts, accepts_q) = {
-            let entries = self.entries.try_peek().ok()?;
-            let entry = entries.iter().find(|e| e.record.id == current)?;
+            let storage = self.entries.try_peek().ok()?;
+            let entry = storage.get(current)?;
             let rect = entry.record.cached_rect()?;
-            let distance = point_rect_distance(point, rect);
-            if !distance.is_finite() || distance > policy.recovery_radius {
-                return None;
-            }
-            let effect = entry
-                .policy
-                .allowed_effects
-                .negotiate(query.proposed_effect)?;
+            point_rect_distance_within(point, rect, recovery_radius)?;
+            let effect = entry.policy.allowed_effects.negotiate(proposed)?;
             (effect, entry.record.accepts, entry.policy.accepts_query)
         };
-        if let Some((_, accepted)) = evaluated.iter().find(|(id, _)| *id == current) {
-            return accepted.then_some((current, effect));
+        if accepts.is_none() && accepts_q.is_none() {
+            return Some(ZoneHit {
+                zone: current,
+                effect,
+            });
         }
-        let accepted = accepts_drop_query(accepts, accepts_q, query);
-        evaluated.push((current, accepted));
-        accepted.then_some((current, effect))
+        if let Some(accepted) = evaluated.as_deref().and_then(|cache| cache.get(current)) {
+            return accepted.then_some(ZoneHit {
+                zone: current,
+                effect,
+            });
+        }
+        let accepted = query.accepts(accepts, accepts_q);
+        if let Some(cache) = evaluated {
+            cache.insert(current, accepted);
+        }
+        accepted.then_some(ZoneHit {
+            zone: current,
+            effect,
+        })
     }
 
     /// Resolve live hover with optional sticky retention. Exact collisions
@@ -1207,13 +1774,30 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
         if query.proposed_effect == DropEffect::None {
             return None;
         }
-        let mut evaluated = Vec::new();
-        if let Some(hit) =
-            self.resolve_with_trace(query, point, active_rect, 0.0, Some(&mut evaluated))
-        {
-            return Some(hit);
+        let policy = self.peek_policy();
+        let mut source = QuerySource::<T, fn() -> Option<DropQuery<T>>>::Borrowed(query);
+        let mut evaluated = AcceptanceCache::default();
+        if let Some(hit) = self.resolve_with_policy(
+            policy.detector,
+            &mut source,
+            point,
+            active_rect,
+            0.0,
+            Some(&mut evaluated),
+        ) {
+            return Some((hit.zone, hit.effect));
         }
-        self.resolve_sticky_hover(query, point, current, &mut evaluated)
+        if policy.retention != HoverRetention::Sticky {
+            return None;
+        }
+        self.resolve_sticky_hover_with(
+            &mut source,
+            point,
+            current,
+            policy.recovery_radius,
+            Some(&mut evaluated),
+        )
+        .map(|hit| (hit.zone, hit.effect))
     }
 
     /// Re-measure every mounted zone's client rect and await completion
@@ -1223,10 +1807,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
         for (registration, mounted) in zones {
             if let Ok(r) = mounted.get_client_rect().await {
                 let mut registry = *self;
-                registry.set_rect_if_present(
-                    registration,
-                    Rect::new(r.origin.x, r.origin.y, r.size.width, r.size.height),
-                );
+                registry.set_rect_if_present(registration, Rect::from(r));
             }
         }
     }
@@ -1251,24 +1832,16 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
             return;
         }
 
-        let remaining = on_complete.map(|callback| (Rc::new(Cell::new(targets.len())), callback));
+        let barrier = on_complete.map(|callback| BatchBarrier::new(targets.len(), callback));
         for (registration, mounted) in targets {
             let mut registry = *self;
-            let remaining = remaining.clone();
+            let barrier = barrier.clone();
             spawn(async move {
                 if let Ok(r) = mounted.get_client_rect().await {
-                    registry.set_rect_if_present(
-                        registration,
-                        Rect::new(r.origin.x, r.origin.y, r.size.width, r.size.height),
-                    );
+                    registry.set_rect_if_present(registration, Rect::from(r));
                 }
-                if let Some((remaining, on_complete)) = remaining {
-                    let pending = remaining.get();
-                    debug_assert!(pending > 0, "rect refresh completion counted twice");
-                    remaining.set(pending.saturating_sub(1));
-                    if pending == 1 {
-                        on_complete();
-                    }
+                if let Some(barrier) = barrier {
+                    barrier.complete_one();
                 }
             });
         }
@@ -1283,8 +1856,8 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
     fn measurement_targets(&self) -> Vec<(ZoneRegistration, Rc<MountedData>)> {
         self.entries
             .try_peek()
-            .map(|entries| {
-                entries
+            .map(|storage| {
+                storage
                     .iter()
                     .filter_map(|e| Some((e.registration, e.record.mounted_handle()?)))
                     .collect()
@@ -1298,10 +1871,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
         operation: &'static str,
     ) -> Option<ZoneRegistration> {
         match self.entries.try_peek() {
-            Ok(entries) => entries
-                .iter()
-                .find(|e| e.record.id == id)
-                .map(|e| e.registration),
+            Ok(storage) => storage.get(id).map(|e| e.registration),
             Err(error) => {
                 trace_registry_failure(operation, "entries", Some(id), None, &error);
                 None
@@ -1311,7 +1881,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
 
     fn bump_mount_revision(&mut self) {
         match self.mount_revision.try_write() {
-            Ok(mut revision) => *revision = revision.wrapping_add(1),
+            Ok(mut revision) => *revision = revision.next(),
             Err(error) => {
                 trace_registry_failure("bump_mount_revision", "mount_revision", None, None, &error)
             }
@@ -1330,7 +1900,7 @@ impl<T: Clone + 'static> Default for ZoneRegistry<T> {
 /// providers ignore pings, so calling [`Self::refresh_all`] on every scroll
 /// event is cheap.
 pub struct RectRefresh {
-    thunks: CopyValue<Vec<(RefreshThunkId, Callback<()>)>>,
+    thunks: CopyValue<Vec<RefreshEntry>>,
 }
 
 impl Copy for RectRefresh {}
@@ -1367,18 +1937,18 @@ impl RectRefresh {
     /// Request rect re-measurement from every provider in the tree (no-op for
     /// idle providers).
     pub fn refresh_all(&self) {
-        let thunks: Vec<(RefreshThunkId, Callback<()>)> = self
+        let thunks: Vec<RefreshEntry> = self
             .thunks
             .try_read()
             .map(|thunks| thunks.to_vec())
             .unwrap_or_default();
-        for (key, thunk) in thunks {
+        for entry in thunks {
             let still_registered = self
                 .thunks
                 .try_read()
-                .is_ok_and(|list| list.iter().any(|(k, _)| *k == key));
+                .is_ok_and(|list| list.iter().any(|item| item.id == entry.id));
             if still_registered {
-                thunk.call(());
+                entry.callback.call(());
             }
         }
     }
@@ -1398,19 +1968,19 @@ impl RectRefresh {
         self.len() == 0
     }
 
-    pub(crate) fn register(&mut self, key: RefreshThunkId, thunk: Callback<()>) {
+    pub(crate) fn register(&mut self, id: RefreshThunkId, callback: Callback<()>) {
         if let Ok(mut thunks) = self.thunks.try_write() {
-            if let Some(existing) = thunks.iter_mut().find(|(k, _)| *k == key) {
-                existing.1 = thunk;
+            if let Some(existing) = thunks.iter_mut().find(|entry| entry.id == id) {
+                existing.callback = callback;
             } else {
-                thunks.push((key, thunk));
+                thunks.push(RefreshEntry { id, callback });
             }
         }
     }
 
-    pub(crate) fn unregister(&mut self, key: RefreshThunkId) {
+    pub(crate) fn unregister(&mut self, id: RefreshThunkId) {
         if let Ok(mut thunks) = self.thunks.try_write() {
-            thunks.retain(|(k, _)| *k != key);
+            thunks.retain(|entry| entry.id != id);
         }
     }
 }
@@ -1481,8 +2051,9 @@ mod tests {
     use dioxus::prelude::*;
 
     use super::{
-        cycle, Direction, DropEffects, DropQuery, Point, Rect, RefreshThunkId, ReleasePolicy, Step,
-        ZoneEntry, ZoneId, ZonePolicy, ZoneRecord, ZoneRegistry,
+        cycle, AcceptanceCache, Direction, DropEffect, DropEffects, DropQuery, HoverResolution,
+        MountRevision, Point, Rect, RefreshThunkId, ReleasePolicy, Step, UnmountedWarnContext,
+        ZoneHit, ZoneId, ZonePolicy, ZoneRecord, ZoneRegistry, ZoneStorage,
     };
 
     #[test]
@@ -1496,10 +2067,10 @@ mod tests {
     }
 
     fn equality_probe() -> Element {
-        let entries = use_signal(Vec::<ZoneEntry<u8>>::new);
-        let other_entries = use_signal(Vec::<ZoneEntry<u8>>::new);
-        let mount_revision = use_signal(|| 0u64);
-        let other_mount_revision = use_signal(|| 0u64);
+        let entries = use_signal(ZoneStorage::<u8>::default);
+        let other_entries = use_signal(ZoneStorage::<u8>::default);
+        let mount_revision = use_signal(MountRevision::default);
+        let other_mount_revision = use_signal(MountRevision::default);
         let dir = use_signal(Direction::default);
         let release = use_signal(ReleasePolicy::default);
         let warned_unmounted = use_hook(|| CopyValue::new(false));
@@ -1876,7 +2447,7 @@ mod tests {
             );
 
             // Sync priority lower than canvas -> later canvas now wins.
-            registry.sync_priority(dock_reg, -1);
+            registry.sync_registration(dock_reg, None, None, -1, None, ZonePolicy::default());
             assert_eq!(
                 registry.hit_test(Point::new(50.0, 50.0)),
                 Some(ZoneId::new(2))
@@ -1919,14 +2490,22 @@ mod tests {
 
             // Pointer is inside zone 10 (which rejects), active_rect overlaps zone 20 (which accepts).
             let active_rect = Some(Rect::new(20.0, 10.0, 60.0, 30.0));
-            let (hit, rejected) = fm_registry.resolve_hover_and_rejected(
+            let res = fm_registry.resolve_hover_and_rejected(
                 &DropQuery::new(1),
                 Point::new(25.0, 25.0),
                 active_rect,
                 None,
             );
-            assert_eq!(hit, Some((ZoneId::new(20), crate::core::DropEffect::Move)));
-            assert_eq!(rejected, vec![ZoneId::new(10)]);
+            assert_eq!(
+                res,
+                HoverResolution {
+                    hit: Some(ZoneHit {
+                        zone: ZoneId::new(20),
+                        effect: DropEffect::Move,
+                    }),
+                    rejected: vec![ZoneId::new(10)],
+                }
+            );
             assert_eq!(
                 reject_observed.get(),
                 1,
@@ -1991,22 +2570,84 @@ mod tests {
         let mut dom = VirtualDom::new(|| {
             let mut registry = ZoneRegistry::<u8>::new();
             // Empty registry never warns.
-            registry.warn_if_unmounted("started");
+            registry.warn_if_unmounted(UnmountedWarnContext::DragStarted);
             assert!(!*registry.warned_unmounted.read());
 
             // Measured zone never warns.
             let reg1 = registry.register(ZoneRecord::new(ZoneId::new(1), Callback::new(|_| {})));
             registry.set_rect_if_present(reg1, Rect::new(0.0, 0.0, 20.0, 20.0));
-            registry.warn_if_unmounted("started");
+            registry.warn_if_unmounted(UnmountedWarnContext::DragStarted);
             assert!(!*registry.warned_unmounted.read());
 
             // Unmeasured registry with at least one zone warns once and latches.
             let mut unmeasured = ZoneRegistry::<u8>::new();
             unmeasured.register(ZoneRecord::new(ZoneId::new(2), Callback::new(|_| {})));
-            unmeasured.warn_if_unmounted("started");
+            unmeasured.warn_if_unmounted(UnmountedWarnContext::DragStarted);
             assert!(*unmeasured.warned_unmounted.read());
-            unmeasured.warn_if_unmounted("cancelled with NoTarget");
+            unmeasured.warn_if_unmounted(UnmountedWarnContext::DroppedWithoutTarget);
             assert!(*unmeasured.warned_unmounted.read());
+            rsx! {}
+        });
+        dom.rebuild_in_place();
+    }
+
+    #[test]
+    fn acceptance_cache_spills_cleanly_above_inline_threshold() {
+        let mut cache = AcceptanceCache::default();
+        for i in 1..=16u32 {
+            cache.insert(ZoneId::new(i), i % 2 == 0);
+        }
+        assert!(matches!(cache, AcceptanceCache::Large(_)));
+        for i in 1..=16u32 {
+            assert_eq!(cache.get(ZoneId::new(i)), Some(i % 2 == 0));
+        }
+        assert_eq!(cache.get(ZoneId::new(99)), None);
+    }
+
+    #[test]
+    fn lazy_hover_skips_query_construction_for_unconditional_zones() {
+        let mut dom = VirtualDom::new(|| {
+            let mut registry = ZoneRegistry::<u8>::new();
+            let r1 = registry.register(ZoneRecord::new(ZoneId::new(1), Callback::new(|_| {})));
+            let r2 = registry.register(ZoneRecord::new(ZoneId::new(2), Callback::new(|_| {})));
+            registry.set_rect_if_present(r1, Rect::new(0.0, 0.0, 50.0, 50.0));
+            registry.set_rect_if_present(r2, Rect::new(60.0, 0.0, 50.0, 50.0));
+
+            let built = Cell::new(0usize);
+            let res = registry.resolve_hover_and_rejected_lazy(
+                Point::new(25.0, 25.0),
+                None,
+                None,
+                DropEffect::Move,
+                || {
+                    built.set(built.get() + 1);
+                    Some(DropQuery::new(7))
+                },
+            );
+            assert_eq!(
+                res,
+                HoverResolution {
+                    hit: Some(ZoneHit {
+                        zone: ZoneId::new(1),
+                        effect: DropEffect::Move,
+                    }),
+                    rejected: Vec::new(),
+                }
+            );
+            assert_eq!(
+                built.get(),
+                0,
+                "unconditional zones must never materialize DropQuery"
+            );
+
+            // Unregistering middle zone preserves O(1) index for remaining entries.
+            registry.unregister(ZoneId::new(1));
+            assert!(!registry.contains(ZoneId::new(1)));
+            assert!(registry.contains(ZoneId::new(2)));
+            assert_eq!(
+                registry.cached_rect(ZoneId::new(2)),
+                Some(Rect::new(60.0, 0.0, 50.0, 50.0))
+            );
             rsx! {}
         });
         dom.rebuild_in_place();

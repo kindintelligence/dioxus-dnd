@@ -11,7 +11,7 @@ use super::components::update_drag_hover;
 use super::registry::{
     RectRefresh, RefreshThunkId, ZonePolicy, ZoneRecord, ZoneRegistration, ZoneRegistry,
 };
-use super::state::{DndContext, DragPhase, DragState};
+use super::state::{DndContext, DragState};
 use super::types::{DndPayload, DropEffect, DropOutcome, Point, Rect, ZoneId};
 use super::world::{use_joined_window, DndWorld, JoinedWindow, WindowGeometry, WorldMembership};
 
@@ -28,7 +28,7 @@ impl SettleCapability {
 /// Capability flag indicating a settle-enabled `DragOverlay<T>` is mounted
 /// in this provider's subtree (typed by `T` to isolate nested providers).
 pub(crate) struct SettleFlag<T> {
-    armed: Signal<Option<SettleCapability>>,
+    armed: CopyValue<Option<SettleCapability>>,
     marker: std::marker::PhantomData<T>,
 }
 
@@ -50,7 +50,7 @@ impl<T> SettleFlag<T> {
     }
 
     pub(crate) fn is_armed(self) -> bool {
-        matches!(self.armed.try_peek().as_deref(), Ok(Some(_)))
+        matches!(self.armed.try_read().as_deref(), Ok(Some(_)))
     }
 
     /// Releases `capability` if still active; returns whether it owned the slot.
@@ -77,7 +77,7 @@ pub fn use_dnd_provider<T: Clone + 'static>() -> DndContext<T> {
     let announcement = use_signal(String::new);
     let registry = use_context_provider(ZoneRegistry::<T>::new);
     let settle_flag = use_context_provider(|| SettleFlag::<T> {
-        armed: Signal::new(None),
+        armed: CopyValue::new(None),
         marker: std::marker::PhantomData,
     });
     // Publish `None` too so nested providers shadow ancestor membership like contexts.
@@ -113,20 +113,12 @@ pub fn use_dnd_provider<T: Clone + 'static>() -> DndContext<T> {
 
     use_rect_refresh_provider();
     use_rect_refresh_thunk(move |_| {
-        if !ctx.dragging_peek() {
+        let Some(expected_token) = ctx.active_drag_token_peek() else {
             return;
-        }
-        let drag_id = ctx.drag_id_peek();
-        let session = ctx.drag_session_id_peek();
-        let drag_generation = ctx.drag_generation_peek();
+        };
         registry.refresh_rects_then(move || {
             // Guard against a drag finishing or being replaced while measurements were in flight.
-            if !ctx.alive()
-                || ctx.phase_peek() != DragPhase::Dragging
-                || ctx.drag_id_peek() != drag_id
-                || ctx.drag_session_id_peek() != session
-                || ctx.drag_generation_peek() != drag_generation
-            {
+            if !ctx.alive() || ctx.active_drag_token_peek() != Some(expected_token) {
                 return;
             }
             // Keyboard drags manage hover via key navigation; do not overwrite with pointer hit-test.
@@ -351,18 +343,14 @@ pub(crate) fn use_registered_zone_args<T: Clone + PartialEq + 'static>(
         accepts,
         policy,
     } = args;
-    let registered_label = label.clone();
-    let initial_policy = policy.clone();
-    let mut tracked = use_hook(move || {
+    let mut current_reg = use_hook(|| {
         let mut record = ZoneRecord::new(zone_id, on_drop);
         record.parent = parent;
-        record.label = registered_label;
+        record.label = label.clone();
         record.accepts = accepts;
         record.priority = priority;
-        let registration = registry.register_with_policy(record, initial_policy);
-        CopyValue::new((zone_id, registration))
+        CopyValue::new(registry.register_with_policy(record, policy.clone()))
     });
-    let mut current_reg = use_hook(move || CopyValue::new(tracked.read().1));
     use_drop(move || {
         if let Ok(reg) = current_reg.try_read() {
             registry.unregister_registration(*reg);
@@ -376,7 +364,8 @@ pub(crate) fn use_registered_zone_args<T: Clone + PartialEq + 'static>(
         accepts,
         policy,
     )| {
-        let (tracked_id, registration) = *tracked.read();
+        let registration = *current_reg.read();
+        let tracked_id = registration.zone_id();
         if tracked_id != zone_id {
             let previous = registry.get(tracked_id);
             registry.unregister_registration(registration);
@@ -390,14 +379,17 @@ pub(crate) fn use_registered_zone_args<T: Clone + PartialEq + 'static>(
                 record.rect = prev.rect;
             }
             let next_registration = registry.register_with_policy(record, policy);
-            tracked.set((zone_id, next_registration));
             current_reg.set(next_registration);
             return;
         }
-        registry.sync_label_registration(registration, label);
-        registry.sync_parent(registration, parent);
-        registry.sync_priority(registration, priority);
-        registry.sync_policy(registration, accepts, policy);
+        registry.sync_registration(
+            registration,
+            label.as_deref(),
+            parent,
+            priority,
+            accepts,
+            policy,
+        );
     }));
     current_reg
 }
@@ -412,10 +404,7 @@ pub(crate) fn mount_and_measure_zone<T: Clone + 'static>(
     registry.set_mounted(registration, mounted.clone());
     spawn(async move {
         if let Ok(r) = mounted.get_client_rect().await {
-            registry.set_rect_if_present(
-                registration,
-                Rect::new(r.origin.x, r.origin.y, r.size.width, r.size.height),
-            );
+            registry.set_rect_if_present(registration, Rect::from(r));
         }
     });
 }
@@ -449,9 +438,18 @@ pub struct BridgeGeometry {
     state: Rc<RefCell<BridgeGeometryState>>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+struct WriterId(u64);
+
+impl WriterId {
+    const fn next(self) -> Self {
+        Self(self.0.wrapping_add(1))
+    }
+}
+
 #[derive(Default)]
 struct BridgeGeometryState {
-    next_writer: u64,
+    next_writer: WriterId,
     writers: Vec<BridgeGeometryWriter>,
     mounted: Option<Rc<MountedData>>,
     rect: Option<Rect>,
@@ -459,13 +457,13 @@ struct BridgeGeometryState {
 
 #[derive(Clone)]
 struct BridgeGeometryWriter {
-    id: u64,
+    id: WriterId,
     sink: Rc<dyn GeometrySink>,
 }
 
 struct BridgeGeometryRegistration {
     state: Rc<RefCell<BridgeGeometryState>>,
-    id: u64,
+    id: WriterId,
 }
 
 impl Drop for BridgeGeometryRegistration {
@@ -526,12 +524,7 @@ impl BridgeGeometry {
         let geometry = self.clone();
         spawn(async move {
             if let Ok(r) = mounted.get_client_rect().await {
-                geometry.set_rect_if_present(Rect::new(
-                    r.origin.x,
-                    r.origin.y,
-                    r.size.width,
-                    r.size.height,
-                ));
+                geometry.set_rect_if_present(Rect::from(r));
             }
         });
     }
@@ -543,7 +536,7 @@ impl BridgeGeometry {
     ) -> BridgeGeometryRegistration {
         let mut state = self.state.borrow_mut();
         let id = state.next_writer;
-        state.next_writer = state.next_writer.wrapping_add(1);
+        state.next_writer = id.next();
         let sink: Rc<dyn GeometrySink> = Rc::new(RegistryGeometrySink {
             registry,
             registration,
@@ -610,19 +603,18 @@ pub fn use_bridge_world_with_priority<T: DndPayload>(
             .map(|callback| callback.call(payload))
             .unwrap_or(true)
     });
-    let initial_label = label.clone();
-    let initial_geometry = geometry.clone();
-    let registrations = use_hook(move || {
+    let has_accepts = accepts.is_some();
+    let registrations = use_hook(|| {
         let mut record = ZoneRecord::new(zone_id, on_drop);
         record.parent = parent;
-        record.label = initial_label;
+        record.label = label.clone();
         record.priority = priority;
-        record.accepts = Some(registered_accepts);
+        record.accepts = has_accepts.then_some(registered_accepts);
         let registration = reg.register(record);
-        let writer = initial_geometry.register(reg, registration);
+        let writer = geometry.register(reg, registration);
         Rc::new(RefCell::new(Some(BridgeWorldRegistration {
             zone_id,
-            geometry: initial_geometry,
+            geometry: geometry.clone(),
             registration,
             writer,
         })))
@@ -633,6 +625,7 @@ pub fn use_bridge_world_with_priority<T: DndPayload>(
         parent,
         label,
         priority,
+        has_accepts,
         geometry,
     )| {
         let existing = effect_registrations
@@ -641,9 +634,14 @@ pub fn use_bridge_world_with_priority<T: DndPayload>(
             .map(|entry| (entry.zone_id, entry.geometry.clone(), entry.registration));
         if let Some((current_id, current_geometry, registration)) = existing {
             if current_id == zone_id {
-                reg.sync_parent(registration, parent);
-                reg.sync_label_registration(registration, label);
-                reg.sync_priority(registration, priority);
+                reg.sync_registration(
+                    registration,
+                    label.as_deref(),
+                    parent,
+                    priority,
+                    has_accepts.then_some(registered_accepts),
+                    ZonePolicy::default(),
+                );
                 if current_geometry != geometry {
                     let new_writer = geometry.register(reg, registration);
                     let old_writer = effect_registrations.borrow_mut().as_mut().map(|entry| {
@@ -664,7 +662,7 @@ pub fn use_bridge_world_with_priority<T: DndPayload>(
         record.parent = parent;
         record.label = label;
         record.priority = priority;
-        record.accepts = Some(registered_accepts);
+        record.accepts = has_accepts.then_some(registered_accepts);
         let registration = reg.register(record);
         let writer = geometry.register(reg, registration);
         *effect_registrations.borrow_mut() = Some(BridgeWorldRegistration {
@@ -684,16 +682,22 @@ pub fn use_bridge_world_with_priority<T: DndPayload>(
     let dragging = dnd.dragging();
     let acceptable = dragging
         && dnd.proposed_effect() != DropEffect::None
-        && match dnd.payload() {
-            Some(p) => accepts.map(|cb| cb.call(p)).unwrap_or(true),
-            None => false,
+        && match accepts {
+            Some(cb) => dnd.payload().is_some_and(|p| cb.call(p)),
+            None => dnd.has_payload(),
         };
+    // Memoize hover and rejection so hovering unrelated zones does not re-render this bridge.
+    let is_over_memo = use_memo(use_reactive!(|(acceptable, zone_id)| {
+        acceptable && is_zone_over(&dnd, joined, zone_id)
+    }));
     // Gate rejected check on `!acceptable` so idle/accepting bridge zones never subscribe to `rejected_over`.
-    let rejected = dragging && !acceptable && is_zone_rejected(&dnd, joined, zone_id);
+    let is_rejected_memo = use_memo(use_reactive!(|(dragging, acceptable, zone_id)| {
+        dragging && !acceptable && is_zone_rejected(&dnd, joined, zone_id)
+    }));
     BridgeWorld {
         active: acceptable,
-        over: acceptable && is_zone_over(&dnd, joined, zone_id),
-        rejected,
+        over: is_over_memo(),
+        rejected: is_rejected_memo(),
     }
 }
 

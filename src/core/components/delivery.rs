@@ -1,5 +1,5 @@
 use crate::core::hooks::SettleFlag;
-use crate::core::registry::ZoneRegistry;
+use crate::core::registry::{HoverResolution, ZoneRegistry};
 use crate::core::session::DragCompletion;
 use crate::core::state::{DndContext, DragPhase};
 use crate::core::types::{edge_of, DragSessionId, DropEffect, DropOutcome, Point, Rect, ZoneId};
@@ -163,21 +163,20 @@ fn resolve_drag_hover_and_rejected<T: Clone + 'static>(
     dnd: &DndContext<T>,
     point: Point,
     proposed_effect: DropEffect,
-) -> (Option<ZoneId>, Vec<ZoneId>) {
-    if dnd.phase_peek() != DragPhase::Dragging {
-        return (None, Vec::new());
+) -> HoverResolution {
+    if dnd.phase_peek() != DragPhase::Dragging || !dnd.with_payload_peek(|p| p.is_some()) {
+        return HoverResolution::default();
     }
-    let Some(payload) = dnd.payload_peek() else {
-        return (None, Vec::new());
-    };
-    let query = drop_query(dnd, payload, proposed_effect);
-    let (hit, rejected) = registry.resolve_hover_and_rejected(
-        &query,
+    registry.resolve_hover_and_rejected_lazy(
         point,
         active_rect(dnd, point),
         dnd.over_peek(),
-    );
-    (hit.map(|(zone, _)| zone), rejected)
+        proposed_effect,
+        || {
+            dnd.payload_peek()
+                .map(|payload| drop_query(dnd, payload, proposed_effect))
+        },
+    )
 }
 
 /// Resolve and apply live hover across joined-world and local registries.
@@ -191,13 +190,16 @@ pub(crate) fn update_drag_hover<T: Clone + 'static>(
     // `WorldHit::Window` is authoritative so a zone covered by a foreign window stays unlit.
     match membership {
         Some(joined) => {
-            let hit = dnd
-                .payload_peek()
-                .map(|payload| {
-                    let query = drop_query(dnd, payload, proposed);
-                    joined.zone_under_query(point, &query)
+            let hit = if dnd.phase_peek() == DragPhase::Dragging
+                && dnd.with_payload_peek(|p| p.is_some())
+            {
+                joined.zone_under_query_lazy(point, proposed, || {
+                    dnd.payload_peek()
+                        .map(|payload| drop_query(dnd, payload, proposed))
                 })
-                .unwrap_or(WorldHit::Unresolved);
+            } else {
+                WorldHit::Unresolved
+            };
             match hit {
                 WorldHit::Zone { location, rejected } => {
                     joined.set_rejected_locations(rejected);
@@ -208,25 +210,26 @@ pub(crate) fn update_drag_hover<T: Clone + 'static>(
                     joined.clear_hover();
                 }
                 WorldHit::Unresolved => {
-                    let (hit, rejected) =
+                    let resolution =
                         resolve_drag_hover_and_rejected(registry, dnd, point, proposed);
-                    let rejected_locations = rejected
+                    let rejected_locations = resolution
+                        .rejected
                         .into_iter()
                         .map(|zone| joined.location(zone))
                         .collect();
                     joined.set_rejected_locations(rejected_locations);
-                    match hit {
-                        Some(zone) => joined.enter(joined.location(zone)),
+                    match resolution.hit {
+                        Some(hit) => joined.enter(joined.location(hit.zone)),
                         None => joined.clear_hover(),
                     }
                 }
             }
         }
         None => {
-            let (hit, rejected) = resolve_drag_hover_and_rejected(registry, dnd, point, proposed);
-            dnd.set_rejected_over(rejected);
-            match hit {
-                Some(zone) => dnd.enter(zone),
+            let resolution = resolve_drag_hover_and_rejected(registry, dnd, point, proposed);
+            dnd.set_rejected_over(resolution.rejected);
+            match resolution.hit {
+                Some(hit) => dnd.enter(hit.zone),
                 None => {
                     if let Some(over) = dnd.over_peek() {
                         dnd.leave(over);
@@ -247,26 +250,19 @@ pub(crate) fn deliver_drop<T: Clone + PartialEq + 'static>(
     point: Point,
     effect: DropEffect,
 ) -> DropDelivery {
-    if !dnd.dragging_peek() {
+    let Some(expected_token) = dnd.active_drag_token_peek() else {
         return DropDelivery::DragChanged;
-    }
+    };
     let Some(p) = dnd.payload_peek() else {
         return DropDelivery::DragChanged;
     };
-    let expected_drag_id = dnd.drag_id_peek();
-    let expected_session_id = dnd.drag_session_id_peek();
-    let expected_generation = dnd.drag_generation_peek();
     let query = drop_query(dnd, p, effect);
     let Some(negotiated) = registry.negotiate_zone(target, &query) else {
         return DropDelivery::Rejected;
     };
     // Acceptance callbacks in `negotiate_zone` may synchronously cancel or
     // replace the drag; re-verify session identity before mutating state.
-    if dnd.phase_peek() != DragPhase::Dragging
-        || dnd.drag_id_peek() != expected_drag_id
-        || dnd.drag_session_id_peek() != expected_session_id
-        || dnd.drag_generation_peek() != expected_generation
-    {
+    if dnd.active_drag_token_peek() != Some(expected_token) {
         return DropDelivery::DragChanged;
     }
     let effect = negotiated.effect;

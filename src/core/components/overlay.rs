@@ -11,13 +11,17 @@ use crate::core::monitor::DragSnapshot;
 use crate::core::registry::ZoneRegistry;
 use crate::core::state::DndContext;
 use crate::core::types::{
-    DndPayload, DragMode, Easing, ElementTag, Point, Rect, ScaleFactor, SettleGeneration, Size,
+    DndPayload, DragGeneration, DragMode, Easing, ElementTag, Point, Rect, ScaleFactor,
+    SettleGeneration, Size,
 };
 use crate::core::world::{
     JoinedWindow, OverlayPhase, OverlayScaling, WindowGeometry, WorldMembership,
 };
 
-use super::merge_style_invariant_last;
+use super::{
+    current_settle_token, duration_ms, merge_style_invariant_last, peek_settle_token,
+    retarget_settle_node,
+};
 
 /// Z-index used by floating drag overlays (above capture shields).
 pub(crate) const OVERLAY_Z_INDEX: u32 = 9999;
@@ -98,15 +102,16 @@ impl Default for SettleConfig {
 
 impl SettleConfig {
     #[must_use]
-    pub fn new(duration: Duration) -> Self {
+    pub const fn new(duration: Duration) -> Self {
         Self {
             duration,
-            ..Self::default()
+            easing: Easing::Ease,
+            on_settled: None,
         }
     }
 
     #[must_use]
-    pub fn with_duration(mut self, duration: Duration) -> Self {
+    pub const fn with_duration(mut self, duration: Duration) -> Self {
         self.duration = duration;
         self
     }
@@ -118,7 +123,7 @@ impl SettleConfig {
     }
 
     #[must_use]
-    pub fn with_on_settled(mut self, on_settled: EventHandler<()>) -> Self {
+    pub const fn with_on_settled(mut self, on_settled: EventHandler<()>) -> Self {
         self.on_settled = Some(on_settled);
         self
     }
@@ -164,26 +169,6 @@ fn cleanup_generation(
     live.or(owned)
 }
 
-fn current_settle_token<T: Clone + 'static>(
-    dnd: &DndContext<T>,
-    membership: Option<JoinedWindow<T>>,
-) -> Option<SettleGeneration> {
-    match membership {
-        Some(joined) => joined.world.settle_token(joined.key),
-        None => dnd.settle_generation(),
-    }
-}
-
-fn peek_settle_token<T: Clone + 'static>(
-    dnd: &DndContext<T>,
-    membership: Option<JoinedWindow<T>>,
-) -> Option<SettleGeneration> {
-    match membership {
-        Some(joined) => joined.world.peek_settle_token(joined.key),
-        None => dnd.settle_generation_peek(),
-    }
-}
-
 fn finish_settle_token<T: Clone + 'static>(
     dnd: &mut DndContext<T>,
     membership: Option<JoinedWindow<T>>,
@@ -218,39 +203,73 @@ pub(crate) fn is_transform_transition(evt: &TransitionEvent) -> bool {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+enum WindowLocality {
+    Origin { container_rect: Option<Rect> },
+    Foreign,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum SourceSizing {
+    Unscaled,
+    MatchSource(ScaleFactor),
+}
+
+#[derive(Clone)]
+struct SettlingNode {
+    generation: SettleGeneration,
+    node: Rc<MountedData>,
+}
+
+#[derive(Clone, Copy)]
+struct CachedForDrag<V> {
+    generation: Option<DragGeneration>,
+    value: V,
+}
+
+fn clear_cached<T: Clone + 'static>(
+    last_snapshot: &mut CopyValue<Option<CachedForDrag<DragSnapshot<T>>>>,
+    last_drag_anchor: &mut CopyValue<Option<CachedForDrag<Point>>>,
+) {
+    if last_snapshot.try_read().is_ok_and(|s| s.is_some()) {
+        last_snapshot.set(None);
+    }
+    if last_drag_anchor.try_read().is_ok_and(|a| a.is_some()) {
+        last_drag_anchor.set(None);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct OverlayModifierInputs {
     source_rect: Option<Rect>,
-    container_rect: Option<Rect>,
+    locality: WindowLocality,
     window_size: Option<(Size, ScaleFactor)>,
     platform_viewport: Option<Size>,
-    scale_ratio: f64,
-    match_source: bool,
-    is_origin_window: bool,
+    sizing: SourceSizing,
 }
 
 fn build_overlay_modifier_ctx(inputs: OverlayModifierInputs) -> ModifierCtx {
     let mut ctx = ModifierCtx::new();
+    let is_origin_window = matches!(inputs.locality, WindowLocality::Origin { .. });
     if let Some(rect) = inputs.source_rect {
-        let scale =
-            if inputs.match_source && inputs.scale_ratio.is_finite() && inputs.scale_ratio > 0.0 {
-                inputs.scale_ratio
-            } else {
-                1.0
-            };
-        let element = if inputs.is_origin_window {
+        let scale = match inputs.sizing {
+            SourceSizing::MatchSource(factor) => factor.get(),
+            SourceSizing::Unscaled => 1.0,
+        };
+        let element = if is_origin_window {
             Rect::new(rect.x, rect.y, rect.width * scale, rect.height * scale)
         } else {
             Rect::new(0.0, 0.0, rect.width * scale, rect.height * scale)
         };
         ctx = ctx.with_element(element);
-        if inputs.is_origin_window {
+        if is_origin_window {
             ctx = ctx.with_origin(rect.origin());
         }
     }
-    if inputs.is_origin_window {
-        if let Some(container) = inputs.container_rect {
-            ctx = ctx.with_container(container);
-        }
+    if let WindowLocality::Origin {
+        container_rect: Some(container),
+    } = inputs.locality
+    {
+        ctx = ctx.with_container(container);
     }
     let viewport = inputs
         .window_size
@@ -262,49 +281,86 @@ fn build_overlay_modifier_ctx(inputs: OverlayModifierInputs) -> ModifierCtx {
     ctx
 }
 
-fn resolve_overlay_modifier_ctx<T: Clone + 'static>(
-    dnd: &DndContext<T>,
+struct ModifierResolveArgs<'a, T: Clone + 'static> {
+    dnd: &'a DndContext<T>,
     registry: Option<ZoneRegistry<T>>,
     membership: Option<JoinedWindow<T>>,
     window_geometry_ctx: Option<WindowGeometry>,
-    scale_ratio: f64,
-    match_source: bool,
+    modifiers: &'a [DragModifier],
+    cached_source_rect: Option<Rect>,
+    sizing: SourceSizing,
     settling: bool,
+}
+
+fn resolve_overlay_modifier_ctx<T: Clone + 'static>(
+    args: ModifierResolveArgs<'_, T>,
 ) -> ModifierCtx {
+    let ModifierResolveArgs {
+        dnd,
+        registry,
+        membership,
+        window_geometry_ctx,
+        modifiers,
+        cached_source_rect,
+        sizing,
+        settling,
+    } = args;
+    let needs_container = modifiers
+        .iter()
+        .any(|m| matches!(m, DragModifier::KeepInside | DragModifier::Custom(_)));
+    let needs_viewport = modifiers
+        .iter()
+        .any(|m| matches!(m, DragModifier::KeepInsideWindow | DragModifier::Custom(_)));
+    let needs_source_rect = modifiers
+        .iter()
+        .any(|m| !matches!(m, DragModifier::Snap { .. }));
     let is_origin_window = membership.is_none_or(|j| {
         j.world
             .origin_window_peek()
             .is_none_or(|orig| orig == j.key)
     });
-    let container_rect = if is_origin_window {
-        let source_zone = match membership {
-            Some(j) if j.world.origin_window_peek().is_some() => j
-                .world
-                .source_location()
-                .filter(|loc| loc.window == j.key)
-                .map(|loc| loc.zone)
-                .or_else(|| settling.then(|| dnd.source()).flatten()),
-            _ => dnd.source(),
+    let locality = if is_origin_window {
+        let container_rect = if needs_container {
+            let source_zone = match membership {
+                Some(j) if j.world.origin_window_peek().is_some() => j
+                    .world
+                    .source_location()
+                    .filter(|loc| loc.window == j.key)
+                    .map(|loc| loc.zone)
+                    .or_else(|| settling.then(|| dnd.source()).flatten()),
+                _ => dnd.source(),
+            };
+            source_zone.and_then(|z| registry.and_then(|r| r.cached_rect(z)))
+        } else {
+            None
         };
-        source_zone.and_then(|z| registry.and_then(|r| r.cached_rect(z)))
+        WindowLocality::Origin { container_rect }
     } else {
-        None
+        WindowLocality::Foreign
     };
-    let active_geometry = membership.map(|j| j.geometry).or(window_geometry_ctx);
-    let window_size = active_geometry.and_then(|g| g.size().map(|size| (size, g.scale())));
-    let platform_viewport = if window_size.is_none() {
-        crate::core::platform::viewport_size()
+    let (window_size, platform_viewport) = if needs_viewport {
+        let active_geometry = membership.map(|j| j.geometry).or(window_geometry_ctx);
+        let window_size = active_geometry.and_then(|g| g.size().map(|size| (size, g.scale())));
+        let platform_viewport = if window_size.is_none() {
+            crate::core::platform::viewport_size()
+        } else {
+            None
+        };
+        (window_size, platform_viewport)
+    } else {
+        (None, None)
+    };
+    let source_rect = if needs_source_rect {
+        cached_source_rect.or_else(|| dnd.source_rect())
     } else {
         None
     };
     build_overlay_modifier_ctx(OverlayModifierInputs {
-        source_rect: dnd.source_rect(),
-        container_rect,
+        source_rect,
+        locality,
         window_size,
         platform_viewport,
-        scale_ratio,
-        match_source,
-        is_origin_window,
+        sizing,
     })
 }
 
@@ -355,24 +411,25 @@ pub fn DragOverlay<T: DndPayload>(
     let registry = try_use_zone_registry::<T>();
     let membership = try_use_context::<WorldMembership<T>>().and_then(|m| m.0);
     let window_geometry_ctx = try_use_context::<WindowGeometry>();
-    let mut last_snapshot = use_hook(|| CopyValue::new(None::<(Option<u64>, DragSnapshot<T>)>));
-    let mut last_drag_anchor = use_hook(|| CopyValue::new(None::<(Option<u64>, Point)>));
+    let mut last_snapshot = use_hook(|| CopyValue::new(None::<CachedForDrag<DragSnapshot<T>>>));
+    let mut last_drag_anchor = use_hook(|| CopyValue::new(None::<CachedForDrag<Point>>));
     let settle_enabled = settle.is_some();
     let settle_duration = settle
         .as_ref()
-        .map(|c| c.duration)
-        .unwrap_or(Duration::ZERO);
-    let settle_easing = settle
-        .as_ref()
-        .map(|c| c.easing.clone())
-        .unwrap_or_default();
-    let on_settled = settle.as_ref().and_then(|c| c.on_settled);
+        .map_or(Duration::ZERO, |config| config.duration);
+    let on_settled = settle.as_ref().and_then(|config| config.on_settled);
 
     // `use_drop` captures its initial closure; keep this scope's generation in
     // a `CopyValue` so an old scope never finishes a successor's settle token.
+    // Gate `current_settle_token` on `settle.as_ref()` so settle-disabled
+    // overlays never subscribe to settle claims.
     let mut owned_settle_generation = use_hook(|| CopyValue::new(None::<SettleGeneration>));
-    let render_settle_generation = current_settle_token(&dnd, membership);
-    owned_settle_generation.set(render_settle_generation);
+    let active_settle = settle
+        .as_ref()
+        .and_then(|config| current_settle_token(&dnd, membership).map(|gen| (config, gen)));
+    if settle_enabled {
+        owned_settle_generation.set(active_settle.map(|(_, generation)| generation));
+    }
     let mut latest_duration = use_hook(|| CopyValue::new(settle_duration));
     latest_duration.set(settle_duration);
     let settle_capability = use_hook(SettleCapability::next);
@@ -394,6 +451,7 @@ pub fn DragOverlay<T: DndPayload>(
         } else if flag.is_some_and(|flag| flag.release(settle_capability)) && dnd.alive() {
             let owned = owned_settle_generation.try_read().ok().and_then(|g| *g);
             finish_owned_settle(&mut dnd, membership, owned);
+            owned_settle_generation.set(None);
         }
     }));
     use_drop(move || {
@@ -408,8 +466,8 @@ pub fn DragOverlay<T: DndPayload>(
         }
     });
 
-    // Tagged with node generation so a successor never measures a detached predecessor.
-    let mut node = use_signal(|| None::<(Option<SettleGeneration>, Rc<MountedData>)>);
+    // Tagged with settle generation so a successor never measures a detached predecessor.
+    let mut node = use_signal(|| None::<SettlingNode>);
     let mut settle_phase = use_signal(|| SettlePhase::Idle);
     // Anchored unconditionally; rules only match elements with `data-dnd-motion`.
     let reduced_motion_css = crate::a11y::use_reduced_motion_css();
@@ -425,142 +483,149 @@ pub fn DragOverlay<T: DndPayload>(
     });
 
     use_effect(use_reactive!(|settle_enabled| {
-        let token = current_settle_token(&dnd, membership);
-        match (dnd.settling(), token) {
-            (Some(to), Some(generation)) if settle_enabled => {
-                // Keyboard drags render no ghost, so finish before checking any stale `node`.
-                if dnd.mode() == DragMode::Keyboard {
-                    settled(generation);
-                    return;
-                }
-                if latest_duration.read().is_zero() {
-                    settled(generation);
-                    return;
-                }
-                let current_phase = *settle_phase.peek();
-                match current_phase {
-                    SettlePhase::Measured {
-                        generation: phase_gen,
-                        from,
-                        glide,
-                    } if phase_gen == generation => {
-                        let d = to.center() - from.center();
-                        // Sub-pixel or non-finite deltas fire no `transitionend` unless a glide
-                        // is already in flight (retargeting a running transition still fires it).
-                        if !d.is_finite() || (d.x.abs() < 1.0 && d.y.abs() < 1.0 && glide.is_none())
-                        {
-                            settled(generation);
-                        } else {
-                            settle_phase.set(SettlePhase::Measured {
-                                generation,
-                                from,
-                                glide: Some(d),
-                            });
-                        }
-                        return;
-                    }
-                    SettlePhase::Measuring(phase_gen) if phase_gen == generation => {
-                        // Pending measure will read the latest `settling()` rect on completion.
-                        return;
-                    }
-                    _ => {}
-                }
-                // Subscribe via `.read()` so the keyed remount's `onmounted` wakes this effect.
-                let mounted_node = node.read().clone();
-                let Some((node_generation, m)) = mounted_node else {
-                    return;
-                };
-                if node_generation != Some(generation) {
-                    return;
-                }
-                settle_phase.set(SettlePhase::Measuring(generation));
-                spawn(async move {
-                    let r = m.get_client_rect().await;
-                    if peek_settle_token(&dnd, membership) != Some(generation) {
-                        return;
-                    }
-                    if latest_duration.try_read().is_ok_and(|d| d.is_zero()) {
-                        settled(generation);
-                        return;
-                    }
-                    let Ok(r) = r else {
-                        settled(generation);
-                        return;
-                    };
-                    let from = Rect::new(r.origin.x, r.origin.y, r.size.width, r.size.height);
-                    // Re-read the settle target in case a retarget arrived during measurement.
-                    let Some(to) = dnd.settling_rect_peek() else {
-                        settled(generation);
-                        return;
-                    };
-                    let d = to.center() - from.center();
-                    if !d.is_finite() || (d.x.abs() < 1.0 && d.y.abs() < 1.0) {
-                        if let Ok(mut phase) = settle_phase.try_write() {
-                            *phase = SettlePhase::Measured {
-                                generation,
-                                from,
-                                glide: None,
-                            };
-                        }
-                        settled(generation);
-                    } else if let Ok(mut phase) = settle_phase.try_write() {
-                        *phase = SettlePhase::Measured {
-                            generation,
-                            from,
-                            glide: Some(d),
-                        };
-                    }
-                });
+        // Gate `dnd.settling()` on `settle_enabled` AND `current_settle_token`
+        // so non-presenting sibling windows never subscribe to `retarget_settle`.
+        let active = settle_enabled
+            .then(|| current_settle_token(&dnd, membership))
+            .flatten()
+            .and_then(|generation| dnd.settling().map(|to| (to, generation)));
+        let Some((to, generation)) = active else {
+            if *settle_phase.peek() != SettlePhase::Idle {
+                settle_phase.set(SettlePhase::Idle);
             }
-            _ => {
-                if *settle_phase.peek() != SettlePhase::Idle {
-                    settle_phase.set(SettlePhase::Idle);
-                }
-                if node.peek().is_some() {
-                    node.set(None);
-                }
+            if node.peek().is_some() {
+                node.set(None);
             }
+            return;
+        };
+        // Keyboard drags render no ghost, so finish before checking any stale `node`.
+        if dnd.mode() == DragMode::Keyboard {
+            settled(generation);
+            return;
         }
+        if latest_duration.read().is_zero() {
+            settled(generation);
+            return;
+        }
+        let current_phase = *settle_phase.peek();
+        match current_phase {
+            SettlePhase::Measured {
+                generation: phase_gen,
+                from,
+                glide,
+            } if phase_gen == generation => {
+                let d = to.center() - from.center();
+                // Sub-pixel or non-finite deltas fire no `transitionend` unless a glide
+                // is already in flight (retargeting a running transition still fires it).
+                if !d.is_finite() || (d.x.abs() < 1.0 && d.y.abs() < 1.0 && glide.is_none()) {
+                    settled(generation);
+                } else {
+                    settle_phase.set(SettlePhase::Measured {
+                        generation,
+                        from,
+                        glide: Some(d),
+                    });
+                }
+                return;
+            }
+            SettlePhase::Measuring(phase_gen) if phase_gen == generation => {
+                // Pending measure will read the latest `settling()` rect on completion.
+                return;
+            }
+            _ => {}
+        }
+        // Subscribe via `.read()` so the keyed remount's `onmounted` wakes this effect.
+        let mounted_node = node.read().clone();
+        let Some(SettlingNode {
+            generation: node_generation,
+            node: m,
+        }) = mounted_node
+        else {
+            return;
+        };
+        if node_generation != generation {
+            return;
+        }
+        settle_phase.set(SettlePhase::Measuring(generation));
+        spawn(async move {
+            let r = m.get_client_rect().await;
+            if peek_settle_token(&dnd, membership) != Some(generation) {
+                return;
+            }
+            if latest_duration.try_read().is_ok_and(|d| d.is_zero()) {
+                settled(generation);
+                return;
+            }
+            let Ok(r) = r else {
+                settled(generation);
+                return;
+            };
+            let from = Rect::from(r);
+            // Re-read the settle target in case a retarget arrived during measurement.
+            let Some(to) = dnd.settling_rect_peek() else {
+                settled(generation);
+                return;
+            };
+            let d = to.center() - from.center();
+            if !d.is_finite() || (d.x.abs() < 1.0 && d.y.abs() < 1.0) {
+                if let Ok(mut phase) = settle_phase.try_write() {
+                    *phase = SettlePhase::Measured {
+                        generation,
+                        from,
+                        glide: None,
+                    };
+                }
+                settled(generation);
+            } else if let Ok(mut phase) = settle_phase.try_write() {
+                *phase = SettlePhase::Measured {
+                    generation,
+                    from,
+                    glide: Some(d),
+                };
+            }
+        });
     }));
 
-    let settle_generation = render_settle_generation;
-    let settling = settle_enabled && settle_generation.is_some();
+    let settle_generation = active_settle.map(|(_, generation)| generation);
+    let settling = active_settle.is_some();
     let dragging = dnd.dragging();
     if !dragging && !settling {
-        if last_snapshot.try_read().is_ok_and(|s| s.is_some()) {
-            last_snapshot.set(None);
-        }
-        if last_drag_anchor.try_read().is_ok_and(|a| a.is_some()) {
-            last_drag_anchor.set(None);
-        }
+        clear_cached(&mut last_snapshot, &mut last_drag_anchor);
         return rsx! {};
     }
+    let overlay_phase = if settling {
+        OverlayPhase::Settling
+    } else {
+        OverlayPhase::Dragging
+    };
+    // Gate on coarse presenter ownership BEFORE reading `dnd.mode()`, `dnd.source_rect()`,
+    // `dnd.pointer()`, `dnd.grab()`, or `j.present_overlay(...)` so non-presenting sibling
+    // windows never subscribe to per-move pointer updates.
+    if let Some(j) = membership {
+        if !j.is_presenting_overlay(overlay_phase) {
+            if dragging && last_drag_anchor.try_read().is_ok_and(|a| a.is_some()) {
+                last_drag_anchor.set(None);
+            }
+            return rsx! {};
+        }
+    }
     if dnd.mode() == DragMode::Keyboard {
-        if last_snapshot.try_read().is_ok_and(|s| s.is_some()) {
-            last_snapshot.set(None);
-        }
-        if last_drag_anchor.try_read().is_ok_and(|a| a.is_some()) {
-            last_drag_anchor.set(None);
-        }
+        clear_cached(&mut last_snapshot, &mut last_drag_anchor);
         return rsx! {};
     }
     // Wait for `source_rect` to avoid a content-sized pop-in frame.
-    if match_source && dragging && dnd.source_rect().is_none() {
+    let source_rect = match_source.then(|| dnd.source_rect()).flatten();
+    if match_source && dragging && source_rect.is_none() {
         return rsx! {};
     }
-    let (mut anchor, scale_ratio) = match membership {
+    let (mut anchor, scale_factor) = match membership {
         Some(j) => {
-            let phase = if settling {
-                OverlayPhase::Settling
-            } else {
-                OverlayPhase::Dragging
-            };
             let scaling = if match_source {
                 OverlayScaling::MatchSource
             } else {
                 OverlayScaling::Unscaled
             };
-            match j.present_overlay(dnd.pointer(), dnd.grab(), phase, scaling) {
+            match j.present_overlay(dnd.pointer(), dnd.grab(), overlay_phase, scaling) {
                 Some(placed) => (placed.top_left, placed.scale),
                 None => {
                     if dragging && last_drag_anchor.try_read().is_ok_and(|a| a.is_some()) {
@@ -570,7 +635,12 @@ pub fn DragOverlay<T: DndPayload>(
                 }
             }
         }
-        None => (dnd.pointer() - dnd.grab(), 1.0),
+        None => (dnd.pointer() - dnd.grab(), ScaleFactor::ONE),
+    };
+    let sizing = if match_source {
+        SourceSizing::MatchSource(scale_factor)
+    } else {
+        SourceSizing::Unscaled
     };
     let drag_gen = dnd.active_or_settle_drag_generation_peek();
     if !modifiers.is_empty() {
@@ -579,40 +649,47 @@ pub fn DragOverlay<T: DndPayload>(
                 .try_read()
                 .ok()
                 .and_then(|cached| *cached)
-                .filter(|(cached_gen, _)| *cached_gen == drag_gen)
-                .map(|(_, pt)| pt)
+                .filter(|cached| cached.generation == drag_gen)
+                .map(|cached| cached.value)
             {
                 anchor = frozen;
             } else {
-                let modifier_ctx = resolve_overlay_modifier_ctx(
-                    &dnd,
+                let modifier_ctx = resolve_overlay_modifier_ctx(ModifierResolveArgs {
+                    dnd: &dnd,
                     registry,
                     membership,
                     window_geometry_ctx,
-                    scale_ratio,
-                    match_source,
+                    modifiers: &modifiers,
+                    cached_source_rect: source_rect,
+                    sizing,
                     settling,
-                );
+                });
                 let modified = apply_modifiers(&modifiers, anchor, &modifier_ctx);
                 if modified.is_finite() {
                     anchor = modified;
                 }
             }
         } else {
-            let modifier_ctx = resolve_overlay_modifier_ctx(
-                &dnd,
+            let modifier_ctx = resolve_overlay_modifier_ctx(ModifierResolveArgs {
+                dnd: &dnd,
                 registry,
                 membership,
                 window_geometry_ctx,
-                scale_ratio,
-                match_source,
+                modifiers: &modifiers,
+                cached_source_rect: source_rect,
+                sizing,
                 settling,
-            );
+            });
             let modified = apply_modifiers(&modifiers, anchor, &modifier_ctx);
             if modified.is_finite() {
                 anchor = modified;
             }
-            last_drag_anchor.set(Some((drag_gen, anchor)));
+            if settle_enabled {
+                last_drag_anchor.set(Some(CachedForDrag {
+                    generation: drag_gen,
+                    value: anchor,
+                }));
+            }
         }
     } else if last_drag_anchor.try_read().is_ok_and(|a| a.is_some()) {
         last_drag_anchor.set(None);
@@ -620,7 +697,12 @@ pub fn DragOverlay<T: DndPayload>(
     let snapshot_for_render = if render_snapshot.is_some() {
         if dragging {
             let live = dnd.snapshot();
-            last_snapshot.set(live.clone().map(|snap| (drag_gen, snap)));
+            if settle_enabled {
+                last_snapshot.set(live.clone().map(|snap| CachedForDrag {
+                    generation: drag_gen,
+                    value: snap,
+                }));
+            }
             live
         } else {
             dnd.settle_snapshot().or_else(|| {
@@ -629,10 +711,11 @@ pub fn DragOverlay<T: DndPayload>(
                     .try_read()
                     .ok()
                     .and_then(|cached| cached.clone())
-                    .filter(|(cached_gen, snap)| {
-                        *cached_gen == drag_gen && current_payload.as_ref() == Some(&snap.payload)
+                    .filter(|cached| {
+                        cached.generation == drag_gen
+                            && current_payload.as_ref() == Some(&cached.value.payload)
                     })
-                    .map(|(_, snap)| snap)
+                    .map(|cached| cached.value)
             })
         }
     } else {
@@ -647,10 +730,10 @@ pub fn DragOverlay<T: DndPayload>(
         if let Some(payload) = dnd.payload() {
             cb.call(payload)
         } else {
-            children.clone()
+            children
         }
     } else {
-        children.clone()
+        children
     };
 
     let mut functional = String::with_capacity(if settling { 192 } else { 128 });
@@ -661,25 +744,28 @@ pub fn DragOverlay<T: DndPayload>(
             anchor.x, anchor.y
         ),
     );
-    if let Some(r) = match_source.then(|| dnd.source_rect()).flatten() {
+    if let Some(r) = source_rect {
+        let scale = scale_factor.get();
         let _ = std::fmt::Write::write_fmt(
             &mut functional,
             format_args!(
                 " width: {}px; height: {}px; box-sizing: border-box;",
-                r.width * scale_ratio,
-                r.height * scale_ratio
+                r.width * scale,
+                r.height * scale
             ),
         );
     }
-    let played_glide = settle_phase().glide_for(settle_generation);
-    if settling {
-        let duration_ms = settle_duration.as_secs_f64() * 1000.0;
+    let played_glide =
+        active_settle.and_then(|(_, generation)| settle_phase().glide_for(Some(generation)));
+    if let Some((config, _)) = active_settle {
+        let ms = duration_ms(config.duration);
+        let easing = &config.easing;
         match played_glide {
             Some((_, delta)) => {
                 let _ = std::fmt::Write::write_fmt(
                     &mut functional,
                     format_args!(
-                        " transform: translate({}px, {}px); transition: transform {duration_ms}ms {settle_easing};",
+                        " transform: translate({}px, {}px); transition: transform {ms}ms {easing};",
                         delta.x, delta.y
                     ),
                 );
@@ -687,9 +773,7 @@ pub fn DragOverlay<T: DndPayload>(
             None => {
                 let _ = std::fmt::Write::write_fmt(
                     &mut functional,
-                    format_args!(
-                        " transform: none; transition: transform {duration_ms}ms {settle_easing};"
-                    ),
+                    format_args!(" transform: none; transition: transform {ms}ms {easing};"),
                 );
             }
         }
@@ -715,16 +799,21 @@ pub fn DragOverlay<T: DndPayload>(
     rsx! {
         // Single-item keyed `for` forces DOM-node replacement on generation change
         // (a `key` on a static child can be reused in place).
-        for node_key in [overlay_key] {
+        for (node_key, style, attributes, content) in [(overlay_key, style, attributes, content)] {
             div {
                 key: "{node_key}",
-                style: style.clone(),
+                style,
                 "data-dnd-motion": if settle_enabled { "true" },
                 "data-settling": if settling { "true" },
                 onmounted: move |evt: Event<MountedData>| {
                     // Guard against a retired keyed node's `onmounted` arriving after its successor.
-                    if peek_settle_token(&dnd, membership) == settle_generation {
-                        node.set(Some((settle_generation, evt.data())));
+                    if let Some(generation) = settle_generation {
+                        if peek_settle_token(&dnd, membership) == Some(generation) {
+                            node.set(Some(SettlingNode {
+                                generation,
+                                node: evt.data(),
+                            }));
+                        }
                     }
                 },
                 ontransitionend: move |evt: TransitionEvent| {
@@ -738,8 +827,8 @@ pub fn DragOverlay<T: DndPayload>(
                         }
                     }
                 },
-                ..attributes.clone(),
-                {content.clone()}
+                ..attributes,
+                {content}
             }
         }
         {reduced_motion_css}
@@ -1186,12 +1275,12 @@ mod tests {
         // HiDPI origin window: physical 1600x1200 at 2x = 800x600 CSS px.
         let origin_ctx = build_overlay_modifier_ctx(OverlayModifierInputs {
             source_rect: Some(Rect::new(15.0, 25.0, 100.0, 50.0)),
-            container_rect: Some(Rect::new(0.0, 0.0, 400.0, 300.0)),
+            locality: WindowLocality::Origin {
+                container_rect: Some(Rect::new(0.0, 0.0, 400.0, 300.0)),
+            },
             window_size: Some((Size::new(1600.0, 1200.0), ScaleFactor::new(2.0))),
             platform_viewport: Some(Size::new(1920.0, 1080.0)),
-            scale_ratio: 1.0,
-            match_source: true,
-            is_origin_window: true,
+            sizing: SourceSizing::MatchSource(ScaleFactor::ONE),
         });
         assert_eq!(origin_ctx.viewport, Some(Size::new(800.0, 600.0)));
         assert_eq!(origin_ctx.element, Some(Rect::new(15.0, 25.0, 100.0, 50.0)));
@@ -1205,12 +1294,10 @@ mod tests {
         // and strips origin + container so origin-local coordinates never bleed.
         let foreign_scaled = build_overlay_modifier_ctx(OverlayModifierInputs {
             source_rect: Some(Rect::new(15.0, 25.0, 100.0, 50.0)),
-            container_rect: Some(Rect::new(0.0, 0.0, 120.0, 120.0)),
+            locality: WindowLocality::Foreign,
             window_size: Some((Size::new(400.0, 400.0), ScaleFactor::ONE)),
             platform_viewport: None,
-            scale_ratio: 2.0,
-            match_source: true,
-            is_origin_window: false,
+            sizing: SourceSizing::MatchSource(ScaleFactor::new(2.0)),
         });
         assert_eq!(foreign_scaled.viewport, Some(Size::new(400.0, 400.0)));
         assert_eq!(
@@ -1223,12 +1310,12 @@ mod tests {
         // Unscaled mode ignores scale_ratio and falls back to platform viewport when window size is absent.
         let unscaled_fallback = build_overlay_modifier_ctx(OverlayModifierInputs {
             source_rect: Some(Rect::new(10.0, 20.0, 80.0, 40.0)),
-            container_rect: None,
+            locality: WindowLocality::Origin {
+                container_rect: None,
+            },
             window_size: None,
             platform_viewport: Some(Size::new(1024.0, 768.0)),
-            scale_ratio: 2.0,
-            match_source: false,
-            is_origin_window: true,
+            sizing: SourceSizing::Unscaled,
         });
         assert_eq!(unscaled_fallback.viewport, Some(Size::new(1024.0, 768.0)));
         assert_eq!(
@@ -1265,39 +1352,17 @@ pub fn SettleSlot<T: DndPayload>(
     children: Element,
 ) -> Element {
     let _ = phantom;
-    let mut dnd = use_dnd::<T>();
+    let dnd = use_dnd::<T>();
     let membership = try_use_context::<WorldMembership<T>>().and_then(|m| m.0);
     let mut node = use_hook(|| CopyValue::new(None::<Rc<MountedData>>));
 
-    let retarget = move |m: Rc<MountedData>, generation: SettleGeneration| {
-        // Sync path on web avoids a frame-0 glide toward zone center before retargeting.
-        if let Some(rect) = crate::core::platform::client_rect(&m) {
-            if peek_settle_token(&dnd, membership) == Some(generation) {
-                let mut dnd = dnd;
-                dnd.retarget_settle(rect);
-            }
-            return;
-        }
-        spawn(async move {
-            if let Ok(r) = m.get_client_rect().await {
-                if peek_settle_token(&dnd, membership) == Some(generation) {
-                    dnd.retarget_settle(Rect::new(
-                        r.origin.x,
-                        r.origin.y,
-                        r.size.width,
-                        r.size.height,
-                    ));
-                }
-            }
-        });
-    };
     // Handles `active` flipping true on an already-mounted element (`onmounted` covers fresh mounts).
     use_effect(use_reactive!(|active| {
         if active {
             if let (Some(m), Some(generation)) =
                 (node.read().clone(), current_settle_token(&dnd, membership))
             {
-                retarget(m, generation);
+                retarget_settle_node(dnd, membership, generation, m);
             }
         }
     }));
@@ -1320,7 +1385,7 @@ pub fn SettleSlot<T: DndPayload>(
         node.set(Some(m.clone()));
         if active {
             if let Some(generation) = peek_settle_token(&dnd, membership) {
-                retarget(m, generation);
+                retarget_settle_node(dnd, membership, generation, m);
             }
         }
     };

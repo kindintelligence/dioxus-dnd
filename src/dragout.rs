@@ -1,5 +1,7 @@
 #![doc = include_str!("../docs/api/drag-out.md")]
 
+use std::borrow::Cow;
+
 use dioxus::prelude::*;
 
 #[cfg(feature = "serde")]
@@ -107,19 +109,55 @@ impl OutboundContent {
 }
 
 #[must_use]
-fn escape_html_attr(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
+fn escape_html_attr(s: &str) -> Cow<'_, str> {
+    let mut out: Option<String> = None;
+    let mut last = 0;
+    for (ix, ch) in s.char_indices() {
+        let escaped = match ch {
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            '"' => "&quot;",
+            '\'' => "&#39;",
+            _ => continue,
+        };
+        let buf = out.get_or_insert_with(|| String::with_capacity(s.len() + 8));
+        buf.push_str(&s[last..ix]);
+        buf.push_str(escaped);
+        last = ix + ch.len_utf8();
+    }
+    match out {
+        Some(mut buf) => {
+            buf.push_str(&s[last..]);
+            Cow::Owned(buf)
+        }
+        None => Cow::Borrowed(s),
+    }
 }
 
 #[must_use]
-fn escape_html_text(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
+fn escape_html_text(s: &str) -> Cow<'_, str> {
+    let mut out: Option<String> = None;
+    let mut last = 0;
+    for (ix, ch) in s.char_indices() {
+        let escaped = match ch {
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            _ => continue,
+        };
+        let buf = out.get_or_insert_with(|| String::with_capacity(s.len() + 8));
+        buf.push_str(&s[last..ix]);
+        buf.push_str(escaped);
+        last = ix + ch.len_utf8();
+    }
+    match out {
+        Some(mut buf) => {
+            buf.push_str(&s[last..]);
+            Cow::Owned(buf)
+        }
+        None => Cow::Borrowed(s),
+    }
 }
 
 /// Strip CR/LF so an untrusted URL cannot inject extra `text/uri-list` lines (RFC 2483).
@@ -293,6 +331,16 @@ mod tests {
             r#"<a href="https://x.y/?a=1&amp;b=&quot;2&quot;">A &amp; B &lt;img src=x&gt;</a>"#
         );
         assert_eq!(c.entries()[1].data, "https://x.y/?a=1&b=\"2\"");
+
+        assert!(matches!(
+            escape_html_attr("https://example.com/path"),
+            Cow::Borrowed("https://example.com/path")
+        ));
+        assert_eq!(
+            escape_html_attr(r#"&<>"'"#),
+            Cow::Owned::<str>("&amp;&lt;&gt;&quot;&#39;".to_string())
+        );
+        assert!(matches!(escape_html_text("plain"), Cow::Borrowed("plain")));
     }
 
     #[test]
