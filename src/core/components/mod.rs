@@ -21,10 +21,10 @@ pub use overlay::{DragOverlay, SettleConfig, SettleSlot};
 pub use provider::DndProvider;
 
 /// Render an HTML element selected by [`crate::core::ElementTag`] with arbitrary
-/// attributes and children. Build attributes before invoking so closures are not
-/// duplicated across tag arms.
+/// attributes and children (unkeyed or keyed). Build attributes before invoking
+/// so closures are not duplicated across tag arms.
 macro_rules! render_element_tag {
-    ($tag:expr, $($body:tt)*) => {
+    (@emit $tag:expr, $($body:tt)*) => {
         match $tag {
             $crate::core::ElementTag::Div => ::dioxus::prelude::rsx! { div { $($body)* } },
             $crate::core::ElementTag::Span => ::dioxus::prelude::rsx! { span { $($body)* } },
@@ -42,6 +42,32 @@ macro_rules! render_element_tag {
             $crate::core::ElementTag::Header => ::dioxus::prelude::rsx! { header { $($body)* } },
             $crate::core::ElementTag::Footer => ::dioxus::prelude::rsx! { footer { $($body)* } },
         }
+    };
+    ($tag:expr, key: $key:expr, { $($body:tt)* }) => {{
+        let dnd_key = $key;
+        match $tag {
+            $crate::core::ElementTag::Div => ::dioxus::prelude::rsx! { div { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Span => ::dioxus::prelude::rsx! { span { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Li => ::dioxus::prelude::rsx! { li { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Ul => ::dioxus::prelude::rsx! { ul { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Ol => ::dioxus::prelude::rsx! { ol { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Tr => ::dioxus::prelude::rsx! { tr { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Tbody => ::dioxus::prelude::rsx! { tbody { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Td => ::dioxus::prelude::rsx! { td { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Section => ::dioxus::prelude::rsx! { section { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Article => ::dioxus::prelude::rsx! { article { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Aside => ::dioxus::prelude::rsx! { aside { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Main => ::dioxus::prelude::rsx! { main { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Nav => ::dioxus::prelude::rsx! { nav { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Header => ::dioxus::prelude::rsx! { header { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Footer => ::dioxus::prelude::rsx! { footer { key: "{dnd_key}", $($body)* } },
+        }
+    }};
+    ($tag:expr, { $($body:tt)* }) => {
+        $crate::core::components::render_element_tag!(@emit $tag, $($body)*)
+    };
+    ($tag:expr, $($body:tt)*) => {
+        $crate::core::components::render_element_tag!(@emit $tag, $($body)*)
     };
 }
 pub(crate) use render_element_tag;

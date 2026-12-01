@@ -150,7 +150,8 @@ body { font-family: sans-serif; margin: 2rem; }
 .card-wrap[data-edge="bottom"]:not([data-dragging="true"])::after { bottom: -4px; }
 .card { background: white; border-radius: 6px; padding: .6rem .8rem;
         box-shadow: 0 1px 3px rgba(0,0,0,.15); cursor: grab; }
-.card:focus-within { outline: 2px solid #4a7dff; outline-offset: 2px; }
+.card-wrap:focus-visible > .card,
+.card-wrap:focus-within > .card { outline: 2px solid #4a7dff; outline-offset: 2px; }
 .filezone { border: 2px dashed #aaa; border-radius: 8px; padding: 2rem; margin-top: .5rem; }
 .grid { gap: 8px; max-width: 400px; }
 .tile { background: #dfe7ff; border-radius: 6px; padding: 1rem; text-align: center; cursor: grab; }

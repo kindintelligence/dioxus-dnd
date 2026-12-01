@@ -140,7 +140,9 @@ assert_eq!((p.x, p.y), (0.0, 260.0));
 
 - `ModifierCtx` (non-exhaustive): build with `ModifierCtx::new()`, `.with_container(Rect)`,
   `.with_element(Rect)`, `.with_origin(Point)`, and `.with_viewport(Size)`.
-  `DragOverlay { modifiers }` populates `origin`, `element`, and `viewport` automatically.
+  `DragOverlay { modifiers }` auto-populates all four (`origin`, `element`, `container`, `viewport`)
+  in DPI-scaled CSS px, gating `origin` and `container` to the drag's origin window (and caching
+  `container` across drop-settle if the source zone unmounts).
 - `DragModifier::RestrictToAxis(Axis)`: allows movement only along `Axis::Horizontal` or
   `Axis::Vertical`, locking the orthogonal coordinate to `ModifierCtx::origin` (or `0.0` when
   `origin` is `None`).

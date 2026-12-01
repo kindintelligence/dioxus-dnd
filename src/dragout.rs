@@ -2,6 +2,8 @@
 
 use dioxus::prelude::*;
 
+#[cfg(feature = "serde")]
+use crate::core::DndPayload;
 use crate::core::DropEffect;
 #[cfg(feature = "serde")]
 use crate::external::TypedPayloadError;
@@ -197,7 +199,7 @@ pub fn ExternalDragSource(
 /// Serialization and `DataTransfer` write errors notify `on_error`.
 #[cfg(feature = "serde")]
 #[component]
-pub fn TypedDragSource<T: serde::Serialize + Clone + PartialEq + 'static>(
+pub fn TypedDragSource<T: serde::Serialize + DndPayload>(
     /// The value serialized onto the drag's `DataTransfer`.
     payload: T,
     /// The `text/plain` fallback written alongside the JSON. Defaults to

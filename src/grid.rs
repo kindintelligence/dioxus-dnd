@@ -12,7 +12,9 @@ use dioxus::prelude::*;
 
 use crate::a11y::use_reduced_motion_css;
 use crate::core::activation::DEFAULT_DRAG_THRESHOLD_PX;
-use crate::core::components::{merge_style_user_last, pointer_client, primary_press};
+use crate::core::components::{
+    merge_style_user_last, pointer_client, primary_press, render_element_tag,
+};
 use crate::core::hooks::use_rect_refresh_thunk;
 use crate::core::{
     platform, ElementTag, GestureEffect, GestureEvent, GesturePhase, Point, PointerId, Rect,
@@ -20,9 +22,9 @@ use crate::core::{
 use crate::sortable::{
     build_render_keys, capture_anchor, check_release_recovery, checked_sort_event,
     find_containing_rect, has_any_rect, list_bounds_from_signals, measure_rect, mounted_at,
-    reanchor_rects, rect_at, refresh_rects, release_mounted_pointer, render_element_tag,
-    retain_sortable_keys, use_sort_sim_registration, AnchorAction, AnchorContext, CaptureShield,
-    RenderKey, ReorderMode, SortEvent,
+    reanchor_rects, rect_at, refresh_rects, release_mounted_pointer, retain_sortable_keys,
+    use_sort_sim_registration, AnchorAction, AnchorContext, CaptureShield, RenderKey, ReorderMode,
+    SortEvent,
 };
 
 /// 2D cell coordinate within a [`SortableGrid`].
@@ -519,17 +521,47 @@ pub fn SortableGrid(
         {tiles.into_iter()}
     });
 
-    rsx! {
-        // Placed outside the grid container so <style> is not counted as a grid child
-        // or injected into restricted parent tags (<ul>, <ol>, <tbody>).
-        {reduced_motion_css}
-        {grid_node}
-        if current_drag.is_dragging() && !captured() {
-            CaptureShield {
-                on_pointer_move,
-                on_pointer_up,
-                on_pointer_cancel,
-                on_context_menu,
+    let show_shield = current_drag.is_dragging() && !captured();
+    if as_tag == ElementTag::Tbody {
+        let has_aux = reduced_motion_css.is_some() || show_shield;
+        // Inside `<table>`, wrap auxiliary `<style>`/`<div>` elements in a hidden
+        // `<tfoot><tr><td>` so neither `<tbody>` nor `<table>` receives invalid children.
+        rsx! {
+            {grid_node}
+            if has_aux {
+                tfoot {
+                    aria_hidden: true,
+                    style: "position: absolute; width: 0; height: 0; border: 0; padding: 0; margin: 0;",
+                    tr {
+                        td {
+                            style: "padding: 0; border: 0;",
+                            {reduced_motion_css}
+                            if show_shield {
+                                CaptureShield {
+                                    on_pointer_move,
+                                    on_pointer_up,
+                                    on_pointer_cancel,
+                                    on_context_menu,
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        rsx! {
+            // Placed outside the grid container so <style> is not counted as a grid child
+            // or injected into restricted parent tags (<ul>, <ol>, <tbody>).
+            {reduced_motion_css}
+            {grid_node}
+            if show_shield {
+                CaptureShield {
+                    on_pointer_move,
+                    on_pointer_up,
+                    on_pointer_cancel,
+                    on_context_menu,
+                }
             }
         }
     }
@@ -889,5 +921,34 @@ mod tests {
             latest_cb.call(SortEvent::new(1, 0));
         });
         assert_eq!(*list_events.borrow(), vec![SortEvent::new(1, 0)]);
+    }
+
+    #[test]
+    fn sortable_grid_tbody_wraps_auxiliary_style_in_tfoot_cell() {
+        fn app() -> Element {
+            rsx! {
+                table {
+                    SortableGrid {
+                        len: 2,
+                        cols: 2,
+                        as_tag: ElementTag::Tbody,
+                        item_tag: ElementTag::Tr,
+                        render: move |ix| rsx! { td { "cell-{ix}" } },
+                        on_sort: move |_| {},
+                    }
+                }
+            }
+        }
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        let tbody_end = html.find("</tbody>").expect("</tbody> rendered");
+        let style_pos = html.find("<style").expect("<style> rendered");
+        assert!(
+            style_pos > tbody_end
+                && html[tbody_end..style_pos].contains("<tfoot")
+                && html[tbody_end..style_pos].contains("<td"),
+            "SortableGrid(Tbody) must wrap <style> inside <tfoot><tr><td>: {html}"
+        );
     }
 }

@@ -536,7 +536,7 @@ fn llms_txt_documents_every_prelude_export() {
 
     let extracted = parse_prelude_exports(lib_rs);
     assert!(
-        extracted.len() >= 120,
+        extracted.len() >= 200,
         "prelude parser extracted too few exports ({}); check src/lib.rs parsing",
         extracted.len()
     );
@@ -556,7 +556,16 @@ fn llms_txt_documents_every_prelude_export() {
         );
     }
 
-    let tokens = identifier_tokens(llms_txt);
+    let ref_start = llms_txt
+        .find("## Module & Type Reference")
+        .expect("llms.txt must have `## Module & Type Reference`");
+    let ref_end = llms_txt[ref_start..]
+        .find("## Canonical RSX Recipes")
+        .map(|offset| ref_start + offset)
+        .expect("llms.txt must have `## Canonical RSX Recipes`");
+    let reference_section = &llms_txt[ref_start..ref_end];
+
+    let tokens = identifier_tokens(reference_section);
     let missing: Vec<&str> = extracted
         .iter()
         .map(String::as_str)
@@ -565,7 +574,7 @@ fn llms_txt_documents_every_prelude_export() {
 
     assert!(
         missing.is_empty(),
-        "llms.txt is missing {} prelude export(s): {missing:?}",
+        "llms.txt `## Module & Type Reference` is missing {} prelude export(s): {missing:?}",
         missing.len()
     );
 }

@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use dioxus::prelude::*;
 
-use crate::core::types::{Point, PointerId, PointerKind, TouchSense};
+use crate::core::types::{ElementTag, Point, PointerId, PointerKind, TouchSense};
 
 /// Long-press threshold for [`TouchSense::Auto`] (matches mobile/dnd-kit conventions).
 pub(crate) const HOLD_DELAY: Duration = Duration::from_millis(250);
@@ -30,21 +30,63 @@ pub(crate) fn touch_style(touch: TouchSense) -> &'static str {
 pub(crate) fn HoldTimer(
     pointer_id: PointerId,
     #[props(default = HOLD_DELAY)] delay: Duration,
+    #[props(default)] as_tag: ElementTag,
     on_hold: EventHandler<PointerId>,
 ) -> Element {
     let delay_ms = delay.as_secs_f64() * 1000.0;
-    rsx! {
-        // Keep `display: none`: dioxus-web renders bare `style {}` text visibly
-        // (mirrors `a11y::use_reduced_motion_css`).
-        style { style: "display: none;",
-            "@keyframes dnd-hold-timer {{ from {{ opacity: 0.99; }} to {{ opacity: 1; }} }}"
-        }
-        div {
-            style: "position: absolute; width: 0; height: 0; overflow: hidden; \
-                    animation: dnd-hold-timer {delay_ms}ms linear forwards;",
-            aria_hidden: true,
-            onanimationend: move |_| on_hold.call(pointer_id),
-        }
+    // Keep `display: none` on `<style>`: dioxus-web renders bare `style {}` text
+    // visibly (mirrors `a11y::use_reduced_motion_css`). Adapt the container tag so
+    // restricted parents (`<tr>`, `<tbody>`, `<ul>`, `<ol>`) never receive invalid
+    // `<div>` or bare `<style>` direct children.
+    match as_tag {
+        ElementTag::Tr => rsx! {
+            td {
+                style: "position: absolute; width: 0; height: 0; padding: 0; border: 0; overflow: hidden; \
+                        animation: dnd-hold-timer {delay_ms}ms linear forwards;",
+                aria_hidden: true,
+                onanimationend: move |_| on_hold.call(pointer_id),
+                style { style: "display: none;",
+                    "@keyframes dnd-hold-timer {{ from {{ opacity: 0.99; }} to {{ opacity: 1; }} }}"
+                }
+            }
+        },
+        ElementTag::Tbody => rsx! {
+            tr {
+                style: "position: absolute; width: 0; height: 0; overflow: hidden;",
+                aria_hidden: true,
+                td {
+                    style: "position: absolute; width: 0; height: 0; padding: 0; border: 0; overflow: hidden; \
+                            animation: dnd-hold-timer {delay_ms}ms linear forwards;",
+                    aria_hidden: true,
+                    onanimationend: move |_| on_hold.call(pointer_id),
+                    style { style: "display: none;",
+                        "@keyframes dnd-hold-timer {{ from {{ opacity: 0.99; }} to {{ opacity: 1; }} }}"
+                    }
+                }
+            }
+        },
+        ElementTag::Ul | ElementTag::Ol => rsx! {
+            li {
+                style: "position: absolute; width: 0; height: 0; list-style: none; overflow: hidden; \
+                        animation: dnd-hold-timer {delay_ms}ms linear forwards;",
+                aria_hidden: true,
+                onanimationend: move |_| on_hold.call(pointer_id),
+                style { style: "display: none;",
+                    "@keyframes dnd-hold-timer {{ from {{ opacity: 0.99; }} to {{ opacity: 1; }} }}"
+                }
+            }
+        },
+        _ => rsx! {
+            style { style: "display: none;",
+                "@keyframes dnd-hold-timer {{ from {{ opacity: 0.99; }} to {{ opacity: 1; }} }}"
+            }
+            div {
+                style: "position: absolute; width: 0; height: 0; overflow: hidden; \
+                        animation: dnd-hold-timer {delay_ms}ms linear forwards;",
+                aria_hidden: true,
+                onanimationend: move |_| on_hold.call(pointer_id),
+            }
+        },
     }
 }
 

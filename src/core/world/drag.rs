@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use dioxus::prelude::*;
 
 use crate::core::session::DragCompletion;
-use crate::core::types::{DragSessionId, GlobalPoint, Point, Rect, ScaleFactor};
+use crate::core::types::{DragSessionId, GlobalPoint, Point, Rect, ScaleFactor, ZoneId};
 
 use super::geometry::WindowKey;
 use super::state::{
@@ -120,6 +120,7 @@ impl<T: Clone + 'static> DndWorld<T> {
             origin.and_then(|record| record.geometry.to_global(self.ctx.pointer_peek()));
         set_if_changed(self.global_pointer, initial_global);
         clear_if_some(self.over_location);
+        self.clear_rejected_locations();
     }
 
     /// The record of the window the in-flight drag started in.
@@ -134,6 +135,7 @@ impl<T: Clone + 'static> DndWorld<T> {
     }
 
     fn transition_to_settling(&self) {
+        self.clear_rejected_locations();
         if let Some(phase) = self.active_phase() {
             set_if_changed(
                 self.active,
@@ -335,6 +337,21 @@ impl<T: Clone + 'static> DndWorld<T> {
         clear_if_some(self.global_pointer);
         clear_if_some(self.over_location);
         clear_if_some(self.settle_claim);
+        self.clear_rejected_locations();
+    }
+
+    pub(super) fn set_rejected_locations(&self, locations: Vec<ZoneLocation>) {
+        let locations = if self.ctx.dragging_peek() {
+            locations
+        } else {
+            Vec::new()
+        };
+        set_if_changed(self.rejected_locations, locations.clone());
+        let mut zones: Vec<ZoneId> = locations.into_iter().map(|loc| loc.zone).collect();
+        zones.sort_unstable();
+        zones.dedup();
+        let mut ctx = self.ctx;
+        ctx.set_rejected_over(zones);
     }
 
     pub(super) fn enter_location(&self, location: ZoneLocation) {

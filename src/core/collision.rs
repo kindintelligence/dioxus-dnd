@@ -245,10 +245,20 @@ pub fn rank_collisions<T: Clone + 'static>(
     request: CollisionRequest<T>,
 ) -> Vec<Collision> {
     match detector {
-        CollisionDetector::BuiltIn(strategy) => rank_builtin(strategy, &request),
+        CollisionDetector::BuiltIn(strategy) => {
+            rank_builtin(strategy, &request, request.max_distance)
+        }
         CollisionDetector::FirstMatch(strategies) => {
+            if request.max_distance > 0.0 {
+                for &strategy in &strategies {
+                    let ranked = rank_builtin(strategy, &request, 0.0);
+                    if !ranked.is_empty() {
+                        return ranked;
+                    }
+                }
+            }
             for strategy in strategies {
-                let ranked = rank_builtin(strategy, &request);
+                let ranked = rank_builtin(strategy, &request, request.max_distance);
                 if !ranked.is_empty() {
                     return ranked;
                 }
@@ -370,7 +380,11 @@ pub(crate) fn score_builtin_candidate(
     Some(BuiltInScore { score, exact })
 }
 
-fn rank_builtin<T>(strategy: CollisionStrategy, request: &CollisionRequest<T>) -> Vec<Collision> {
+fn rank_builtin<T>(
+    strategy: CollisionStrategy,
+    request: &CollisionRequest<T>,
+    max_distance: f64,
+) -> Vec<Collision> {
     let mut ranked = Vec::new();
     for candidate in &request.candidates {
         if let Some(hit) = score_builtin_candidate(
@@ -378,7 +392,7 @@ fn rank_builtin<T>(strategy: CollisionStrategy, request: &CollisionRequest<T>) -
             request.pointer,
             request.active_rect,
             candidate.rect,
-            request.max_distance,
+            max_distance,
         ) {
             ranked.push((
                 Collision {
@@ -739,6 +753,36 @@ mod tests {
         );
         assert_eq!(ranked_inside.len(), 1);
         assert_eq!(ranked_inside[0].zone, ZoneId::new(2));
+    }
+
+    #[test]
+    fn first_match_prefers_later_strategy_exact_hit_over_earlier_strategy_recovery() {
+        let policy = ReleasePolicy::<()>::first_match([
+            CollisionStrategy::PointerWithin,
+            CollisionStrategy::RectIntersection,
+        ]);
+        let zone_a = ZoneCandidate::new(ZoneId::new(1), Rect::new(0.0, 0.0, 100.0, 100.0), 0);
+        let zone_b = ZoneCandidate::new(ZoneId::new(2), Rect::new(120.0, 0.0, 100.0, 100.0), 1);
+
+        // Pointer at (108, 50) is 8px from A (within 48px recovery), while
+        // active_rect strictly overlaps B -> strategy 2 exact hit wins over strategy 1 recovery.
+        let exact_wins = rank_collisions(
+            policy.collision.clone(),
+            CollisionRequest::new(Point::new(108.0, 50.0), (), vec![zone_a, zone_b])
+                .with_active_rect(Rect::new(103.0, 30.0, 40.0, 40.0))
+                .with_max_distance(48.0),
+        );
+        assert_eq!(exact_wins.len(), 1);
+        assert_eq!(exact_wins[0].zone, ZoneId::new(2));
+
+        // When no strategy has an exact hit, falls back to strategy 1 recovery (A at 8px < B at 12px).
+        let recovery_fallback = rank_collisions(
+            policy.collision,
+            CollisionRequest::new(Point::new(108.0, 50.0), (), vec![zone_a, zone_b])
+                .with_active_rect(Rect::new(105.0, 30.0, 10.0, 10.0))
+                .with_max_distance(48.0),
+        );
+        assert_eq!(recovery_fallback[0].zone, ZoneId::new(1));
     }
 
     #[test]

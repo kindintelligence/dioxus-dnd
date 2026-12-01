@@ -5,7 +5,8 @@ use std::fmt;
 use dioxus::prelude::*;
 
 use crate::core::{
-    use_dnd, ActivationPolicy, DragCompletion, Draggable, DropEffect, TouchSense, ZoneId,
+    try_use_dnd, use_draggable_attrs, ActivationPolicy, DndPayload, DragCompletion,
+    DraggableOptions, DropEffect, ElementTag, TouchSense, ZoneId,
 };
 
 /// Whether range selection replaces the current selection or adds to it.
@@ -356,7 +357,7 @@ impl<K> From<Rc<[K]>> for SelectionOrder<K> {
 /// the full selection, while dragging an unselected item picks up only itself.
 /// Sets `data-selected="true"` when selected (omitted otherwise).
 #[component]
-pub fn SelectableDraggable<K: Clone + PartialEq + 'static>(
+pub fn SelectableDraggable<K: DndPayload>(
     /// This item's key.
     item: K,
     /// Shared selection state from [`use_selection`].
@@ -373,7 +374,7 @@ pub fn SelectableDraggable<K: Clone + PartialEq + 'static>(
     /// Disables dragging when `true`.
     #[props(default)]
     disabled: bool,
-    /// Touch activation policy forwarded to [`Draggable`].
+    /// Touch activation policy forwarded to [`crate::core::Draggable`].
     #[props(default)]
     touch: TouchSense,
     /// Composable activation policy (defaults to 8 px surface distance).
@@ -382,13 +383,15 @@ pub fn SelectableDraggable<K: Clone + PartialEq + 'static>(
     /// Label for screen-reader announcements.
     #[props(default)]
     label: Option<String>,
+    /// HTML element tag to render (defaults to [`ElementTag::Div`]).
+    #[props(default)]
+    as_tag: ElementTag,
     /// Fired when the drag ends with a [`DragCompletion`].
     #[props(default)]
     on_drag_end: Option<EventHandler<DragCompletion>>,
     #[props(extends = div, extends = GlobalAttributes)] attributes: Vec<Attribute>,
     children: Element,
 ) -> Element {
-    let _ = use_dnd::<Vec<K>>(); // fail fast with a clear panic if unprovided
     let selected = selection.is_selected(&item);
     let payload = if selected {
         selection.items()
@@ -397,49 +400,130 @@ pub fn SelectableDraggable<K: Clone + PartialEq + 'static>(
     };
     let click_key = item.clone();
     let mut selection = selection;
-    // Draggable suppresses the post-drag click, so onclick won't collapse the selection.
-    let mut attributes = attributes;
-    crate::core::components::protect_attributes(&mut attributes, &["data-selected", "onclick"]);
+    let on_select_click = use_callback(move |evt: MouseEvent| {
+        if let Some(ordered) = ordered.as_deref() {
+            selection.click_in_order(click_key.clone(), evt.modifiers(), ordered);
+        } else {
+            selection.click(click_key.clone(), evt.modifiers());
+        }
+    });
 
-    rsx! {
-        div {
-            "data-selected": if selected { "true" },
-            onclick: move |evt: MouseEvent| {
-                if let Some(ordered) = ordered.as_deref() {
-                    selection.click_in_order(click_key.clone(), evt.modifiers(), ordered);
-                } else {
-                    selection.click(click_key.clone(), evt.modifiers());
-                }
-            },
-            ..attributes,
-            Draggable::<Vec<K>> {
-                payload,
-                zone,
-                effect,
-                disabled,
-                touch,
-                activation,
-                label,
-                on_drag_end,
-                div { {children} }
-            }
+    let mut drag_opts = DraggableOptions::new(payload)
+        .with_zone(zone)
+        .with_effect(effect)
+        .with_disabled(disabled)
+        .with_touch(touch)
+        .with_activation(activation)
+        .with_as_tag(as_tag)
+        .with_on_click(on_select_click);
+    if let Some(label) = label {
+        drag_opts = drag_opts.with_label(label);
+    }
+    if let Some(on_drag_end) = on_drag_end {
+        drag_opts = drag_opts.with_on_drag_end(on_drag_end);
+    }
+    let drag = use_draggable_attrs(drag_opts);
+
+    let mut attributes = attributes;
+    let custom_tabindex = crate::core::components::take_attribute(&mut attributes, "tabindex");
+    let custom_role = crate::core::components::take_attribute(&mut attributes, "role");
+    crate::core::components::protect_attributes(
+        &mut attributes,
+        &[
+            "data-selected",
+            "data-dragging",
+            "data-disabled",
+            "onmounted",
+            "onpointerdown",
+            "onpointermove",
+            "onpointerup",
+            "onpointercancel",
+            "onlostpointercapture",
+            "onpointerleave",
+            "onclick",
+            "onfocus",
+            "onblur",
+            "ontouchmove",
+            "oncontextmenu",
+            "aria-roledescription",
+            "onkeydown",
+            "onfocusout",
+        ],
+    );
+    let style = crate::core::components::merge_style_invariant_last(
+        &mut attributes,
+        drag.base_style(),
+        &[
+            "touch-action",
+            "user-select",
+            "-webkit-user-select",
+            "-webkit-touch-callout",
+        ],
+    );
+
+    let mut merged_attrs = drag.attrs_without_mounted_or_style();
+    if let Some(tabindex) = custom_tabindex {
+        if let Some(slot) = merged_attrs.iter_mut().find(|attr| attr.name == "tabindex") {
+            slot.value = tabindex;
+        } else {
+            merged_attrs.push(Attribute::new("tabindex", tabindex, None, false));
         }
     }
+    if let Some(role) = custom_role {
+        if let Some(slot) = merged_attrs.iter_mut().find(|attr| attr.name == "role") {
+            slot.value = role;
+        } else {
+            merged_attrs.push(Attribute::new("role", role, None, false));
+        }
+    }
+    if selected {
+        merged_attrs.push(Attribute::new("data-selected", "true", None, false));
+    }
+    merged_attrs.push(Attribute::new("style", style, None, false));
+    let mounted_drag = drag.clone();
+    merged_attrs.push(dioxus::html::events::onmounted(
+        move |evt: Event<dioxus::html::MountedData>| {
+            mounted_drag.on_mounted(evt.data());
+        },
+    ));
+    merged_attrs.extend(attributes);
+    merged_attrs.sort_by_key(|attr| (attr.name, attr.namespace));
+    let aux = drag.aux();
+
+    crate::core::components::render_element_tag!(as_tag, {
+        ..merged_attrs,
+        {children}
+        {aux}
+    })
 }
 
 /// A "N items" badge for the drag ghost. Render inside
-/// `DragOverlay::<Vec<K>>`; shows the size of the payload being dragged.
+/// `DragOverlay::<Vec<K>>` or `SortableOverlay::<K>`; shows the number of
+/// items carried by the active drag.
 #[component]
-pub fn SelectionCount<K: Clone + PartialEq + 'static>(
+pub fn SelectionCount<K: DndPayload>(
     /// Internal marker; never set this.
     #[props(default)]
     phantom: std::marker::PhantomData<K>,
     #[props(extends = span, extends = GlobalAttributes)] attributes: Vec<Attribute>,
 ) -> Element {
     let _ = phantom;
-    let dnd = use_dnd::<Vec<K>>();
+    let vec_dnd = try_use_dnd::<Vec<K>>();
+    let sortable_dnd = crate::sortable::try_use_sortable_dnd::<K>();
+    let n = if let Some(dnd) = vec_dnd {
+        dnd.payload().map(|p| p.len()).unwrap_or(0)
+    } else if let Some(dnd) = sortable_dnd {
+        dnd.payload().map(|p| p.count()).unwrap_or(0)
+    } else {
+        let ty = std::any::type_name::<K>();
+        panic!(
+            "SelectionCount::<{ty}>() called outside a `DndProvider<Vec<{ty}>>` or \
+             `SortableProvider<{ty}>`. Wrap this component in `DndProvider::<Vec<{ty}>> {{ ... }}` \
+             or `SortableProvider::<{ty}> {{ ... }}` — hooks run before a component's RSX returns, \
+             so render `SelectionCount` inside a child component, `DragOverlay`, or `SortableOverlay`."
+        );
+    };
     let strings = crate::core::use_dnd_strings();
-    let n = dnd.payload().map(|p| p.len()).unwrap_or(0);
     let text = (strings.selection_count)(n);
     rsx! {
         span { ..attributes, "{text}" }
@@ -503,5 +587,91 @@ mod tests {
     fn keyboard_range_reanchors_when_anchored_item_leaves_ordered() {
         let mut dom = VirtualDom::new(keyboard_range_stale_anchor_probe);
         dom.rebuild_in_place();
+    }
+
+    #[test]
+    fn selectable_draggable_as_tag_and_selection_count_in_sortable_provider() {
+        use crate::sortable::{
+            SortableGroupId, SortableOverlay, SortablePayload, SortableProvider,
+        };
+        use crate::test::{drag_sim, rerender, DragSimProbe};
+
+        #[derive(Clone, PartialEq)]
+        struct Minimal(u32);
+
+        fn sel_app() -> Element {
+            let selection = use_selection::<Minimal>();
+            rsx! {
+                crate::core::DndProvider::<Vec<Minimal>> {
+                    ul {
+                        class: "sel-ul",
+                        SelectableDraggable::<Minimal> {
+                            item: Minimal(1),
+                            selection,
+                            as_tag: ElementTag::Li,
+                            class: "sel-li",
+                            "sel"
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut sel_dom = VirtualDom::new(sel_app);
+        sel_dom.rebuild_in_place();
+        let sel_html = dioxus_ssr::render(&sel_dom);
+        assert!(
+            sel_html.contains(r#"<ul class="sel-ul"><li "#) && sel_html.contains(">sel</li></ul>"),
+            "SelectableDraggable(Li) must render a single <li> without inner divs: {sel_html}"
+        );
+        assert!(!sel_html.contains(r#"role="button""#), "{sel_html}");
+
+        const G: SortableGroupId = SortableGroupId::new(1);
+        fn sortable_count_app() -> Element {
+            rsx! {
+                SortableProvider::<u32> {
+                    DragSimProbe::<SortablePayload<u32>> {}
+                    SortableOverlay::<u32> {
+                        SelectionCount::<u32> {}
+                    }
+                }
+            }
+        }
+        let mut sdom = VirtualDom::new(sortable_count_app);
+        sdom.rebuild_in_place();
+        let mut sim = drag_sim::<SortablePayload<u32>>();
+        sim.pick_up(
+            &sdom,
+            SortablePayload::new(G, 1, 0).with_selected(vec![1, 2, 3]),
+        );
+        rerender(&mut sdom);
+        let html = dioxus_ssr::render(&sdom);
+        let expected = (crate::core::DndStrings::default().selection_count)(3);
+        assert!(html.contains(&expected), "expected {expected:?} in: {html}");
+        sim.cancel(&sdom);
+    }
+
+    #[test]
+    fn selection_count_outside_providers_panics_mentioning_both_providers() {
+        let mut dom = VirtualDom::new(|| rsx! {});
+        dom.rebuild_in_place();
+        let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            dom.in_scope(ScopeId::APP, || {
+                let _ = SelectionCount(SelectionCountProps {
+                    phantom: std::marker::PhantomData::<u32>,
+                    attributes: Vec::new(),
+                });
+            });
+        }))
+        .expect_err("SelectionCount outside any provider must panic");
+        let msg = err
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| err.downcast_ref::<&'static str>().copied())
+            .unwrap_or("");
+        assert!(
+            msg.contains("DndProvider<Vec<u32>>") && msg.contains("SortableProvider<u32>"),
+            "unexpected panic message: {msg}"
+        );
     }
 }

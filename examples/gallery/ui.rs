@@ -170,6 +170,16 @@ html.dnd-no-theme-transition *::after {
 .dnd-tree-row[data-intent="after"]::after {
   bottom: -0.75px;
 }
+.dnd-tree-row[data-intent="after"][data-target-depth="0"]::after { left: 20px; }
+.dnd-tree-row[data-intent="after"][data-target-depth="1"]::after { left: 36px; }
+.dnd-tree-row[data-intent="after"][data-target-depth="2"]::after { left: 52px; }
+.dnd-tree-row[data-intent="after"][data-target-depth="3"]::after { left: 68px; }
+.dnd-tree-row[data-intent="after"][data-target-depth="4"]::after { left: 84px; }
+.dnd-tree-row[data-intent="after"][data-target-depth="5"]::after { left: 100px; }
+.dnd-tree-row[data-rejected] {
+  background: rgba(244, 63, 94, 0.1);
+  box-shadow: inset 0 0 0 1px rgba(244, 63, 94, 0.4);
+}
 .dnd-sortable-item[data-edge] {
   position: relative;
 }

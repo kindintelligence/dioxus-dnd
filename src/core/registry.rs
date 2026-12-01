@@ -968,27 +968,34 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
             ),
             CollisionDetector::FirstMatch(strategies) => {
                 let mut local_cache = Vec::new();
+                let cache = match evaluated.as_deref_mut() {
+                    Some(list) => list,
+                    None => &mut local_cache,
+                };
+                if max_distance > 0.0 {
+                    for &strategy in &strategies {
+                        if let Some(hit) = self.resolve_builtin_strategy(
+                            strategy,
+                            query,
+                            point,
+                            active_rect,
+                            0.0,
+                            Some(cache),
+                        ) {
+                            return Some(hit);
+                        }
+                    }
+                }
                 for strategy in strategies {
-                    let hit = match evaluated.as_deref_mut() {
-                        Some(list) => self.resolve_builtin_strategy(
-                            strategy,
-                            query,
-                            point,
-                            active_rect,
-                            max_distance,
-                            Some(list),
-                        ),
-                        None => self.resolve_builtin_strategy(
-                            strategy,
-                            query,
-                            point,
-                            active_rect,
-                            max_distance,
-                            Some(&mut local_cache),
-                        ),
-                    };
-                    if hit.is_some() {
-                        return hit;
+                    if let Some(hit) = self.resolve_builtin_strategy(
+                        strategy,
+                        query,
+                        point,
+                        active_rect,
+                        max_distance,
+                        Some(cache),
+                    ) {
+                        return Some(hit);
                     }
                 }
                 None
@@ -1935,6 +1942,45 @@ mod tests {
                 vec![ZoneId::new(10)]
             );
             assert_eq!(far_observed.get(), 0);
+
+            // FirstMatch with recovery_radius > 0: strategy 2 exact hit beats strategy 1 recovery,
+            // and rejecting exact hits are cached across exact and recovery passes.
+            let mut exact_vs_rec = ZoneRegistry::<u8>::new();
+            exact_vs_rec.set_release_policy(ReleasePolicy::first_match([
+                super::CollisionStrategy::PointerWithin,
+                super::CollisionStrategy::RectIntersection,
+            ]));
+            let r_a = exact_vs_rec.register(ZoneRecord::new(ZoneId::new(1), Callback::new(|_| {})));
+            exact_vs_rec.set_rect_if_present(r_a, Rect::new(0.0, 0.0, 100.0, 100.0));
+            let r_b = exact_vs_rec.register(ZoneRecord::new(ZoneId::new(2), Callback::new(|_| {})));
+            exact_vs_rec.set_rect_if_present(r_b, Rect::new(120.0, 0.0, 100.0, 100.0));
+            let active = Some(Rect::new(103.0, 30.0, 40.0, 40.0));
+            assert_eq!(
+                exact_vs_rec.resolve(&DropQuery::new(1), Point::new(108.0, 50.0), active, 48.0),
+                Some((ZoneId::new(2), crate::core::DropEffect::Move)),
+                "exact RectIntersection hit must beat PointerWithin recovery"
+            );
+
+            // When strategy 2's exact hit rejects, fall back to strategy 1 recovery and evaluate B once.
+            let b_calls = Rc::new(Cell::new(0usize));
+            let b_observed = b_calls.clone();
+            let mut rej_b = ZoneRecord::new(ZoneId::new(2), Callback::new(|_| {}));
+            rej_b.accepts = Some(Callback::new(move |_| {
+                b_calls.set(b_calls.get() + 1);
+                false
+            }));
+            let r_b2 = exact_vs_rec.register(rej_b);
+            exact_vs_rec.set_rect_if_present(r_b2, Rect::new(120.0, 0.0, 100.0, 100.0));
+            assert_eq!(
+                exact_vs_rec.resolve(&DropQuery::new(1), Point::new(108.0, 50.0), active, 48.0),
+                Some((ZoneId::new(1), crate::core::DropEffect::Move)),
+                "rejected strategy-2 exact hit must fall back to strategy-1 recovery"
+            );
+            assert_eq!(
+                b_observed.get(),
+                1,
+                "rejected zone must only be evaluated once across exact and recovery passes"
+            );
             rsx! {}
         });
         dom.rebuild_in_place();

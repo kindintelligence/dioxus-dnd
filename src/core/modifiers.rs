@@ -124,12 +124,20 @@ impl DragModifier {
     #[must_use]
     pub fn apply(self, p: Point, ctx: &ModifierCtx) -> Point {
         match self {
-            DragModifier::RestrictToAxis(Axis::Horizontal) => {
-                Point::new(p.x, ctx.origin.map_or(0.0, |o| o.y))
-            }
-            DragModifier::RestrictToAxis(Axis::Vertical) => {
-                Point::new(ctx.origin.map_or(0.0, |o| o.x), p.y)
-            }
+            DragModifier::RestrictToAxis(Axis::Horizontal) => Point::new(
+                p.x,
+                ctx.origin
+                    .map(|o| o.y)
+                    .filter(|y| y.is_finite())
+                    .unwrap_or(0.0),
+            ),
+            DragModifier::RestrictToAxis(Axis::Vertical) => Point::new(
+                ctx.origin
+                    .map(|o| o.x)
+                    .filter(|x| x.is_finite())
+                    .unwrap_or(0.0),
+                p.y,
+            ),
             DragModifier::Snap { x, y } => Point::new(snap(p.x, x), snap(p.y, y)),
             DragModifier::KeepInside => {
                 let (Some(c), Some(e)) = (ctx.container, ctx.element) else {
@@ -242,6 +250,25 @@ mod tests {
         assert_eq!(
             DragModifier::RestrictToAxis(Axis::Vertical).apply(proposed, &ctx),
             Point::new(45.0, 240.0)
+        );
+
+        let non_finite = ModifierCtx::new().with_origin(Point::new(f64::NAN, f64::INFINITY));
+        assert_eq!(
+            DragModifier::RestrictToAxis(Axis::Horizontal).apply(proposed, &non_finite),
+            Point::new(120.0, 0.0)
+        );
+        assert_eq!(
+            DragModifier::RestrictToAxis(Axis::Vertical).apply(proposed, &non_finite),
+            Point::new(0.0, 240.0)
+        );
+        let neg_inf = ModifierCtx::new().with_origin(Point::new(f64::NEG_INFINITY, 30.0));
+        assert_eq!(
+            DragModifier::RestrictToAxis(Axis::Horizontal).apply(proposed, &neg_inf),
+            Point::new(120.0, 30.0)
+        );
+        assert_eq!(
+            DragModifier::RestrictToAxis(Axis::Vertical).apply(proposed, &neg_inf),
+            Point::new(0.0, 240.0)
         );
     }
 

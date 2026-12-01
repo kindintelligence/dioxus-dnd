@@ -295,38 +295,80 @@ pub fn apply_tree_drop<N, T>(
         return TreeDropOutcome::MissingTarget;
     };
     let old_parent = parent_of(&nodes[drag_pos]);
-    let tpos_after_remove = if target_pos > drag_pos {
-        target_pos - 1
-    } else {
-        target_pos
+    let new_parent = match event.intent {
+        DropIntent::Into => Some(effective_target),
+        DropIntent::Before | DropIntent::After => parent_of(&nodes[target_pos]),
     };
 
-    let (new_parent, insert_at) = match event.intent {
-        DropIntent::Into => {
-            let last_child_pos = nodes
-                .iter()
-                .enumerate()
-                .filter(|&(i, _)| i != drag_pos)
-                .filter(|(_, n)| parent_of(n) == Some(effective_target))
-                .map(|(i, _)| if i > drag_pos { i - 1 } else { i })
-                .last();
-            let at = match last_child_pos {
-                Some(pos) => pos + 1,
-                None => tpos_after_remove + 1,
-            };
-            (Some(effective_target), at)
+    let is_descendant_of = |candidate: NodeId, ancestor: NodeId| -> bool {
+        if candidate == ancestor {
+            return false;
         }
-        DropIntent::Before => (parent_of(&nodes[target_pos]), tpos_after_remove),
-        DropIntent::After => (parent_of(&nodes[target_pos]), tpos_after_remove + 1),
+        let mut visited = Vec::new();
+        let mut cur = lookup_parent(candidate);
+        while let Some(parent) = cur {
+            if parent == ancestor {
+                return true;
+            }
+            if visited.contains(&parent) {
+                return false;
+            }
+            visited.push(parent);
+            cur = lookup_parent(parent);
+        }
+        false
     };
 
-    if old_parent == new_parent && insert_at == drag_pos {
+    // Extract `[dragged, ...descendants]` together so subtrees move intact in DFS pre-order.
+    let mut dragged_indices = vec![drag_pos];
+    for (idx, node) in nodes.iter().enumerate() {
+        if idx != drag_pos && is_descendant_of(id_of(node), dragged) {
+            dragged_indices.push(idx);
+        }
+    }
+    let remaining_indices: Vec<usize> = (0..nodes.len())
+        .filter(|idx| !dragged_indices.contains(idx))
+        .collect();
+    let Some(rem_target_pos) = remaining_indices
+        .iter()
+        .position(|&idx| id_of(&nodes[idx]) == effective_target)
+    else {
+        return TreeDropOutcome::MissingTarget;
+    };
+
+    let insert_at = match event.intent {
+        DropIntent::Before => rem_target_pos,
+        DropIntent::After | DropIntent::Into => remaining_indices
+            .iter()
+            .enumerate()
+            .filter(|&(_, &orig_idx)| {
+                let nid = id_of(&nodes[orig_idx]);
+                nid == effective_target || is_descendant_of(nid, effective_target)
+            })
+            .map(|(rem_pos, _)| rem_pos + 1)
+            .max()
+            .unwrap_or(rem_target_pos + 1),
+    };
+
+    let mut new_order = remaining_indices;
+    new_order.splice(insert_at..insert_at, dragged_indices);
+    if old_parent == new_parent
+        && new_order
+            .iter()
+            .enumerate()
+            .all(|(pos, &orig_idx)| pos == orig_idx)
+    {
         return TreeDropOutcome::NoOp;
     }
 
-    let mut moved = nodes.remove(drag_pos);
-    set_parent(&mut moved, new_parent);
-    nodes.insert(insert_at, moved);
+    let mut slots: Vec<Option<N>> = nodes.drain(..).map(Some).collect();
+    for orig_idx in new_order {
+        let mut node = slots[orig_idx].take().expect("valid permutation index");
+        if orig_idx == drag_pos {
+            set_parent(&mut node, new_parent);
+        }
+        nodes.push(node);
+    }
     TreeDropOutcome::Applied
 }
 
@@ -434,28 +476,6 @@ fn ExpandTimer(delay: Duration, as_tag: ElementTag, on_fire: EventHandler<()>) -
     }
 }
 
-macro_rules! render_tree_tag {
-    ($as_tag:expr, { $($body:tt)* }) => {{
-        match $as_tag {
-            ElementTag::Div => rsx! { div { $($body)* } },
-            ElementTag::Span => rsx! { span { $($body)* } },
-            ElementTag::Li => rsx! { li { $($body)* } },
-            ElementTag::Ul => rsx! { ul { $($body)* } },
-            ElementTag::Ol => rsx! { ol { $($body)* } },
-            ElementTag::Tr => rsx! { tr { $($body)* } },
-            ElementTag::Tbody => rsx! { tbody { $($body)* } },
-            ElementTag::Td => rsx! { td { $($body)* } },
-            ElementTag::Section => rsx! { section { $($body)* } },
-            ElementTag::Article => rsx! { article { $($body)* } },
-            ElementTag::Aside => rsx! { aside { $($body)* } },
-            ElementTag::Main => rsx! { main { $($body)* } },
-            ElementTag::Nav => rsx! { nav { $($body)* } },
-            ElementTag::Header => rsx! { header { $($body)* } },
-            ElementTag::Footer => rsx! { footer { $($body)* } },
-        }
-    }};
-}
-
 /// Tree row drop target with `Before` / `Into` / `After` intent detection,
 /// spring-loaded folder expansion, and X-offset outdent projection.
 ///
@@ -499,6 +519,9 @@ pub fn TreeNodeTarget<T: DndPayload>(
     /// Announced to screen readers during keyboard navigation.
     #[props(default)]
     label: Option<String>,
+    /// Collision priority for overlapping or competing targets (higher wins; default `0`).
+    #[props(default)]
+    priority: i32,
     /// Semantic HTML element rendered for this tree row. Defaults to [`ElementTag::Div`].
     #[props(default)]
     as_tag: ElementTag,
@@ -510,6 +533,7 @@ pub fn TreeNodeTarget<T: DndPayload>(
     let registry = use_zone_registry::<T>();
     let rect_refresh = try_use_rect_refresh();
     let mut expanded_for = use_signal(|| Option::<NodeId>::None);
+    let mut pending_refresh = use_signal(|| false);
 
     let zone_id = use_zone_id();
     let parent = use_parent_zone();
@@ -549,7 +573,13 @@ pub fn TreeNodeTarget<T: DndPayload>(
         {
             let target_depth = if o.mode.is_pointer() {
                 depth.zip(indent_width).and_then(|(row_depth, width)| {
-                    target_depth_from_offset(o.element.x, row_depth, width, intent)
+                    let x_from_start = match (registry.direction(), measured_rect) {
+                        (crate::core::Direction::Rtl, Some(r)) if r.width.is_finite() => {
+                            r.width - o.element.x
+                        }
+                        _ => o.element.x,
+                    };
+                    target_depth_from_offset(x_from_start, row_depth, width, intent)
                 })
             } else {
                 None
@@ -562,14 +592,17 @@ pub fn TreeNodeTarget<T: DndPayload>(
         accepts_query: accepts.is_some().then_some(registered_accepts_query),
         ..Default::default()
     };
-    let registration = crate::core::hooks::use_registered_zone(
+    let registration = crate::core::hooks::use_registered_zone_args(
         registry,
-        zone_id,
-        parent,
-        label,
-        registered_drop,
-        None,
-        policy,
+        crate::core::hooks::RegisteredZoneArgs {
+            zone_id,
+            parent,
+            label,
+            priority,
+            on_drop: registered_drop,
+            accepts: None,
+            policy,
+        },
     );
 
     let dragging = dnd.dragging();
@@ -587,8 +620,13 @@ pub fn TreeNodeTarget<T: DndPayload>(
         let height = effective_row_height(Some(r), row_height);
         let payload = dnd.payload()?;
         let intent = resolve_drop_intent(pointer.y - r.y, height, true, mode, &payload, accepts)?;
+        let x_from_start = if registry.direction() == crate::core::Direction::Rtl {
+            r.width - (pointer.x - r.x)
+        } else {
+            pointer.x - r.x
+        };
         let target_depth = depth.zip(indent_width).and_then(|(row_depth, width)| {
-            target_depth_from_offset(pointer.x - r.x, row_depth, width, intent)
+            target_depth_from_offset(x_from_start, row_depth, width, intent)
         });
         Some((intent, target_depth))
     })();
@@ -629,6 +667,18 @@ pub fn TreeNodeTarget<T: DndPayload>(
         if !already_expanded {
             expanded_for.set(Some(node));
             handler.call(node);
+            if rect_refresh.is_some() {
+                pending_refresh.set(true);
+            }
+        }
+    }));
+
+    // Defer `RectRefresh` to the post-render effect so newly revealed children
+    // mount before their client rects are measured.
+    let pending_rect_refresh = pending_refresh();
+    use_effect(use_reactive!(|(pending_rect_refresh)| {
+        if pending_rect_refresh {
+            pending_refresh.set(false);
             if let Some(refresh) = rect_refresh {
                 refresh.refresh_all();
             }
@@ -640,7 +690,7 @@ pub fn TreeNodeTarget<T: DndPayload>(
             return false;
         }
         let over = match joined {
-            Some(j) => j.is_over(zone_id),
+            Some(j) => j.world.over_location_peek() == Some(j.location(zone_id)),
             None => dnd.over_peek() == Some(zone_id),
         };
         if !over {
@@ -682,6 +732,7 @@ pub fn TreeNodeTarget<T: DndPayload>(
         ],
     );
     let content = rsx! {
+        {children}
         if let Some(delay) = timer_delay {
             ExpandTimer {
                 delay,
@@ -696,24 +747,26 @@ pub fn TreeNodeTarget<T: DndPayload>(
                     }
                     expanded_for.set(Some(node));
                     handler.call(node);
-                    if let Some(refresh) = rect_refresh {
-                        refresh.refresh_all();
+                    if rect_refresh.is_some() {
+                        pending_refresh.set(true);
                     }
                 },
             }
         }
-        {children}
     };
-    render_tree_tag!(as_tag, {
+    crate::core::components::render_element_tag!(
+        as_tag,
         "data-intent": intent_str,
         "data-rejected": if is_rejected { "true" },
         "data-target-depth": target_depth_str,
         onmounted: move |evt: Event<MountedData>| {
-            crate::core::hooks::mount_and_measure_zone(registry, registration, evt.data());
+            if let Ok(reg) = registration.try_read() {
+                crate::core::hooks::mount_and_measure_zone(registry, *reg, evt.data());
+            }
         },
         ..attributes,
         {content}
-    })
+    )
 }
 
 #[cfg(test)]
@@ -1229,7 +1282,7 @@ mod tests {
             test_node(6, None),
         ];
 
-        // Outdent node 3 from depth 2 to depth 1 (lands after node 2, parent 1).
+        // Outdent node 3 from depth 2 to depth 1 (lands after node 2's subtree [2, 4], parent 1).
         let mut nodes = base.clone();
         let ev = TreeDropEvent::new(3, NodeId(4), DropIntent::After).with_target_depth(Some(1));
         assert_eq!(run_apply(&mut nodes, &ev), TreeDropOutcome::Applied);
@@ -1238,14 +1291,14 @@ mod tests {
             vec![
                 test_node(1, None),
                 test_node(2, Some(1)),
-                test_node(3, Some(1)),
                 test_node(4, Some(2)),
+                test_node(3, Some(1)),
                 test_node(5, Some(1)),
                 test_node(6, None),
             ]
         );
 
-        // Outdent node 3 from depth 2 to depth 0 (lands after node 1 at root).
+        // Outdent node 3 from depth 2 to depth 0 (lands after node 1's subtree at root).
         let mut nodes = base.clone();
         let ev = TreeDropEvent::new(3, NodeId(4), DropIntent::After).with_target_depth(Some(0));
         assert_eq!(run_apply(&mut nodes, &ev), TreeDropOutcome::Applied);
@@ -1253,15 +1306,15 @@ mod tests {
             nodes,
             vec![
                 test_node(1, None),
-                test_node(3, None),
                 test_node(2, Some(1)),
                 test_node(4, Some(2)),
                 test_node(5, Some(1)),
+                test_node(3, None),
                 test_node(6, None),
             ]
         );
 
-        // Outdenting a folder (2) onto its own descendant (4) at depth 0 lifts 2 to root after 1.
+        // Outdenting a folder (2) onto its own descendant (4) at depth 0 lifts subtree [2, 3, 4] to root after 1's subtree.
         let mut nodes = base.clone();
         let ev = TreeDropEvent::new(2, NodeId(4), DropIntent::After).with_target_depth(Some(0));
         assert_eq!(run_apply(&mut nodes, &ev), TreeDropOutcome::Applied);
@@ -1269,10 +1322,10 @@ mod tests {
             nodes,
             vec![
                 test_node(1, None),
+                test_node(5, Some(1)),
                 test_node(2, None),
                 test_node(3, Some(2)),
                 test_node(4, Some(2)),
-                test_node(5, Some(1)),
                 test_node(6, None),
             ]
         );
@@ -1536,8 +1589,8 @@ mod tests {
         flush_effects(&mut dom);
         let tr_html = dioxus_ssr::render(&dom);
         assert!(
-            tr_html.contains(r#"<tr data-intent="into"><td "#),
-            "ElementTag::Tr must place its spring-load sentinel inside a valid <td>: {tr_html}"
+            tr_html.contains(r#"<tr data-intent="into"><td>table-folder</td><td "#),
+            "ElementTag::Tr must place its spring-load sentinel inside a valid <td> after children: {tr_html}"
         );
         assert!(
             tr_html.contains("animation: dnd-tree-expand 350ms linear forwards;"),

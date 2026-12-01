@@ -9,7 +9,7 @@ use dioxus::html::MountedData;
 use dioxus::prelude::*;
 
 use crate::a11y::use_reduced_motion_css;
-use crate::core::{platform, Easing, Point, Rect};
+use crate::core::{platform, Easing, ElementTag, Point, Rect};
 
 /// Fallback-only FLIP phase; the `web` path runs the sequence synchronously on the DOM.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -150,6 +150,9 @@ pub fn FlipItem(
     /// CSS easing function (defaults to [`Easing::Ease`]).
     #[props(default, into)]
     easing: Easing,
+    /// HTML element tag to render (defaults to [`ElementTag::Div`]).
+    #[props(default)]
+    as_tag: ElementTag,
     #[props(extends = div, extends = GlobalAttributes)] attributes: Vec<Attribute>,
     children: Element,
 ) -> Element {
@@ -277,84 +280,134 @@ pub fn FlipItem(
     let style = compose_flip_style(&caller_style, &functional_style);
     let reduced_motion_css = use_reduced_motion_css();
 
+    let mut merged_attrs = Vec::with_capacity(attributes.len() + 4);
+    merged_attrs.push(Attribute::new("style", style, None, false));
+    merged_attrs.push(Attribute::new(
+        "data-dnd-motion",
+        AttributeValue::Bool(true),
+        None,
+        false,
+    ));
+    merged_attrs.push(dioxus::html::events::onmounted(
+        move |evt: Event<MountedData>| {
+            let data = evt.data();
+            let mut mounted = mounted;
+            mounted.set(Some(data.clone()));
+            if prev.peek().is_some() {
+                return;
+            }
+            if let Some(rect) = platform::flip_rect(&data) {
+                prev.set(Some(rect));
+                return;
+            }
+            measurement_generation += 1;
+            let generation = *measurement_generation.peek();
+            let mut prev = prev;
+            spawn(async move {
+                if let Ok(r) = data.get_client_rect().await {
+                    if *measurement_generation.peek() != generation || prev.peek().is_some() {
+                        return;
+                    }
+                    prev.set(Some(Rect::new(
+                        r.origin.x,
+                        r.origin.y,
+                        r.size.width,
+                        r.size.height,
+                    )));
+                }
+            });
+        },
+    ));
+    merged_attrs.push(dioxus::html::events::onresize(
+        move |evt: Event<ResizeData>| {
+            if !matches!(*phase.peek(), FlipPhase::Rest) {
+                return;
+            }
+            let Some(m) = mounted.peek().clone() else {
+                return;
+            };
+            let ever_bumped = *has_epoch_bumped.peek();
+            if let Some(measured) = platform::flip_rect(&m) {
+                if !ever_bumped || size_changed(*prev.peek(), measured.width, measured.height) {
+                    prev.set(Some(measured));
+                }
+                return;
+            }
+            let should_refresh = !ever_bumped
+                || evt
+                    .data()
+                    .get_border_box_size()
+                    .ok()
+                    .is_none_or(|size| size_changed(*prev.peek(), size.width, size.height));
+            if !should_refresh {
+                return;
+            }
+            measurement_generation += 1;
+            let generation = *measurement_generation.peek();
+            let mut prev = prev;
+            spawn(async move {
+                if let Ok(r) = m.get_client_rect().await {
+                    if *measurement_generation.peek() != generation
+                        || !matches!(*phase.peek(), FlipPhase::Rest)
+                    {
+                        return;
+                    }
+                    prev.set(Some(Rect::new(
+                        r.origin.x,
+                        r.origin.y,
+                        r.size.width,
+                        r.size.height,
+                    )));
+                }
+            });
+        },
+    ));
+    merged_attrs.extend(attributes);
+    merged_attrs.sort_by_key(|attr| (attr.name, attr.namespace));
+
+    let (before_css, inside_css, after_css) = match (as_tag, reduced_motion_css) {
+        (_, None) => (None, None, None),
+        (ElementTag::Li, Some(css)) => (None, Some(css), None),
+        (ElementTag::Tr, Some(css)) => (
+            None,
+            Some(rsx! {
+                td {
+                    style: "position: absolute; width: 0; height: 0; padding: 0; border: 0; overflow: hidden;",
+                    aria_hidden: true,
+                    {css}
+                }
+            }),
+            None,
+        ),
+        (ElementTag::Tbody, Some(css)) => (
+            None,
+            None,
+            Some(rsx! {
+                tfoot {
+                    aria_hidden: true,
+                    style: "position: absolute; width: 0; height: 0; border: 0; padding: 0; margin: 0;",
+                    tr {
+                        td {
+                            style: "padding: 0; border: 0;",
+                            {css}
+                        }
+                    }
+                }
+            }),
+        ),
+        (_, Some(css)) => (Some(css), None, None),
+    };
+
+    let item = crate::core::components::render_element_tag!(as_tag, {
+        ..merged_attrs,
+        {children}
+        {inside_css}
+    });
+
     rsx! {
-        {reduced_motion_css}
-        div {
-            style: "{style}",
-            "data-dnd-motion": true,
-            onmounted: move |evt: Event<MountedData>| {
-                let data = evt.data();
-                let mut mounted = mounted;
-                mounted.set(Some(data.clone()));
-                if prev.peek().is_some() {
-                    return;
-                }
-                if let Some(rect) = platform::flip_rect(&data) {
-                    prev.set(Some(rect));
-                    return;
-                }
-                measurement_generation += 1;
-                let generation = *measurement_generation.peek();
-                let mut prev = prev;
-                spawn(async move {
-                    if let Ok(r) = data.get_client_rect().await {
-                        if *measurement_generation.peek() != generation || prev.peek().is_some() {
-                            return;
-                        }
-                        prev.set(Some(Rect::new(
-                            r.origin.x,
-                            r.origin.y,
-                            r.size.width,
-                            r.size.height,
-                        )));
-                    }
-                });
-            },
-            onresize: move |evt: Event<ResizeData>| {
-                if !matches!(*phase.peek(), FlipPhase::Rest) {
-                    return;
-                }
-                let Some(m) = mounted.peek().clone() else {
-                    return;
-                };
-                let ever_bumped = *has_epoch_bumped.peek();
-                if let Some(measured) = platform::flip_rect(&m) {
-                    if !ever_bumped || size_changed(*prev.peek(), measured.width, measured.height) {
-                        prev.set(Some(measured));
-                    }
-                    return;
-                }
-                let should_refresh = !ever_bumped
-                    || evt
-                        .data()
-                        .get_border_box_size()
-                        .ok()
-                        .is_none_or(|size| size_changed(*prev.peek(), size.width, size.height));
-                if !should_refresh {
-                    return;
-                }
-                measurement_generation += 1;
-                let generation = *measurement_generation.peek();
-                let mut prev = prev;
-                spawn(async move {
-                    if let Ok(r) = m.get_client_rect().await {
-                        if *measurement_generation.peek() != generation
-                            || !matches!(*phase.peek(), FlipPhase::Rest)
-                        {
-                            return;
-                        }
-                        prev.set(Some(Rect::new(
-                            r.origin.x,
-                            r.origin.y,
-                            r.size.width,
-                            r.size.height,
-                        )));
-                    }
-                });
-            },
-            ..attributes,
-            {children}
-        }
+        {before_css}
+        {item}
+        {after_css}
     }
 }
 
@@ -505,5 +558,46 @@ mod tests {
         let styled = Some(Rect::new(0.0, 46.0, 218.67, 38.0));
         assert!(!size_changed(styled, 218.8, 38.1));
         assert!(size_changed(styled, 332.0, 38.0));
+    }
+
+    #[test]
+    fn flip_item_as_tag_renders_semantic_list_and_table_rows() {
+        fn app() -> Element {
+            rsx! {
+                crate::core::DndProvider::<u32> {
+                    ul {
+                        class: "flip-ul",
+                        FlipItem {
+                            epoch: 0,
+                            as_tag: ElementTag::Li,
+                            class: "flip-li",
+                            "row"
+                        }
+                    }
+                    table {
+                        tbody {
+                            FlipItem {
+                                epoch: 0,
+                                as_tag: ElementTag::Tr,
+                                class: "flip-tr",
+                                td { "cell" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(
+            html.contains(r#"<ul class="flip-ul"><li "#) && html.contains(">row</li></ul>"),
+            "FlipItem(Li) must render directly inside <ul>: {html}"
+        );
+        assert!(
+            html.contains(r#"<tbody><tr "#) && html.contains("<td>cell</td></tr></tbody>"),
+            "FlipItem(Tr) must render directly inside <tbody>: {html}"
+        );
     }
 }

@@ -12,7 +12,7 @@ use super::registry::{
     RectRefresh, RefreshThunkId, ZonePolicy, ZoneRecord, ZoneRegistration, ZoneRegistry,
 };
 use super::state::{DndContext, DragPhase, DragState};
-use super::types::{DropEffect, DropOutcome, Point, Rect, ZoneId};
+use super::types::{DndPayload, DropEffect, DropOutcome, Point, Rect, ZoneId};
 use super::world::{use_joined_window, DndWorld, JoinedWindow, WindowGeometry, WorldMembership};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -326,41 +326,6 @@ pub(crate) fn zone_pointer_peek<T: Clone + 'static>(
         .unwrap_or_else(|| dnd.pointer_peek())
 }
 
-/// Register a zone in `registry`, unregister on unmount, and keep `label`,
-/// `parent`, `accepts`, and `policy` synchronized across renders.
-pub(crate) fn use_registered_zone<T: Clone + PartialEq + 'static>(
-    mut registry: ZoneRegistry<T>,
-    zone_id: ZoneId,
-    parent: Option<ZoneId>,
-    label: Option<String>,
-    on_drop: Callback<DropOutcome<T>>,
-    accepts: Option<Callback<T, bool>>,
-    policy: ZonePolicy<T>,
-) -> ZoneRegistration {
-    let registered_label = label.clone();
-    let initial_policy = policy.clone();
-    let registration = use_hook(move || {
-        let mut record = ZoneRecord::new(zone_id, on_drop);
-        record.parent = parent;
-        record.label = registered_label;
-        record.accepts = accepts;
-        registry.register_with_policy(record, initial_policy)
-    });
-    use_drop(move || {
-        registry.unregister_registration(registration);
-    });
-    use_effect(use_reactive!(|(label)| {
-        registry.sync_label_registration(registration, label);
-    }));
-    use_effect(use_reactive!(|(parent)| {
-        registry.sync_parent(registration, parent);
-    }));
-    use_effect(use_reactive!(|(accepts, policy)| {
-        registry.sync_policy(registration, accepts, policy);
-    }));
-    registration
-}
-
 pub(crate) struct RegisteredZoneArgs<T: Clone + 'static> {
     pub(crate) zone_id: ZoneId,
     pub(crate) parent: Option<ZoneId>,
@@ -608,6 +573,8 @@ pub struct BridgeWorld {
     pub active: bool,
     /// That drag currently hovers this zone.
     pub over: bool,
+    /// A rejecting drag of this world's payload currently hovers this zone.
+    pub rejected: bool,
 }
 
 struct BridgeWorldRegistration {
@@ -617,19 +584,20 @@ struct BridgeWorldRegistration {
     writer: BridgeGeometryRegistration,
 }
 
-/// Register `zone_id` in `T`'s payload world and return its live state.
-/// Call once per coexisting payload type with the same id and [`BridgeGeometry`].
+/// Register `zone_id` in `T`'s payload world with collision `priority` and
+/// return its live state.
 ///
-/// # Panics
-/// Panics if no ancestor provided a `DndProvider<T>`.
+/// Public only for `bridge_drop_zone!` expansions in downstream crates.
+#[doc(hidden)]
 #[must_use]
-pub fn use_bridge_world<T: Clone + PartialEq + 'static>(
+pub fn use_bridge_world_with_priority<T: DndPayload>(
     zone_id: ZoneId,
     parent: Option<ZoneId>,
     label: Option<String>,
     accepts: Option<Callback<T, bool>>,
     on_drop: EventHandler<DropOutcome<T>>,
     geometry: BridgeGeometry,
+    priority: i32,
 ) -> BridgeWorld {
     let dnd = use_dnd::<T>();
     let joined = use_joined_window::<T>();
@@ -648,6 +616,7 @@ pub fn use_bridge_world<T: Clone + PartialEq + 'static>(
         let mut record = ZoneRecord::new(zone_id, on_drop);
         record.parent = parent;
         record.label = initial_label;
+        record.priority = priority;
         record.accepts = Some(registered_accepts);
         let registration = reg.register(record);
         let writer = initial_geometry.register(reg, registration);
@@ -659,7 +628,13 @@ pub fn use_bridge_world<T: Clone + PartialEq + 'static>(
         })))
     });
     let effect_registrations = registrations.clone();
-    use_effect(use_reactive!(|(zone_id, parent, label, geometry)| {
+    use_effect(use_reactive!(|(
+        zone_id,
+        parent,
+        label,
+        priority,
+        geometry,
+    )| {
         let existing = effect_registrations
             .borrow()
             .as_ref()
@@ -668,6 +643,7 @@ pub fn use_bridge_world<T: Clone + PartialEq + 'static>(
             if current_id == zone_id {
                 reg.sync_parent(registration, parent);
                 reg.sync_label_registration(registration, label);
+                reg.sync_priority(registration, priority);
                 if current_geometry != geometry {
                     let new_writer = geometry.register(reg, registration);
                     let old_writer = effect_registrations.borrow_mut().as_mut().map(|entry| {
@@ -687,6 +663,7 @@ pub fn use_bridge_world<T: Clone + PartialEq + 'static>(
         let mut record = ZoneRecord::new(zone_id, on_drop);
         record.parent = parent;
         record.label = label;
+        record.priority = priority;
         record.accepts = Some(registered_accepts);
         let registration = reg.register(record);
         let writer = geometry.register(reg, registration);
@@ -711,10 +688,30 @@ pub fn use_bridge_world<T: Clone + PartialEq + 'static>(
             Some(p) => accepts.map(|cb| cb.call(p)).unwrap_or(true),
             None => false,
         };
+    // Gate rejected check on `!acceptable` so idle/accepting bridge zones never subscribe to `rejected_over`.
+    let rejected = dragging && !acceptable && is_zone_rejected(&dnd, joined, zone_id);
     BridgeWorld {
         active: acceptable,
         over: acceptable && is_zone_over(&dnd, joined, zone_id),
+        rejected,
     }
+}
+
+/// Register `zone_id` in `T`'s payload world and return its live state.
+/// Call once per coexisting payload type with the same id and [`BridgeGeometry`].
+///
+/// # Panics
+/// Panics if no ancestor provided a `DndProvider<T>`.
+#[must_use]
+pub fn use_bridge_world<T: DndPayload>(
+    zone_id: ZoneId,
+    parent: Option<ZoneId>,
+    label: Option<String>,
+    accepts: Option<Callback<T, bool>>,
+    on_drop: EventHandler<DropOutcome<T>>,
+    geometry: BridgeGeometry,
+) -> BridgeWorld {
+    use_bridge_world_with_priority(zone_id, parent, label, accepts, on_drop, geometry, 0)
 }
 
 /// Client (viewport) coordinates of a native `DragEvent` (used by OS-boundary

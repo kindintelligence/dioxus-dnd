@@ -36,12 +36,15 @@ fn StandupAgenda() -> Element {
 ## `BridgeDropZone`
 
 Registers one shared `ZoneId` in both `DndProvider<A>` and `DndProvider<B>` (panics without both
-ancestors). Renders a wrapper `div` and forwards arbitrary attributes.
+ancestors). Renders a wrapper element (defaults to `div`; customize via `as_tag: ElementTag`) and
+forwards arbitrary attributes.
 
 | Prop | Type | Default | Purpose |
 |---|---|---|---|
 | `id` | `Option<ZoneId>` | auto | Stable identity shared across both worlds. |
 | `label` | `Option<String>` | `None` | Screen-reader name for both worlds; synced on change. |
+| `priority` | `i32` | `0` | Collision priority for overlapping or competing zones across both worlds (higher wins). |
+| `as_tag` | `ElementTag` | `Div` | Semantic HTML element rendered for the wrapper (e.g. `ElementTag::Section`, `ElementTag::Li`). |
 | `accepts_a` / `accepts_b` | `Option<Callback<A \| B, bool>>` | accept all | Per-world acceptance filter (`false` rejects). |
 | `on_drop_a` / `on_drop_b` | `EventHandler<DropOutcome<A \| B>>` | required | Per-world typed drop callback. |
 
@@ -49,7 +52,8 @@ Data attributes (ORed across worlds after each world's `accepts` check; follow p
 keyboard drags; use `use_bridge_world` for per-world styling):
 
 - `data-active`: an acceptable drag from either world is in flight anywhere.
-- `data-over`: that drag hovers this zone.
+- `data-over`: an acceptable drag from either world hovers this zone.
+- `data-rejected`: hovered by a drag rejected by a world's `accepts` filter (omitted otherwise).
 
 Behavior: one mount measurement fans into both registries (works mid-drag); provides `ParentZone`
 once so nested `DropZone`s of either type ascend correctly; reachable by keyboard drags from both
@@ -85,10 +89,10 @@ dioxus_dnd::bridge_drop_zone!(
 
 Each row `(Type, accepts_prop, on_drop_prop)` (trailing comma allowed) adds
 `accepts_prop: Option<Callback<Type, bool>>` (default accept all) and
-`on_drop_prop: EventHandler<DropOutcome<Type>>` (required), alongside `id: Option<ZoneId>` (auto)
-and `label: Option<String>` (`None`). Generated components match `BridgeDropZone` (wrapper `div`,
-attribute forwarding, `ParentZone`, single-read geometry fan-out, ORed `data-active`/`data-over`,
-no `edge` prop).
+`on_drop_prop: EventHandler<DropOutcome<Type>>` (required), alongside `id: Option<ZoneId>` (auto),
+`label: Option<String>` (`None`), `priority: i32` (`0`), and `as_tag: ElementTag` (`Div`).
+Generated components match `BridgeDropZone` (semantic wrapper, attribute forwarding, `ParentZone`,
+single-read geometry fan-out, ORed `data-active` / `data-over` / `data-rejected`, no `edge` prop).
 
 ## `use_bridge_world`, `BridgeGeometry`, and `BridgeWorld`
 
@@ -99,7 +103,7 @@ hover, and delivers outcomes with `edge: None`.
 Signature:
 
 ```text
-use_bridge_world<T: Clone + PartialEq + 'static>(
+use_bridge_world<T: DndPayload>(
     zone_id: ZoneId,
     parent: Option<ZoneId>,
     label: Option<String>,
@@ -112,10 +116,14 @@ use_bridge_world<T: Clone + PartialEq + 'static>(
 - `zone_id`: shared `ZoneId` passed to every world (`use_zone_id()`).
 - `parent`: enclosing zone for keyboard hierarchy (`try_use_context::<ParentZone>().map(|p| p.0)`).
 - `geometry`: `BridgeGeometry` created once via `use_hook(BridgeGeometry::default)` and cloned into
-  each `use_bridge_world` call. Methods: `set_mounted(&self, &Rc<MountedData>)` and
+  each `use_bridge_world` call. Methods: `mount_and_measure(&self, Rc<MountedData>)` records the
+  mounted handle across every joined registry and spawns an initial `get_client_rect` read (so
+  mid-drag mounts become hit-testable immediately); `set_mounted(&self, &Rc<MountedData>)` and
   `set_rect_if_present(&self, Rect)` fan one DOM observation into all joined registries.
   `Rc`-shared; `PartialEq` compares fan-out identity; `Debug` reports joined world count.
-- Returns `BridgeWorld` (`Copy`): `{ active: bool, over: bool }` (acceptance-filtered per world).
+- Returns `BridgeWorld` (`Copy`): `{ active: bool, over: bool, rejected: bool }`
+  (acceptance-filtered per world; `rejected` is `true` while hovered by a drag that fails `accepts`
+  or has `DropEffect::None`).
 
 ```rust,no_run
 use dioxus::prelude::*;
@@ -145,7 +153,8 @@ fn CustomBridge(
         div {
             "data-active": (a.active || b.active).then_some("true"),
             "data-over": (a.over || b.over).then_some("true"),
-            onmounted: move |evt| { geom.set_mounted(&evt.data()); },
+            "data-rejected": (a.rejected || b.rejected).then_some("true"),
+            onmounted: move |evt| { geom.mount_and_measure(evt.data()); },
             "Drop here"
         }
     }

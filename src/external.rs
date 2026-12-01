@@ -5,6 +5,8 @@ use std::fmt;
 use dioxus::html::{FileData, HasFileData};
 use dioxus::prelude::*;
 
+#[cfg(feature = "serde")]
+use crate::core::DndPayload;
 use crate::core::{client_point, element_point, Point};
 use crate::files::update_hover_depth;
 
@@ -354,7 +356,7 @@ impl<T> TypedDrop<T> {
 /// are ignored; decode failures fire `on_invalid`.
 #[cfg(feature = "serde")]
 #[component]
-pub fn TypedDropZone<T: serde::de::DeserializeOwned + Clone + PartialEq + 'static>(
+pub fn TypedDropZone<T: serde::de::DeserializeOwned + DndPayload>(
     /// Fired with the decoded payload on a successful typed drop.
     on_drop: EventHandler<TypedDrop<T>>,
     /// Fired when a drop carried a [`typed::MIME`] entry that failed to

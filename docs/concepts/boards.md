@@ -84,7 +84,7 @@ fn Board() -> Element {
   the gap between cards, and suppress lines on the active card with `:not([data-dragging="true"])`.
 - **Handles:** Pass `activation: ActivationPolicy::handle(ActivationConstraint::Distance(4.0))` on
   `SortableGroup` and render `SortableHandle` inside each card.
-- **Ghost & settle:** Render `SortableOverlay::<K> { settle: SettleConfig::default(), render }` —
+- **Ghost & settle:** Render `SortableOverlay::<K> { settle: SettleConfig::default(), render }` -
   `SortableItem` automatically hides and retargets drop-settle with no manual `SettleSlot`.
 
 ## Gotchas

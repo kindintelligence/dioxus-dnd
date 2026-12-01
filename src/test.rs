@@ -16,8 +16,8 @@ use crate::core::monitor::CancelReason;
 use crate::core::world::{JoinedWindow, WorldMembership};
 use crate::core::{
     use_dnd, use_dnd_strings, use_zone_registry, DndContext, DndPayload, DndStrings,
-    DragCompletion, DragId, DragMode, DragStart, DropEffect, Point, Rect, Size, Step, WindowKey,
-    ZoneId, ZoneRegistry,
+    DragCompletion, DragMode, DragStart, DropEffect, Point, Rect, Size, Step, WindowKey, ZoneId,
+    ZoneRegistry,
 };
 use crate::sortable::{checked_sort_event, SortSimRegistry};
 
@@ -304,12 +304,10 @@ impl<T: DndPayload> DragSim<T> {
         let mut dnd = self.dnd;
         let membership = self.membership;
         dom.in_runtime(|| {
-            let session = dnd.start_tracked(
-                payload,
-                from,
-                Point::default(),
-                Point::default(),
-                DropEffect::Move,
+            let session = dnd.start_tracked_generated(
+                DragStart::new(payload, Point::default())
+                    .with_source(from)
+                    .with_effect(DropEffect::Move),
                 self.completion,
             );
             // Mirrors gesture: anchor world drags to this window.
@@ -394,6 +392,7 @@ impl<T: DndPayload> DragSim<T> {
                         })
                         .is_some();
                     if !delivered {
+                        rec.registry.warn_if_unmounted("cancelled with NoTarget");
                         j.world.finish_active(
                             session,
                             DragCompletion::Cancelled(CancelReason::NoTarget),
@@ -442,6 +441,7 @@ impl<T: DndPayload> DragSim<T> {
                 })
                 .is_some();
             if !delivered {
+                registry.warn_if_unmounted("cancelled with NoTarget");
                 match membership {
                     Some(j) => j
                         .world
@@ -496,22 +496,31 @@ impl<T: DndPayload> DragSim<T> {
         from: Option<ZoneId>,
         label: Option<&str>,
     ) {
+        self.pick_up_keyboard_as(dom, payload, from, DropEffect::Move, label);
+    }
+
+    /// Begin a keyboard drag (`DragMode::Keyboard`) carrying `payload` with an
+    /// explicit [`DropEffect`], reporting `from` as the source zone and
+    /// announcing `label` (or [`DndStrings::item`] when `None`).
+    pub fn pick_up_keyboard_as(
+        &mut self,
+        dom: &VirtualDom,
+        payload: T,
+        from: Option<ZoneId>,
+        effect: DropEffect,
+        label: Option<&str>,
+    ) {
         let mut dnd = self.dnd;
         let membership = self.membership;
         dom.in_runtime(|| {
-            let drag_id = DragId::auto();
-            let id = dnd.start_tracked_with_metadata(
-                drag_id,
+            let id = dnd.start_tracked_generated(
                 DragStart::new(payload, Point::default())
                     .with_source(from)
-                    .with_effect(DropEffect::Move)
+                    .with_effect(effect)
                     .with_mode(DragMode::Keyboard),
                 self.completion,
             );
-            if !dnd.is_session(id)
-                || !dnd.dragging_peek()
-                || dnd.drag_id_peek() != Some(drag_id)
-                || dnd.mode_peek() != DragMode::Keyboard
+            if !dnd.is_session(id) || !dnd.dragging_peek() || dnd.mode_peek() != DragMode::Keyboard
             {
                 return;
             }
@@ -703,6 +712,16 @@ impl<T: DndPayload> DragSim<T> {
             let strings = self.strings();
             dnd.announce((strings.cancelled)());
         });
+    }
+
+    /// Claim a pending keyboard focus-restoration request matching `payload`.
+    /// Returns `true` on the first matching claim and consumes the request.
+    #[must_use]
+    pub fn claim_refocus(&mut self, dom: &VirtualDom, payload: &T) -> bool {
+        dom.in_runtime(|| {
+            let mut dnd = self.dnd;
+            dnd.claim_refocus(payload)
+        })
     }
 
     /// Exactly-once source completion results observed by the simulated source.

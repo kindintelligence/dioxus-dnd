@@ -19,10 +19,10 @@ the [gallery](https://kindintelligence.github.io/dioxus-dnd/).
 | `data-drop-target` | `SortableList` / `SortableGrid` item wrappers | hovered as the drop slot |
 | `data-over` | `DropZone`, `SortableGroup`, `SortableItem`, `BridgeDropZone`, `CanvasDropZone`, `FileDropZone`, `ExternalDropZone`, `TypedDropZone` | a (compatible) drag hovers the zone (highlight it) |
 | `data-active` | `DropZone`, `SortableGroup`, `SortableItem`, `BridgeDropZone`, `CanvasDropZone` | a compatible drag is in flight anywhere (reveal your targets) |
-| `data-rejected` | `DropZone`, `CanvasDropZone`, `SortableGroup`, `SortableItem`, `TreeNodeTarget` | hovered by a drag that the target rejects (failed `accepts`, `accepts_query`, or `allowed_effects`) |
+| `data-rejected` | `DropZone`, `BridgeDropZone`, `CanvasDropZone`, `SortableGroup`, `SortableItem`, `TreeNodeTarget` | hovered by a drag that the target rejects (failed `accepts`, `accepts_query`, or `allowed_effects`) |
 | `data-edge` | `DropZone` with `edge` set, `SortableItem` | an acceptable pointer drag hovers; valued `"top" \| "right" \| "bottom" \| "left"` |
 | `data-intent` | `TreeNodeTarget` | hovered over an accepted band; valued `"before" \| "after" \| "into"` |
-| `data-target-depth` | `TreeNodeTarget` with `depth` and `indent_width` | hovered during a pointer drag; valued `"<n>"` (projected nesting level) |
+| `data-target-depth` | `TreeNodeTarget` with `depth` and `indent_width > 0` | hovered over an accepted band during a pointer drag; valued `"<n>"` (projected nesting level) |
 | `data-selected` | `SelectableDraggable`, `SortableItem` with `selection` | the item is selected |
 | `data-settling` | `DragOverlay`, `SortableOverlay`, `SettleSlot`, `SortableItem` | a drop-settle glide is in progress (ghost gliding or landing slot held hidden) |
 | `data-disabled` | `Draggable`, `SortableItem`, `FileDropZone`, `ExternalDragSource`, `TypedDragSource` | `disabled` is set |
@@ -31,10 +31,17 @@ the [gallery](https://kindintelligence.github.io/dioxus-dnd/).
 | `data-sortable-item` | `SortableItem` | always - marks a single-element stable-ID sortable item |
 | `data-reorder` | `ReorderButtons` child `<button>` elements | always - valued `"up" \| "down"` |
 | `data-sort-handle` | the grip inside `SortableList` rows under `DragHandleMode::Grip` | always - it marks the grip element rather than tracking state |
+| `data-sort-content` | content wrapper inside `SortableList` rows under `DragHandleMode::Grip` (non-`<tr>`) | always - wraps row content alongside `[data-sort-handle]` |
+| `data-sort-overlay` | floating drag/settle overlay in `SortableList` when `overlay` is set | a row is dragging or settling with an overlay |
 | `data-dnd-handle` | `DragHandle`, `SortableHandle` | always - marks an accessible drag handle button |
 
-Always-present metadata attributes: `SortableGrid` sets `data-mode="insert"` or `"swap"` on its
-root, and animated elements carry `data-dnd-motion` for the crate's `prefers-reduced-motion` rule.
+Always-present and motion metadata attributes: `SortableGrid` sets `data-mode="insert"` or `"swap"`
+on its root, and `data-dnd-motion` marks animated elements for the crate's `prefers-reduced-motion`
+rule (unconditionally on `FlipItem`, `SortableList`, and `SortableGrid`, on `DragOverlay` when
+`settle` is set, and on `SortableItem` while `live_preview` is actively translating).
+
+Dev-only `DndDebugOverlay` attributes (`data-dnd-debug`, `data-debug-zone`, `data-accepts`,
+`data-debug-status`) are documented in [Debugging](debugging.md).
 
 ## Worked example
 
@@ -63,7 +70,9 @@ DndProvider::<Card> {
   `item_tag` on `SortableCollection`, `SortableList`, `SortableGrid`) to emit valid `<table>` rows
   or `<ul>` items instead of `<div>` wrappers. When you need zero wrapper elements or custom
   elements, use `use_drop_zone_attrs` and `use_draggable_attrs` and spread `..zone.attrs()` /
-  `..drag.attrs()` directly onto your own `<tr>`, `<li>`, or custom markup.
+  `..drag.attrs()` directly onto your own `<tr>`, `<li>`, or custom markup; compose both on one
+  element with `zone.data_attrs()`, `drag.base_style()`, `drag.attrs_without_mounted_or_style()`,
+  and `drag.aux_for_tag(tag)`.
 - **Lists and grids:** `data-dragging` and `data-drop-target` sit on the generated item wrappers.
   Style list wrappers from the root via `[&>*]` / `[&>[data-dragging]]` and grips via
   `[&_[data-sort-handle]]`; `SortableGrid` also accepts `item_class`.

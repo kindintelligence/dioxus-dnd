@@ -51,13 +51,14 @@ fn FileBrowser() -> Element {
 
 ## `SelectableDraggable`
 
-Wrapper `div` (forwarded attributes, click handling, `data-selected="true"` when selected, absent
-otherwise) around `Draggable::<Vec<K>>` (`data-dragging`, keyboard support). Panics on first render
-without an ancestor `DndProvider::<Vec<K>>`.
+Wrapper element (defaults to `div`; customize via `as_tag: ElementTag`, with forwarded attributes,
+click handling, `data-selected="true"` when selected, absent otherwise) around `Draggable::<Vec<K>>`
+(`data-dragging`, keyboard support). Panics on first render without an ancestor
+`DndProvider::<Vec<K>>`.
 
 | Prop | Type | Default | What it does |
 |---|---|---|---|
-| `item` | `K` | required | Item key (`Clone + PartialEq + 'static`). |
+| `item` | `K` | required | Item key (`DndPayload`: `Clone + PartialEq + 'static`). |
 | `selection` | `Selection<K>` | required | Shared selection handle from `use_selection`. |
 | `ordered` | `Option<SelectionOrder<K>>` | `None` | Shared `O(1)` visual item order enabling Shift-click contiguous range selection via `Selection::click_in_order` (also accepts `Vec<K>` via `Into`). |
 | `zone` | `Option<ZoneId>` | `None` | Source zone reported in `DropOutcome::from`. |
@@ -66,6 +67,7 @@ without an ancestor `DndProvider::<Vec<K>>`.
 | `touch` | `TouchSense` | `TouchSense::Auto` | Touch activation policy forwarded to `Draggable`. |
 | `activation` | `ActivationPolicy` | `Surface(Distance(8.0))` | Composable surface, handle, or manual activation policy forwarded to `Draggable`. |
 | `label` | `Option<String>` | `None` | Screen-reader name ("Picked up {label}"). |
+| `as_tag` | `ElementTag` | `Div` | Semantic HTML element rendered for the wrapper (e.g. `ElementTag::Li`, `ElementTag::Tr`). |
 | `on_drag_end` | `Option<EventHandler<DragCompletion>>` | `None` | Fired when the drag ends (`Dropped` or `Cancelled(CancelReason)`). |
 
 - **Click & payload:** Plain click selects only this item; Ctrl/Cmd toggles (`Selection::click`),
@@ -79,10 +81,26 @@ without an ancestor `DndProvider::<Vec<K>>`.
 
 ## `SelectionCount`
 
-Renders a `span` inside `DragOverlay::<Vec<K>>` using `DndStrings::selection_count` (default
-`"{n} item(s)"`; [docs/api/localization.md](localization.md)), staying readable through drop-settle.
-Prop: `phantom: PhantomData<K>` (default `PhantomData`, internal marker; write
-`SelectionCount::<K> {}`).
+Renders a `span` using `DndStrings::selection_count` (default `"{n} item(s)"`;
+[docs/api/localization.md](localization.md)), staying readable through drop-settle. Works inside
+both `DndProvider::<Vec<K>>` (e.g. `DragOverlay::<Vec<K>>`) and `SortableProvider::<K>` (e.g.
+`SortableOverlay::<K>`), displaying the dragged batch count (`Vec::len()` or
+`SortablePayload::count()`). Prop: `phantom: PhantomData<K>` (default `PhantomData`, internal
+marker; write `SelectionCount::<K> {}`).
+
+## Multi-select in sortable lists and boards
+
+Pass `selection: Some(sel)` (or `selection: sel`) to `SortableGroup::<K>` or
+`SortableCollection::<K>` inside `SortableProvider::<K>` to enable click/Ctrl/Cmd/Shift range
+selection, `data-selected`, multi-item batch dragging, and `SelectionCount::<K>` inside
+`SortableOverlay::<K>`. Apply resulting `ReorderEvent<K>` batches with:
+
+- `apply_multi_reorder(&mut Vec<K>, &ReorderEvent<K>) -> ReorderOutcome` and
+  `apply_multi_reorder_by(&mut Vec<T>, &ReorderEvent<K>, key) -> ReorderOutcome` for single lists.
+- `apply_multi_group_reorder(&mut HashMap<SortableGroupId, Vec<K>, S>, &ReorderEvent<K>)` and
+  `apply_multi_group_reorder_by(&mut HashMap<SortableGroupId, Vec<T>, S>, &ReorderEvent<K>, key)`
+  for multi-column boards (both returning `ReorderOutcome` and delegating to single-item helpers
+  when `event.selected.len() <= 1`). See [docs/api/sortable-lists.md](sortable-lists.md).
 
 ## `Selection`, `use_selection`, and `use_selection_from_signal`
 

@@ -63,12 +63,14 @@ fn SortableBoard() -> Element {
 | `item_key` | `Callback<K, String>` | required | Unique Dioxus render key; panics on duplicate ids or keys. |
 | `render` | `Callback<K, Element>` | required | Renders one item by id. |
 | `on_reorder` | `EventHandler<ReorderEvent<K>>` | required | Reports reorder/cross-group intent. |
-| `id` | `Option<SortableGroupId>` | auto (`>= 2^32`) | Group identity; explicit `SortableGroupId::new(u32)` stays `< 2^32` (`try_new(u64)`, `get() -> u64`). |
+| `id` | `Option<SortableGroupId>` | auto (`>= 2^32`) | Group identity; explicit `SortableGroupId::new(u32)` stays `< 2^32` (`try_new(u64)`, `as_u64() -> u64`, `get() -> u64`, `is_auto() -> bool`). |
 | `label` | `Option<String>` | `None` | Human label for screen-reader announcements. |
+| `item_label` | `Option<Callback<K, String>>` | `None` | Optional per-item screen-reader and `DragSim::place_by_label` label. |
 | `strategy` | `SortStrategy` | `LinearVertical` | `LinearVertical`, `LinearHorizontal`, `GridInsert`, or `GridSwap`. |
 | `activation` | `Option<ActivationPolicy>` | core default | Forwarded to each item's `Draggable`. |
 | `accepts` | `Option<Callback<SortablePayload<K>, bool>>` | `None` | Optional filter gating drops on the group and all nested `SortableItem`s (e.g. WIP limits; include `p.group == col` so full columns still reorder internally). |
-| `selection` | `Option<Selection<K>>` | `None` | Optional shared multi-select state enabling click/Shift-click selection and batch drags. |
+| `priority` | `i32` | `0` | Collision priority for overlapping or competing groups (higher wins). |
+| `selection` | `Option<Selection<K>>` | `None` | Optional shared multi-select state enabling click/Shift-click selection, batch drags, and `SelectionCount<K>` inside `SortableOverlay<K>`. |
 | `live_preview` | `bool` | `false` | Opt-in live layout preview translating displaced non-dragged items mid-drag. |
 | `transition` | `Duration` | `Duration::from_millis(200)` | Transition duration for `live_preview` item shifts. |
 | `as_tag` | `ElementTag` | `Div` | Semantic HTML tag rendered for the group container (e.g. `ElementTag::Ul`, `ElementTag::Tbody`). |
@@ -95,16 +97,17 @@ fn SortableBoard() -> Element {
   `apply_multi_group_reorder`, and `apply_multi_group_reorder_by` move `event.selected` as a
   contiguous batch (delegating to the single-item helpers when `event.selected.len() <= 1`).
 - Custom layouts use `SortableGroup<K>` (same `id`, `label`, `strategy`, `activation`, `accepts`,
-  `selection`, `live_preview`, `transition`, `as_tag`, `on_reorder`, plus forwarded attributes and
-  children; sets `data-sortable-group`) with keyed
+  `priority`, `selection`, `live_preview`, `transition`, `as_tag`, `on_reorder`, plus forwarded
+  attributes and children; sets `data-sortable-group`) with keyed
   `SortableItem<K> { id, position, label, disabled, touch, as_tag, .. }` (`disabled: bool` defaults
   `false`; `touch: TouchSense` defaults `TouchSense::Auto`). `SortableItem` renders a single
   element carrying `data-sortable-item`, drop-zone and draggable `data-*` attrs, `data-selected`
   when selected, automatic drop-settle (`data-settling`) when paired with `SortableOverlay`, and
-  `data-dnd-motion` during `live_preview`. `position` is the 0-based visual index used for
-  deterministic keyboard intent (later-to-earlier yields `Before`, earlier-to-later yields `After`,
-  cross-group item yields `Before`, background yields `Append`, `GridSwap` yields `On`).
-  `SortableHandle` aliases `DragHandle`.
+  `data-dnd-motion` during `live_preview`, while preserving caller `onclick` handlers and explicit
+  `role` attributes (and keeping native ARIA roles on `ElementTag::Tr` / `ElementTag::Li`).
+  `position` is the 0-based visual index used for deterministic keyboard intent (later-to-earlier
+  yields `Before`, earlier-to-later yields `After`, cross-group item yields `Before`, background
+  yields `Append`, `GridSwap` yields `On`). `SortableHandle` aliases `DragHandle`.
 - **Variable-size projection:** `project_layout(items, rects, active, &target: &DropPlacement<K>)`
   returns `Vec<ItemTransform<K>>` (`{ id: K, offset: Point }`, `ItemTransform::new`) from real
   measured rect origins, supporting variable heights, gaps, and virtualization.
@@ -145,7 +148,7 @@ Headless list: renders one wrapper `div` per index inside a root `div` (forwards
 | `axis` | `Axis` | `Vertical` | Layout and preview-slide axis (`Vertical` or `Horizontal`). |
 | `live_preview` | `bool` | `true` | Translates rows to open a drop gap; `false` styles target via `data-drop-target`. |
 | `transition` | `Duration` | `Duration::from_millis(200)` | Row-slide and settle transition duration. |
-| `overlay` | `Option<Callback<usize, Element>>` | `None` | Floating ghost sized to the picked-up row; hides in-flow row (`opacity: 0`) as the gap. |
+| `overlay` | `Option<Callback<usize, Element>>` | `None` | Floating `[data-sort-overlay]` ghost sized to the picked-up row; hides in-flow row (`opacity: 0`) as the gap. |
 | `handle` | `DragHandleMode` | `WholeRow(TouchSense::Auto)` | `WholeRow(TouchSense)` drags the whole row (`Auto` or `Immediate`); `Grip(Option<Callback<usize, Element>>)` (`DragHandleMode::grip()` / `grip_with(cb)`) adds a leading `touch-action: none` `[data-sort-handle]` grip (default braille dots) and `[data-sort-content]`. |
 | `item_key` | `Option<Callback<usize, String>>` | index text | Stable render key (required for stateful/focusable rows). |
 | `as_tag` / `item_tag` | `ElementTag` | `Div` | Semantic HTML tags for the container and each item wrapper (e.g. `Ul`/`Li`, `Tbody`/`Tr`). |
@@ -156,8 +159,9 @@ Data attributes (present when true, absent otherwise):
 |---|---|---|
 | `data-dragging` | item wrapper | row is dragged |
 | `data-drop-target` | item wrapper | row is hovered landing slot (never source) |
-| `data-dnd-motion` | item wrapper | always (`prefers-reduced-motion` hook) |
-| `data-sort-handle` / `data-sort-content` | grip `span` / content `div` | always under `DragHandleMode::Grip` |
+| `data-dnd-motion` | item wrapper and settling overlay | always on item wrappers; on overlay while settling (`prefers-reduced-motion` hook) |
+| `data-sort-handle` / `data-sort-content` | grip `span` (or `td` in `<tr>`) / content `div` (non-`<tr>`) | always under `DragHandleMode::Grip` |
+| `data-sort-overlay` | floating overlay wrapper | a row is dragging or settling with `overlay` set |
 
 - **Preview & measurement:** Rows shift by measured slot pitch (margins/gaps included) once the
   pointer crosses a row's midpoint in travel direction (hovering source or leaving keeps the prior

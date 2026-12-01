@@ -2344,6 +2344,8 @@ fn forwarded_attributes_cannot_replace_component_invariants() {
                 payload: 1,
                 role: "link",
                 tabindex: -1_i64,
+                "data-dragging": "caller-dragging",
+                "aria-roledescription": "caller-desc",
                 "drag"
             }
             DropZone::<u8> {
@@ -2356,14 +2358,23 @@ fn forwarded_attributes_cannot_replace_component_invariants() {
     }
 
     let html = run(app);
+    // Explicit ARIA role and Tab stop are caller-owned (e.g. listbox options or roving tabindex).
     assert!(
-        html.contains(r#"role="button""#),
-        "draggable role replaced: {html}"
+        html.contains(r#"role="link""#) && !html.contains(r#"role="button""#),
+        "caller draggable role was not preserved: {html}"
     );
-    // The Tab stop is caller-owned (e.g. roving tabindex lists set -1 on non-active rows).
     assert!(
         html.contains("tabindex=-1") && !html.contains("tabindex=0"),
         "caller tabindex was not preserved: {html}"
+    );
+    // Component-owned state markers and roledescription remain protected invariants.
+    assert!(
+        html.contains(r#"data-dragging="true""#) && !html.contains("caller-dragging"),
+        "draggable state marker replaced: {html}"
+    );
+    assert!(
+        html.contains(r#"aria-roledescription="draggable""#) && !html.contains("caller-desc"),
+        "draggable aria-roledescription replaced: {html}"
     );
     assert!(
         html.contains(r#"data-active="true""#) && !html.contains("caller-value"),

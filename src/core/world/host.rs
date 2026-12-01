@@ -51,23 +51,48 @@ impl<T: Clone + 'static> DndWorld<T> {
 
     fn refresh_hover_at_global(&self, global: GlobalPoint, effect: DropEffect) {
         let ctx = self.ctx;
-        let location = self.resolve_global(global).and_then(|(rec, local)| {
+        let token = self.drag_generation_peek();
+        let resolved = self.resolve_global(global).and_then(|(rec, local)| {
             let payload = ctx.payload_peek()?;
             let query = drop_query(&ctx, payload, effect);
             let current = self
                 .over_location_peek()
                 .filter(|location| location.window == rec.key)
                 .map(|location| location.zone);
-            rec.registry
-                .resolve_hover(&query, local, self.active_rect_in(rec, local), current)
-                .map(|(zone, _)| ZoneLocation {
+            let (hit, rejected_zones) = rec.registry.resolve_hover_and_rejected(
+                &query,
+                local,
+                self.active_rect_in(rec, local),
+                current,
+            );
+            let location = hit.map(|(zone, _)| ZoneLocation {
+                window: rec.key,
+                zone,
+            });
+            let rejected = rejected_zones
+                .into_iter()
+                .map(|zone| ZoneLocation {
                     window: rec.key,
                     zone,
                 })
+                .collect();
+            Some((location, rejected))
         });
-        match location {
-            Some(location) => self.enter_location(location),
-            None => self.clear_hover(),
+        if token.is_some_and(|t| !self.is_drag_generation(t)) {
+            return;
+        }
+        match resolved {
+            Some((location, rejected)) => {
+                self.set_rejected_locations(rejected);
+                match location {
+                    Some(location) => self.enter_location(location),
+                    None => self.clear_hover(),
+                }
+            }
+            None => {
+                self.set_rejected_locations(Vec::new());
+                self.clear_hover();
+            }
         }
     }
 
@@ -165,6 +190,7 @@ impl<T: Clone + 'static> DndWorld<T> {
                 // Re-check generation: an `accepts` or `on_drop` callback may have
                 // synchronously started a replacement drag.
                 if self.is_drag_generation(token) {
+                    rec.registry.warn_if_unmounted("cancelled with NoTarget");
                     self.finish_active(session, DragCompletion::Cancelled(CancelReason::NoTarget));
                 }
                 None
@@ -209,5 +235,237 @@ impl<T: Clone + 'static> DndWorld<T> {
             return None;
         }
         self.active_phase().map(WorldPhase::origin)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use dioxus::prelude::*;
+
+    use crate::core::components::{DndProvider, DropZone};
+    use crate::core::effects::{DropEffects, DropQuery};
+    use crate::core::types::{
+        DragMode, DropEffect, GlobalPoint, Point, PointerKind, Rect, ScaleFactor, Size, ZoneId,
+    };
+    use crate::core::world::{use_dnd_world, DndWorld, ZoneLocation};
+
+    struct WarnCounter(Arc<AtomicUsize>);
+
+    impl tracing::Subscriber for WarnCounter {
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+            *metadata.level() <= tracing::Level::WARN
+        }
+        fn max_level_hint(&self) -> Option<tracing::metadata::LevelFilter> {
+            Some(tracing::metadata::LevelFilter::WARN)
+        }
+        fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            let meta = event.metadata();
+            if *meta.level() == tracing::Level::WARN && meta.target() == "dioxus_dnd::registry" {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        fn enter(&self, _span: &tracing::span::Id) {}
+        fn exit(&self, _span: &tracing::span::Id) {}
+    }
+
+    #[derive(Clone, Props)]
+    struct WorldSlotProps {
+        slot: Rc<Cell<Option<DndWorld<u32>>>>,
+    }
+    impl PartialEq for WorldSlotProps {
+        fn eq(&self, other: &Self) -> bool {
+            Rc::ptr_eq(&self.slot, &other.slot)
+        }
+    }
+
+    fn origin_window(props: WorldSlotProps) -> Element {
+        let world = use_dnd_world::<u32>();
+        props.slot.set(Some(world));
+        rsx! { DndProvider::<u32> { div { "origin" } } }
+    }
+
+    #[test]
+    fn track_global_and_update_modifiers_sync_and_clear_rejected_locations() {
+        const COPY_ZONE: ZoneId = ZoneId::new(20);
+        fn target_window() -> Element {
+            rsx! {
+                DndProvider::<u32> {
+                    DropZone::<u32> {
+                        id: COPY_ZONE,
+                        allowed_effects: DropEffects::COPY,
+                        accepts_query: move |q: DropQuery<u32>| {
+                            q.proposed_effect == DropEffect::Copy
+                        },
+                        on_drop: move |_| {},
+                        "copy-only"
+                    }
+                }
+            }
+        }
+
+        let slot = Rc::new(Cell::new(None));
+        let mut dom_a =
+            VirtualDom::new_with_props(origin_window, WorldSlotProps { slot: slot.clone() });
+        dom_a.rebuild_in_place();
+        let world = slot.get().unwrap();
+        let mut dom_b = world.vdom(target_window);
+        dom_b.rebuild_in_place();
+
+        let (key_a, key_b) = dom_a.in_runtime(|| {
+            let windows = world.windows();
+            let (rec_a, mut rec_b) = (windows[0], windows[1]);
+            rec_a.geometry.set(
+                GlobalPoint::new(0.0, 0.0),
+                Size::new(400.0, 400.0),
+                ScaleFactor::ONE,
+            );
+            rec_b.geometry.set(
+                GlobalPoint::new(500.0, 0.0),
+                Size::new(400.0, 400.0),
+                ScaleFactor::ONE,
+            );
+            rec_b
+                .registry
+                .set_rect(COPY_ZONE, Rect::new(0.0, 0.0, 200.0, 200.0));
+            (rec_a.key, rec_b.key)
+        });
+
+        dom_a.in_runtime(|| {
+            let mut ctx = world.context();
+            ctx.start(
+                1u32,
+                None,
+                Point::new(10.0, 10.0),
+                Point::default(),
+                DropEffect::Move,
+                DragMode::Pointer(PointerKind::Mouse),
+            );
+            world.begin_from(key_a);
+            world.track_global(GlobalPoint::new(550.0, 50.0));
+            assert_eq!(
+                world.rejected_locations(),
+                vec![ZoneLocation {
+                    window: key_b,
+                    zone: COPY_ZONE,
+                }]
+            );
+            assert_eq!(world.over_location(), None);
+
+            world.update_modifiers(Modifiers::CONTROL);
+            assert!(world.rejected_locations().is_empty());
+            assert_eq!(
+                world.over_location(),
+                Some(ZoneLocation {
+                    window: key_b,
+                    zone: COPY_ZONE,
+                })
+            );
+
+            world.update_modifiers(Modifiers::empty());
+            assert_eq!(world.rejected_locations().len(), 1);
+            assert_eq!(world.over_location(), None);
+
+            // Leaving all windows clears rejected_locations.
+            world.track_global(GlobalPoint::new(900.0, 900.0));
+            assert!(world.rejected_locations().is_empty());
+
+            // cancel_drag clears rejected_locations.
+            world.track_global(GlobalPoint::new(550.0, 50.0));
+            assert_eq!(world.rejected_locations().len(), 1);
+            world.cancel_drag();
+            assert!(world.rejected_locations().is_empty());
+
+            // Replacement begin_from clears prior rejected_locations.
+            ctx.start(
+                2u32,
+                None,
+                Point::new(10.0, 10.0),
+                Point::default(),
+                DropEffect::Move,
+                DragMode::Pointer(PointerKind::Mouse),
+            );
+            world.begin_from(key_a);
+            world.track_global(GlobalPoint::new(550.0, 50.0));
+            assert_eq!(world.rejected_locations().len(), 1);
+            ctx.start(
+                3u32,
+                None,
+                Point::new(10.0, 10.0),
+                Point::default(),
+                DropEffect::Move,
+                DragMode::Pointer(PointerKind::Mouse),
+            );
+            world.begin_from(key_a);
+            assert!(world.rejected_locations().is_empty());
+
+            // Rejected drop_at_global clears rejected_locations.
+            world.track_global(GlobalPoint::new(550.0, 50.0));
+            assert_eq!(world.rejected_locations().len(), 1);
+            assert_eq!(world.drop_at_global(GlobalPoint::new(550.0, 50.0)), None);
+            assert!(world.rejected_locations().is_empty());
+        });
+    }
+
+    #[test]
+    fn drop_at_global_warns_once_for_unmounted_foreign_window_zones() {
+        let warns = Arc::new(AtomicUsize::new(0));
+        tracing::subscriber::with_default(WarnCounter(warns.clone()), || {
+            fn unplaced_window() -> Element {
+                rsx! {
+                    DndProvider::<u32> {
+                        DropZone::<u32> {
+                            id: ZoneId::new(2),
+                            on_drop: move |_| {},
+                            "unplaced"
+                        }
+                    }
+                }
+            }
+
+            let slot = Rc::new(Cell::new(None));
+            let mut dom_a =
+                VirtualDom::new_with_props(origin_window, WorldSlotProps { slot: slot.clone() });
+            dom_a.rebuild_in_place();
+            let world = slot.get().unwrap();
+            let mut dom_b = world.vdom(unplaced_window);
+            dom_b.rebuild_in_place();
+
+            dom_a.in_runtime(|| {
+                let windows = world.windows();
+                let (rec_a, rec_b) = (windows[0], windows[1]);
+                rec_a.geometry.set(
+                    GlobalPoint::new(0.0, 0.0),
+                    Size::new(400.0, 400.0),
+                    ScaleFactor::ONE,
+                );
+                rec_b.geometry.set(
+                    GlobalPoint::new(500.0, 0.0),
+                    Size::new(400.0, 400.0),
+                    ScaleFactor::ONE,
+                );
+                let mut ctx = world.context();
+                ctx.start(
+                    1u32,
+                    None,
+                    Point::new(10.0, 10.0),
+                    Point::default(),
+                    DropEffect::Move,
+                    DragMode::Pointer(PointerKind::Mouse),
+                );
+                world.begin_from(rec_a.key);
+                assert_eq!(world.drop_at_global(GlobalPoint::new(550.0, 50.0)), None);
+            });
+            assert_eq!(warns.load(Ordering::Relaxed), 1);
+        });
     }
 }

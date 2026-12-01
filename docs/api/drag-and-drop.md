@@ -4,8 +4,8 @@ Ready-made components over the shared drag context: `DndProvider`, `Draggable`, 
 `DragOverlay`, `DragHandle`, `NoDrag`, `SettleSlot`, and `ParentZone`.
 
 Concept guide: [docs/concepts/drag-and-drop.md](../concepts/drag-and-drop.md). Multi-world
-`BridgeDropZone` and `bridge_drop_zone!` live in
-[docs/api/mixing-payload-types.md](mixing-payload-types.md).
+`BridgeDropZone` and `bridge_drop_zone!` (supporting `priority`, `as_tag`, and `data-rejected`)
+live in [docs/api/mixing-payload-types.md](mixing-payload-types.md).
 
 ```rust,no_run
 use dioxus::prelude::*;
@@ -34,8 +34,9 @@ render a wrapper element defaulting to `div` (`as_tag: ElementTag` customizes `D
 `DropZone`, and `SettleSlot`; `DndProvider` renders no DOM, `DragHandle` renders `<button>`, and
 `NoDrag` renders `<span>`), forwarding arbitrary attributes (`class`, `style`, `id`, ...):
 forwarded styles merge after configurable defaults and before behavior-critical declarations (touch
-ownership, transforms). Contract attributes (event listeners, ARIA role, focusability, mounted
-hook, `data-*`) are component-owned and cannot be overridden via forwarding.
+ownership, transforms). Contract attributes (event listeners, `aria-roledescription`, mounted hook,
+state `data-*`) are component-owned and cannot be overridden via forwarding; caller `role` and
+`tabindex` are preserved on `Draggable`.
 
 ## `DndProvider`
 
@@ -65,14 +66,15 @@ Focusable pointer and keyboard drag source.
 | `on_drag_start` / `on_drag_end` | `Option<EventHandler<()>>` / `Option<EventHandler<DragCompletion>>` | `None` | Fired on drag start / once on end (`DragCompletion::Dropped` or `DragCompletion::Cancelled(CancelReason)`). |
 
 Data attributes: `data-dragging` (while this element's payload is in flight, including custom
-sources) and `data-disabled` (while `disabled`). Keyboard on focus: Space/Enter pick up and drop,
-Up/Down cycle spatially, Right descends / Left ascends (mirrored under `Rtl`), Escape or losing
-focus cancels; drops deliver `DragMode::Keyboard`. Keys inside nested inputs, IME composition, and
-held Enter/Space repeats are ignored. Forwarded `tabindex` is preserved (for roving-tabindex lists).
-On pointer drags, mouse capture defers until drag promotion (or pointer leave) so clicks and
-double-clicks reach child elements, trailing post-drag mouse/pen clicks are swallowed, a second
-finger cancels touch drags into a pinch, and under `web` Escape or window blur cancels pointer
-drags.
+sources) and `data-disabled` (while `disabled`). Semantic elements like `ElementTag::Tr` and
+`ElementTag::Li` keep their native ARIA role instead of receiving `role="button"`. Keyboard on
+focus: Space/Enter pick up and drop, Up/Down cycle spatially, Right descends / Left ascends
+(mirrored under `Rtl`), Escape or losing focus cancels; drops deliver `DragMode::Keyboard`. Keys
+inside nested inputs, IME composition, and held Enter/Space repeats are ignored. Forwarded
+`tabindex` is preserved (for roving-tabindex lists). On pointer drags, mouse capture defers until
+drag promotion (or pointer leave) so clicks and double-clicks reach child elements, trailing
+post-drag mouse/pen clicks are swallowed, a second finger cancels touch drags into a pinch, and
+under `web` Escape or window blur cancels pointer drags.
 
 ### Activation policies, `DragHandle`, and `NoDrag`
 
@@ -145,14 +147,19 @@ When you need zero wrapper elements or custom HTML tags (`<tr>`, `<li>`, custom 
 - `use_drop_zone_attrs::<T>(DropZoneOptions<T>) -> DropZoneAttrs`: construct options via
   `DropZoneOptions::new(on_drop)` plus `.with_id()`, `.with_label()`, `.with_accepts()`,
   `.with_accepts_query()`, `.with_allowed_effects()`, `.with_edge()`, `.with_priority()`. Spread
-  `..zone.attrs()` onto your element (or call `zone.on_mounted(data)` manually) and read
-  `zone.zone_id`, `zone.active`, `zone.over`, `zone.rejected`, `zone.edge`.
+  `..zone.attrs()` onto your element (or `zone.data_attrs()` plus `zone.on_mounted(data)` when
+  composing with another hook on one element) and read `zone.zone_id`, `zone.active`, `zone.over`,
+  `zone.rejected`, `zone.edge`.
 - `use_draggable_attrs::<T>(DraggableOptions<T>) -> DraggableAttrs`: construct options via
   `DraggableOptions::new(payload)` plus `.with_drag_id()`, `.with_zone()`, `.with_effect()`,
-  `.with_disabled()`, `.with_activation()`, `.with_touch()`, `.with_label()`,
-  `.with_on_drag_start()`, `.with_on_drag_end()`. Spread `..drag.attrs()` onto your element, include
-  `{drag.aux()}` inside its children (capture shield and hold timers), and read `drag.drag_id`,
-  `drag.dragging`, `drag.disabled`.
+  `.with_disabled()`, `.with_activation()`, `.with_touch()`, `.with_label()`, `.with_as_tag()`,
+  `.with_tabindex()`, `.with_role()`, `.with_on_click()`, `.with_on_drag_start()`,
+  `.with_on_drag_end()`. Spread `..drag.attrs()` onto your element, include `{drag.aux()}` inside
+  its children (capture shield and hold timers), and read `drag.drag_id`, `drag.dragging`,
+  `drag.disabled`. To compose `DraggableAttrs` with `DropZoneAttrs` or custom inline styles on a
+  single element (such as `<tr>` or `<li>`), merge `drag.base_style()` into your `style`, spread
+  `drag.attrs_without_mounted_or_style()` + `zone.data_attrs()`, forward `onmounted` to both
+  `zone.on_mounted` and `drag.on_mounted`, and render `{drag.aux_for_tag(tag)}`.
 
 ```rust,no_run
 use dioxus::prelude::*;
@@ -197,7 +204,7 @@ precedence order); inline `render` avoids writing a separate child component jus
 | `match_source` | `bool` | `false` | Sizes ghost to pickup rect (custom sources must call `set_source_rect` or ghost stays hidden). |
 | `render` | `Option<Callback<T, Element>>` | `None` | Inline renderer receiving the active or settling payload `T`. |
 | `render_snapshot` | `Option<Callback<DragSnapshot<T>, Element>>` | `None` | Inline renderer receiving the active `DragSnapshot<T>` (cached across settle). |
-| `modifiers` | `Vec<DragModifier>` | `Vec::new()` | Position modifiers applied in chain order to the overlay anchor (`origin` and `viewport` populated automatically). |
+| `modifiers` | `Vec<DragModifier>` | `Vec::new()` | Position modifiers applied in chain order to the overlay anchor (`origin`, `element`, `container`, and `viewport` auto-populated in DPI-scaled CSS px; `origin` and `container` are gated to the origin window). |
 | `children` | `Element` | empty | Fallback static/component ghost when neither `render_snapshot` nor `render` is supplied. |
 
 During settle, `dragging()` is false while `payload()` stays readable and `DragOverlay` emits

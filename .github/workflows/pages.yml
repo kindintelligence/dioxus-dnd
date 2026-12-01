@@ -62,10 +62,12 @@ jobs:
           {
             cat llms.txt
             for dir in docs/concepts docs/api; do
-              while IFS= read -r doc; do
+              [ -d "$dir" ] || { echo "missing directory: $dir" >&2; exit 1; }
+              mapfile -t docs < <(find "$dir" -maxdepth 1 -name '*.md' -type f | LC_ALL=C sort)
+              for doc in "${docs[@]}"; do
                 printf '\n\n---\n\n<!-- %s -->\n\n' "$doc"
                 cat "$doc"
-              done < <(find "$dir" -maxdepth 1 -name '*.md' -type f | LC_ALL=C sort)
+              done
             done
           } > "$out/llms-full.txt"
 

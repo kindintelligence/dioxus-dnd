@@ -17,7 +17,10 @@ keyboard support, FLIP motion, and multi-window desktop drags.
 - **[Live gallery](https://kindintelligence.github.io/dioxus-dnd/)**: 19 interactive demos with code
   and prop tables.
 - **[Documentation](docs/README.md)**: concept guides and API references (mirrored on docs.rs).
-- **[LLM reference](llms.txt)**: compact single-file summary of the public API.
+- **[LLM references](https://kindintelligence.github.io/dioxus-dnd/llms.txt)**: hosted
+  [llms.txt](https://kindintelligence.github.io/dioxus-dnd/llms.txt) and
+  [llms-full.txt](https://kindintelligence.github.io/dioxus-dnd/llms-full.txt) (also in-repo as
+  [llms.txt](llms.txt)).
 
 ## Why dioxus-dnd
 

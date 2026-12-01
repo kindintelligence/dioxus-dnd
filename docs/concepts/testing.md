@@ -11,8 +11,13 @@ Working suites: `tests/runtime.rs` (single-window), `tests/multiwindow.rs` (cros
 
 - Mount `DragSimProbe<T>` inside `DndProvider<T>` (renders nothing; captures the provider's world).
 - Call `drag_sim::<T>()` to get a `Copy` `DragSim<T>` handle that drives the production delivery
-  path: `accepts` filters, exact-hit/48px near-miss snap, closest-edge enrichment, and `on_drop`.
-- Supply deterministic headless layout with `sim.place(&dom, zone_id, rect)`.
+  path: `accepts` / `accepts_query` filters, `ReleasePolicy` collision, `priority`, and recovery
+  radius (default 48px), closest-edge enrichment, and `on_drop`.
+- Supply deterministic headless layout with `sim.place(&dom, zone_id, rect)`, look up or place
+  auto-id zones by label with `sim.zone_by_label` / `sim.place_by_label`, or stack flat zones in
+  one call with `sim.auto_layout_vertical` / `sim.auto_layout_horizontal` (note: auto-layout stacks
+  every registered zone flatly in registration order, including nested containers, so use `place`
+  or `place_by_label` when testing nested hierarchies).
 
 ## Worked example
 
@@ -41,11 +46,20 @@ assert!(dioxus_ssr::render(&dom).contains("data-over"));
 assert_eq!(sim.release(&dom), Some(FINISHED)); // runs on_drop; None if cancelled
 ```
 
-## Helpers, markup assertions, multi-window, and browsers
+## Helpers, keyboard drags, `SortSim`, and browsers
 
 - **One-line arcs & modifiers:** `simulate_drag(&mut dom, payload, from, &[points...])` runs
   pickup, moves (with rerenders), and release in one call. Use `release_as(&dom, DropEffect::Copy)`
   to test modifier-key drops.
+- **Keyboard simulation:** Drive full keyboard arcs with `pick_up_keyboard`,
+  `pick_up_keyboard_labeled`, or `pick_up_keyboard_as` (custom `DropEffect` and label), step
+  through spatial/nested zones with `key_next`, `key_prev`, `key_descend`, and `key_ascend`, finish
+  with `drop_keyboard` or `cancel_keyboard`, and assert post-drop focus handoff with
+  `claim_refocus`.
+- **Index-based sortables (`SortSim`):** Wrap `SortableList` or `SortableGrid` in `SortSimProbe`,
+  retrieve `SortSim` via `sort_sim()`, or call `simulate_sort(&mut dom, from, to)`. Note that
+  `SortSim` validates indices and invokes `on_sort` directly (plus `rerender`) - it tests your app
+  state and render wiring rather than internal pointer gestures or live-preview mechanics.
 - **Inspecting state & markup:** Query `over`, `dragging`, `payload`, `announcement`, and
   `completions` directly, or call `rerender(&mut dom)` then assert on `dioxus_ssr::render(&dom)`
   (add `dioxus-ssr = "=0.8.0-alpha.1"` as a dev-dependency).

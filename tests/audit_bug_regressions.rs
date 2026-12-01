@@ -1161,6 +1161,7 @@ fn dnd_world_track_global_and_update_modifiers_sync_rejected_locations_and_clear
                 DropZone::<u32> {
                     id: COPY_ZONE,
                     allowed_effects: DropEffects::COPY,
+                    accepts_query: move |q: DropQuery<u32>| q.proposed_effect == DropEffect::Copy,
                     "data-test-id": "copy-zone-b",
                     on_drop: move |_| {},
                     "copy-only"

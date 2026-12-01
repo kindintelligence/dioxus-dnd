@@ -8,9 +8,14 @@ use dioxus::prelude::*;
 use crate::core::hooks::{try_use_zone_registry, use_dnd, SettleCapability, SettleFlag};
 use crate::core::modifiers::{apply_modifiers, DragModifier, ModifierCtx};
 use crate::core::monitor::DragSnapshot;
+use crate::core::registry::ZoneRegistry;
 use crate::core::state::DndContext;
-use crate::core::types::{DndPayload, DragMode, Easing, ElementTag, Point, Rect, SettleGeneration};
-use crate::core::world::{JoinedWindow, OverlayPhase, OverlayScaling, WorldMembership};
+use crate::core::types::{
+    DndPayload, DragMode, Easing, ElementTag, Point, Rect, ScaleFactor, SettleGeneration, Size,
+};
+use crate::core::world::{
+    JoinedWindow, OverlayPhase, OverlayScaling, WindowGeometry, WorldMembership,
+};
 
 use super::merge_style_invariant_last;
 
@@ -212,6 +217,97 @@ pub(crate) fn is_transform_transition(evt: &TransitionEvent) -> bool {
     debug.starts_with(r#"TransitionData { property_name: "transform","#)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct OverlayModifierInputs {
+    source_rect: Option<Rect>,
+    container_rect: Option<Rect>,
+    window_size: Option<(Size, ScaleFactor)>,
+    platform_viewport: Option<Size>,
+    scale_ratio: f64,
+    match_source: bool,
+    is_origin_window: bool,
+}
+
+fn build_overlay_modifier_ctx(inputs: OverlayModifierInputs) -> ModifierCtx {
+    let mut ctx = ModifierCtx::new();
+    if let Some(rect) = inputs.source_rect {
+        let scale =
+            if inputs.match_source && inputs.scale_ratio.is_finite() && inputs.scale_ratio > 0.0 {
+                inputs.scale_ratio
+            } else {
+                1.0
+            };
+        let element = if inputs.is_origin_window {
+            Rect::new(rect.x, rect.y, rect.width * scale, rect.height * scale)
+        } else {
+            Rect::new(0.0, 0.0, rect.width * scale, rect.height * scale)
+        };
+        ctx = ctx.with_element(element);
+        if inputs.is_origin_window {
+            ctx = ctx.with_origin(rect.origin());
+        }
+    }
+    if inputs.is_origin_window {
+        if let Some(container) = inputs.container_rect {
+            ctx = ctx.with_container(container);
+        }
+    }
+    let viewport = inputs
+        .window_size
+        .map(|(raw, scale)| Size::new(raw.width / scale.get(), raw.height / scale.get()))
+        .or(inputs.platform_viewport);
+    if let Some(vp) = viewport {
+        ctx = ctx.with_viewport(vp);
+    }
+    ctx
+}
+
+fn resolve_overlay_modifier_ctx<T: Clone + 'static>(
+    dnd: &DndContext<T>,
+    registry: Option<ZoneRegistry<T>>,
+    membership: Option<JoinedWindow<T>>,
+    window_geometry_ctx: Option<WindowGeometry>,
+    scale_ratio: f64,
+    match_source: bool,
+    settling: bool,
+) -> ModifierCtx {
+    let is_origin_window = membership.is_none_or(|j| {
+        j.world
+            .origin_window_peek()
+            .is_none_or(|orig| orig == j.key)
+    });
+    let container_rect = if is_origin_window {
+        let source_zone = match membership {
+            Some(j) if j.world.origin_window_peek().is_some() => j
+                .world
+                .source_location()
+                .filter(|loc| loc.window == j.key)
+                .map(|loc| loc.zone)
+                .or_else(|| settling.then(|| dnd.source()).flatten()),
+            _ => dnd.source(),
+        };
+        source_zone.and_then(|z| registry.and_then(|r| r.cached_rect(z)))
+    } else {
+        None
+    };
+    let active_geometry = membership.map(|j| j.geometry).or(window_geometry_ctx);
+    let window_size = active_geometry.and_then(|g| g.size().map(|size| (size, g.scale())));
+    let platform_viewport = if window_size.is_none() {
+        crate::core::platform::viewport_size()
+    } else {
+        None
+    };
+    build_overlay_modifier_ctx(OverlayModifierInputs {
+        source_rect: dnd.source_rect(),
+        container_rect,
+        window_size,
+        platform_viewport,
+        scale_ratio,
+        match_source,
+        is_origin_window,
+    })
+}
+
 /// Renders a floating ghost pinned to the pointer while a pointer drag is in
 /// flight (skips rendering during `DragMode::Keyboard`).
 ///
@@ -258,7 +354,9 @@ pub fn DragOverlay<T: DndPayload>(
     let mut dnd = use_dnd::<T>();
     let registry = try_use_zone_registry::<T>();
     let membership = try_use_context::<WorldMembership<T>>().and_then(|m| m.0);
-    let mut last_snapshot = use_hook(|| CopyValue::new(None::<DragSnapshot<T>>));
+    let window_geometry_ctx = try_use_context::<WindowGeometry>();
+    let mut last_snapshot = use_hook(|| CopyValue::new(None::<(Option<u64>, DragSnapshot<T>)>));
+    let mut last_drag_anchor = use_hook(|| CopyValue::new(None::<(Option<u64>, Point)>));
     let settle_enabled = settle.is_some();
     let settle_duration = settle
         .as_ref()
@@ -432,28 +530,20 @@ pub fn DragOverlay<T: DndPayload>(
         if last_snapshot.try_read().is_ok_and(|s| s.is_some()) {
             last_snapshot.set(None);
         }
+        if last_drag_anchor.try_read().is_ok_and(|a| a.is_some()) {
+            last_drag_anchor.set(None);
+        }
         return rsx! {};
     }
     if dnd.mode() == DragMode::Keyboard {
         if last_snapshot.try_read().is_ok_and(|s| s.is_some()) {
             last_snapshot.set(None);
         }
+        if last_drag_anchor.try_read().is_ok_and(|a| a.is_some()) {
+            last_drag_anchor.set(None);
+        }
         return rsx! {};
     }
-    let snapshot_for_render = if render_snapshot.is_some() {
-        if dragging {
-            let live = dnd.snapshot();
-            last_snapshot.set(live.clone());
-            live
-        } else {
-            last_snapshot.try_read().ok().and_then(|s| s.clone())
-        }
-    } else {
-        if last_snapshot.try_read().is_ok_and(|s| s.is_some()) {
-            last_snapshot.set(None);
-        }
-        None
-    };
     // Wait for `source_rect` to avoid a content-sized pop-in frame.
     if match_source && dragging && dnd.source_rect().is_none() {
         return rsx! {};
@@ -472,34 +562,85 @@ pub fn DragOverlay<T: DndPayload>(
             };
             match j.present_overlay(dnd.pointer(), dnd.grab(), phase, scaling) {
                 Some(placed) => (placed.top_left, placed.scale),
-                None => return rsx! {},
+                None => {
+                    if dragging && last_drag_anchor.try_read().is_ok_and(|a| a.is_some()) {
+                        last_drag_anchor.set(None);
+                    }
+                    return rsx! {};
+                }
             }
         }
         None => (dnd.pointer() - dnd.grab(), 1.0),
     };
+    let drag_gen = dnd.active_or_settle_drag_generation_peek();
     if !modifiers.is_empty() {
-        let source_rect = dnd.source_rect();
-        let mut modifier_ctx = ModifierCtx::new();
-        if let Some(rect) = source_rect {
-            modifier_ctx = modifier_ctx.with_element(rect).with_origin(rect.origin());
+        if settling {
+            if let Some(frozen) = last_drag_anchor
+                .try_read()
+                .ok()
+                .and_then(|cached| *cached)
+                .filter(|(cached_gen, _)| *cached_gen == drag_gen)
+                .map(|(_, pt)| pt)
+            {
+                anchor = frozen;
+            } else {
+                let modifier_ctx = resolve_overlay_modifier_ctx(
+                    &dnd,
+                    registry,
+                    membership,
+                    window_geometry_ctx,
+                    scale_ratio,
+                    match_source,
+                    settling,
+                );
+                let modified = apply_modifiers(&modifiers, anchor, &modifier_ctx);
+                if modified.is_finite() {
+                    anchor = modified;
+                }
+            }
+        } else {
+            let modifier_ctx = resolve_overlay_modifier_ctx(
+                &dnd,
+                registry,
+                membership,
+                window_geometry_ctx,
+                scale_ratio,
+                match_source,
+                settling,
+            );
+            let modified = apply_modifiers(&modifiers, anchor, &modifier_ctx);
+            if modified.is_finite() {
+                anchor = modified;
+            }
+            last_drag_anchor.set(Some((drag_gen, anchor)));
         }
-        if let Some(rect) = dnd
-            .source()
-            .and_then(|z| registry.and_then(|r| r.cached_rect(z)))
-        {
-            modifier_ctx = modifier_ctx.with_container(rect);
-        }
-        if let Some(vp) = membership
-            .and_then(|j| j.geometry.size())
-            .or_else(crate::core::platform::viewport_size)
-        {
-            modifier_ctx = modifier_ctx.with_viewport(vp);
-        }
-        let modified = apply_modifiers(&modifiers, anchor, &modifier_ctx);
-        if modified.is_finite() {
-            anchor = modified;
-        }
+    } else if last_drag_anchor.try_read().is_ok_and(|a| a.is_some()) {
+        last_drag_anchor.set(None);
     }
+    let snapshot_for_render = if render_snapshot.is_some() {
+        if dragging {
+            let live = dnd.snapshot();
+            last_snapshot.set(live.clone().map(|snap| (drag_gen, snap)));
+            live
+        } else {
+            dnd.settle_snapshot().or_else(|| {
+                let current_payload = dnd.payload();
+                last_snapshot
+                    .try_read()
+                    .ok()
+                    .and_then(|cached| cached.clone())
+                    .filter(|(cached_gen, snap)| {
+                        *cached_gen == drag_gen && current_payload.as_ref() == Some(&snap.payload)
+                    })
+                    .map(|(_, snap)| snap)
+            })
+        }
+    } else {
+        if last_snapshot.try_read().is_ok_and(|s| s.is_some()) {
+            last_snapshot.set(None);
+        }
+        None
+    };
     let content = if let (Some(cb), Some(snap)) = (render_snapshot, snapshot_for_render) {
         cb.call(snap)
     } else if let Some(cb) = render {
@@ -1039,6 +1180,62 @@ mod tests {
         );
         assert!(html.contains("<td>cell</td></tr>"), "{html}");
     }
+
+    #[test]
+    fn build_overlay_modifier_ctx_scales_viewport_and_element_and_isolates_foreign_windows() {
+        // HiDPI origin window: physical 1600x1200 at 2x = 800x600 CSS px.
+        let origin_ctx = build_overlay_modifier_ctx(OverlayModifierInputs {
+            source_rect: Some(Rect::new(15.0, 25.0, 100.0, 50.0)),
+            container_rect: Some(Rect::new(0.0, 0.0, 400.0, 300.0)),
+            window_size: Some((Size::new(1600.0, 1200.0), ScaleFactor::new(2.0))),
+            platform_viewport: Some(Size::new(1920.0, 1080.0)),
+            scale_ratio: 1.0,
+            match_source: true,
+            is_origin_window: true,
+        });
+        assert_eq!(origin_ctx.viewport, Some(Size::new(800.0, 600.0)));
+        assert_eq!(origin_ctx.element, Some(Rect::new(15.0, 25.0, 100.0, 50.0)));
+        assert_eq!(origin_ctx.origin, Some(Point::new(15.0, 25.0)));
+        assert_eq!(
+            origin_ctx.container,
+            Some(Rect::new(0.0, 0.0, 400.0, 300.0))
+        );
+
+        // Foreign window at different DPI: scales element when match_source is true,
+        // and strips origin + container so origin-local coordinates never bleed.
+        let foreign_scaled = build_overlay_modifier_ctx(OverlayModifierInputs {
+            source_rect: Some(Rect::new(15.0, 25.0, 100.0, 50.0)),
+            container_rect: Some(Rect::new(0.0, 0.0, 120.0, 120.0)),
+            window_size: Some((Size::new(400.0, 400.0), ScaleFactor::ONE)),
+            platform_viewport: None,
+            scale_ratio: 2.0,
+            match_source: true,
+            is_origin_window: false,
+        });
+        assert_eq!(foreign_scaled.viewport, Some(Size::new(400.0, 400.0)));
+        assert_eq!(
+            foreign_scaled.element,
+            Some(Rect::new(0.0, 0.0, 200.0, 100.0))
+        );
+        assert_eq!(foreign_scaled.origin, None);
+        assert_eq!(foreign_scaled.container, None);
+
+        // Unscaled mode ignores scale_ratio and falls back to platform viewport when window size is absent.
+        let unscaled_fallback = build_overlay_modifier_ctx(OverlayModifierInputs {
+            source_rect: Some(Rect::new(10.0, 20.0, 80.0, 40.0)),
+            container_rect: None,
+            window_size: None,
+            platform_viewport: Some(Size::new(1024.0, 768.0)),
+            scale_ratio: 2.0,
+            match_source: false,
+            is_origin_window: true,
+        });
+        assert_eq!(unscaled_fallback.viewport, Some(Size::new(1024.0, 768.0)));
+        assert_eq!(
+            unscaled_fallback.element,
+            Some(Rect::new(10.0, 20.0, 80.0, 40.0))
+        );
+    }
 }
 
 /// Hides a newly landed element in place while [`DragOverlay`] glides to its
@@ -1128,35 +1325,12 @@ pub fn SettleSlot<T: DndPayload>(
         }
     };
 
-    macro_rules! render_settle_slot {
-        ($tag:ident) => {
-            rsx! {
-                $tag {
-                    style: style,
-                    "data-settling": if hidden { "true" },
-                    onmounted: onmounted,
-                    ..attributes,
-                    {children}
-                }
-            }
-        };
-    }
-
-    match as_tag {
-        ElementTag::Div => render_settle_slot!(div),
-        ElementTag::Span => render_settle_slot!(span),
-        ElementTag::Li => render_settle_slot!(li),
-        ElementTag::Ul => render_settle_slot!(ul),
-        ElementTag::Ol => render_settle_slot!(ol),
-        ElementTag::Tr => render_settle_slot!(tr),
-        ElementTag::Tbody => render_settle_slot!(tbody),
-        ElementTag::Td => render_settle_slot!(td),
-        ElementTag::Section => render_settle_slot!(section),
-        ElementTag::Article => render_settle_slot!(article),
-        ElementTag::Aside => render_settle_slot!(aside),
-        ElementTag::Main => render_settle_slot!(main),
-        ElementTag::Nav => render_settle_slot!(nav),
-        ElementTag::Header => render_settle_slot!(header),
-        ElementTag::Footer => render_settle_slot!(footer),
-    }
+    super::render_element_tag!(
+        as_tag,
+        style: style,
+        "data-settling": if hidden { "true" },
+        onmounted: onmounted,
+        ..attributes,
+        {children}
+    )
 }

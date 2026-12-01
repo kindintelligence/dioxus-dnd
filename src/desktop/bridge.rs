@@ -9,7 +9,7 @@ use dioxus_desktop::tao::keyboard::ModifiersState as TaoModifiers;
 use dioxus_desktop::use_wry_event_handler;
 
 use crate::core::world::WorldDragToken;
-use crate::core::{use_joined_window, DndContext, JoinedWindow, PointerKind};
+use crate::core::{use_joined_window, DndContext, DndPayload, JoinedWindow, PointerKind};
 
 use super::platform;
 
@@ -89,7 +89,7 @@ fn map_modifiers(native: TaoModifiers) -> Modifiers {
 /// [`super::MultiWindowProvider`] mounts this automatically; when wiring
 /// manually, render inside `DndProvider<T>` (no-op if unjoined).
 #[component]
-pub fn DragBridge<T: Clone + PartialEq + 'static>(
+pub fn DragBridge<T: DndPayload>(
     /// Internal marker; never set this.
     #[props(default)]
     phantom: std::marker::PhantomData<T>,
@@ -102,17 +102,14 @@ pub fn DragBridge<T: Clone + PartialEq + 'static>(
     rsx! {}
 }
 
-fn use_legs<T: Clone + PartialEq + 'static>(joined: JoinedWindow<T>) {
+fn use_legs<T: DndPayload>(joined: JoinedWindow<T>) {
     let ctx = joined.world.context();
     let capability = platform::use_global_capability();
     use_shared_window_events(joined, ctx);
     platform::use_pointer_legs(joined, ctx, capability);
 }
 
-fn use_shared_window_events<T: Clone + PartialEq + 'static>(
-    joined: JoinedWindow<T>,
-    ctx: DndContext<T>,
-) {
+fn use_shared_window_events<T: DndPayload>(joined: JoinedWindow<T>, ctx: DndContext<T>) {
     let tripped = use_hook(|| Rc::new(Cell::new(None::<WorldDragToken>)));
     use_wry_event_handler(move |event, _| {
         let Event::WindowEvent { event, .. } = event else {

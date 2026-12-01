@@ -5,8 +5,8 @@ use dioxus::html::MountedData;
 use dioxus::prelude::*;
 
 use crate::core::hooks::{
-    is_zone_over, is_zone_rejected, use_bridge_world, use_dnd, use_zone_id, use_zone_registry,
-    zone_pointer, BridgeGeometry, RegisteredZoneArgs,
+    is_zone_over, is_zone_rejected, use_bridge_world_with_priority, use_dnd, use_zone_id,
+    use_zone_registry, zone_pointer, BridgeGeometry, RegisteredZoneArgs,
 };
 use crate::core::registry::ZonePolicy;
 use crate::core::types::{edge_of, DndPayload, DropOutcome, Edge, EdgeSet, ElementTag, ZoneId};
@@ -242,9 +242,10 @@ impl fmt::Debug for DropZoneAttrs {
 }
 
 impl DropZoneAttrs {
-    /// Presence-only `data-*` attributes without `onmounted`, in sorted name order.
+    /// Presence-only `data-*` attributes (`data-active`, `data-edge`,
+    /// `data-over`, `data-rejected`) without `onmounted`, in sorted name order.
     #[must_use]
-    pub(crate) fn data_attrs(&self) -> Vec<Attribute> {
+    pub fn data_attrs(&self) -> Vec<Attribute> {
         let mut attrs = Vec::with_capacity(4);
         if self.active {
             attrs.push(Attribute::new("data-active", "true", None, false));
@@ -552,10 +553,11 @@ pub(crate) fn FlatDropZone<T: DndPayload>(
 ///
 /// Prefer a single [`DropZone`] with an enum payload unless two providers
 /// genuinely coexist. For three or more worlds, see
-/// [`crate::bridge_drop_zone!`] or [`use_bridge_world`].
+/// [`crate::bridge_drop_zone!`] or [`crate::core::use_bridge_world`].
 ///
 /// Sets `data-active="true"` and `data-over="true"` whenever an acceptable
-/// drag from either world qualifies.
+/// drag from either world qualifies, and `data-rejected="true"` while hovered
+/// by a rejecting drag from either world (all omitted when inactive).
 #[component]
 pub fn BridgeDropZone<A: DndPayload, B: DndPayload>(
     /// Stable identity for this zone, valid in both worlds. Auto-generated
@@ -565,6 +567,13 @@ pub fn BridgeDropZone<A: DndPayload, B: DndPayload>(
     /// Human label for screen-reader announcements, used by both worlds.
     #[props(default)]
     label: Option<String>,
+    /// Collision priority for overlapping or competing zones in both worlds
+    /// (higher wins; default `0`).
+    #[props(default)]
+    priority: i32,
+    /// HTML element tag to render (defaults to [`ElementTag::Div`]).
+    #[props(default)]
+    as_tag: ElementTag,
     /// Return `false` to reject a payload from the first world.
     #[props(default)]
     accepts_a: Option<Callback<A, bool>>,
@@ -588,6 +597,8 @@ pub fn BridgeDropZone<A: DndPayload, B: DndPayload>(
                 zone_id: keyed_zone_id,
                 parent,
                 label: label.clone(),
+                priority,
+                as_tag,
                 accepts_a,
                 accepts_b,
                 on_drop_a,
@@ -604,6 +615,8 @@ fn BridgeDropZoneInstance<A: DndPayload, B: DndPayload>(
     zone_id: ZoneId,
     parent: Option<ZoneId>,
     label: Option<String>,
+    priority: i32,
+    as_tag: ElementTag,
     accepts_a: Option<Callback<A, bool>>,
     accepts_b: Option<Callback<B, bool>>,
     on_drop_a: EventHandler<DropOutcome<A>>,
@@ -615,36 +628,48 @@ fn BridgeDropZoneInstance<A: DndPayload, B: DndPayload>(
     use_context_provider(|| LiveParentZone(None));
     use_context_provider(|| ParentZone(zone_id));
     let geometry = use_hook(BridgeGeometry::default);
-    let a = use_bridge_world::<A>(
+    let a = use_bridge_world_with_priority::<A>(
         zone_id,
         parent,
         label.clone(),
         accepts_a,
         on_drop_a,
         geometry.clone(),
+        priority,
     );
-    let b = use_bridge_world::<B>(
+    let b = use_bridge_world_with_priority::<B>(
         zone_id,
         parent,
         label,
         accepts_b,
         on_drop_b,
         geometry.clone(),
+        priority,
     );
     let mut attributes = attributes;
-    super::protect_attributes(&mut attributes, &["data-active", "data-over", "onmounted"]);
-
-    rsx! {
-        div {
-            "data-active": if a.active || b.active { "true" },
-            "data-over": if a.over || b.over { "true" },
-            onmounted: move |evt: Event<MountedData>| {
-                geometry.mount_and_measure(evt.data());
-            },
-            ..attributes,
-            {children}
-        }
+    super::protect_attributes(
+        &mut attributes,
+        &["data-active", "data-over", "data-rejected", "onmounted"],
+    );
+    let mut merged_attrs = Vec::with_capacity(attributes.len() + 4);
+    if a.active || b.active {
+        merged_attrs.push(Attribute::new("data-active", "true", None, false));
     }
+    if a.over || b.over {
+        merged_attrs.push(Attribute::new("data-over", "true", None, false));
+    }
+    if a.rejected || b.rejected {
+        merged_attrs.push(Attribute::new("data-rejected", "true", None, false));
+    }
+    merged_attrs.push(dioxus::html::events::onmounted(
+        move |evt: Event<MountedData>| {
+            geometry.mount_and_measure(evt.data());
+        },
+    ));
+    merged_attrs.extend(attributes);
+    merged_attrs.sort_by_key(|attr| (attr.name, attr.namespace));
+
+    super::render_element_tag!(as_tag, { ..merged_attrs, {children} })
 }
 
 /// Generates a bridge drop-zone component for N coexisting payload worlds.
@@ -652,8 +677,8 @@ fn BridgeDropZoneInstance<A: DndPayload, B: DndPayload>(
 /// Each `(Type, accepts_prop, on_drop_prop)` entry registers one world with an
 /// optional `Callback<Type, bool>` filter and required
 /// `EventHandler<DropOutcome<Type>>`. The generated component accepts `id`,
-/// `label`, and forwarded `div` attributes, and sets `data-active`/`data-over`
-/// whenever any world qualifies.
+/// `label`, `priority`, `as_tag`, and forwarded `div` attributes, and sets
+/// `data-active`, `data-over`, and `data-rejected` whenever any world qualifies.
 ///
 /// Requires `use dioxus::prelude::*;` in scope and an ancestor `DndProvider`
 /// for each listed type.
@@ -699,6 +724,13 @@ macro_rules! bridge_drop_zone {
             /// world.
             #[props(default)]
             label: ::std::option::Option<::std::string::String>,
+            /// Collision priority for overlapping or competing zones in every
+            /// world (higher wins; default `0`).
+            #[props(default)]
+            priority: i32,
+            /// HTML element tag to render (defaults to `ElementTag::Div`).
+            #[props(default)]
+            as_tag: $crate::core::ElementTag,
             $(
                 #[props(default)]
                 $accepts: ::std::option::Option<::dioxus::prelude::Callback<$ty, bool>>,
@@ -716,36 +748,91 @@ macro_rules! bridge_drop_zone {
             let geometry = use_hook($crate::core::BridgeGeometry::default);
             let mut attributes = attributes;
             attributes.retain(|attribute| {
-                !matches!(attribute.name, "data-active" | "data-over" | "onmounted")
+                !matches!(
+                    attribute.name,
+                    "data-active" | "data-over" | "data-rejected" | "onmounted"
+                )
             });
             let mut active = false;
             let mut over = false;
+            let mut rejected = false;
             $(
-                let world = $crate::core::use_bridge_world::<$ty>(
+                let world = $crate::core::hooks::use_bridge_world_with_priority::<$ty>(
                     zone_id,
                     parent,
                     label.clone(),
                     $accepts,
                     $on_drop,
                     geometry.clone(),
+                    priority,
                 );
                 active |= world.active;
                 over |= world.over;
+                rejected |= world.rejected;
             )+
+
+            let mut merged_attrs = ::std::vec::Vec::with_capacity(attributes.len() + 4);
+            if active {
+                merged_attrs.push(::dioxus::prelude::Attribute::new(
+                    "data-active",
+                    "true",
+                    None,
+                    false,
+                ));
+            }
+            if over {
+                merged_attrs.push(::dioxus::prelude::Attribute::new(
+                    "data-over",
+                    "true",
+                    None,
+                    false,
+                ));
+            }
+            if rejected {
+                merged_attrs.push(::dioxus::prelude::Attribute::new(
+                    "data-rejected",
+                    "true",
+                    None,
+                    false,
+                ));
+            }
+            merged_attrs.push(::dioxus::html::events::onmounted(
+                move |evt: Event<::dioxus::html::MountedData>| {
+                    geometry.mount_and_measure(evt.data());
+                },
+            ));
+            merged_attrs.extend(attributes);
+            merged_attrs.sort_by_key(|attr| (attr.name, attr.namespace));
+
+            #[allow(unreachable_patterns)]
+            let element = match as_tag {
+                $crate::core::ElementTag::Div => rsx! { div { ..merged_attrs, {children} } },
+                $crate::core::ElementTag::Span => rsx! { span { ..merged_attrs, {children} } },
+                $crate::core::ElementTag::Li => rsx! { li { ..merged_attrs, {children} } },
+                $crate::core::ElementTag::Ul => rsx! { ul { ..merged_attrs, {children} } },
+                $crate::core::ElementTag::Ol => rsx! { ol { ..merged_attrs, {children} } },
+                $crate::core::ElementTag::Tr => rsx! { tr { ..merged_attrs, {children} } },
+                $crate::core::ElementTag::Tbody => rsx! { tbody { ..merged_attrs, {children} } },
+                $crate::core::ElementTag::Td => rsx! { td { ..merged_attrs, {children} } },
+                $crate::core::ElementTag::Section => {
+                    rsx! { section { ..merged_attrs, {children} } }
+                }
+                $crate::core::ElementTag::Article => {
+                    rsx! { article { ..merged_attrs, {children} } }
+                }
+                $crate::core::ElementTag::Aside => rsx! { aside { ..merged_attrs, {children} } },
+                $crate::core::ElementTag::Main => rsx! { main { ..merged_attrs, {children} } },
+                $crate::core::ElementTag::Nav => rsx! { nav { ..merged_attrs, {children} } },
+                $crate::core::ElementTag::Header => rsx! { header { ..merged_attrs, {children} } },
+                $crate::core::ElementTag::Footer => rsx! { footer { ..merged_attrs, {children} } },
+                _ => rsx! { div { ..merged_attrs, {children} } },
+            };
 
             rsx! {
                 $crate::core::BridgeParentZoneBoundary {
                     key: "{zone_id}",
                     zone_id,
-                    div {
-                        "data-active": if active { "true" },
-                        "data-over": if over { "true" },
-                        onmounted: move |evt: Event<::dioxus::html::MountedData>| {
-                            geometry.mount_and_measure(evt.data());
-                        },
-                        ..attributes,
-                        {children}
-                    }
+                    {element}
                 }
             }
         }
@@ -1216,5 +1303,142 @@ mod tests {
         assert_eq!(sim.over(&dom), Some(ZoneId::new(3)));
         assert_eq!(sim.release(&dom), Some(ZoneId::new(3)));
         assert_eq!(dropped.get(), 42);
+    }
+
+    crate::bridge_drop_zone!(TestMacroBridge {
+        (u32, accepts_a, on_drop_a),
+        (String, accepts_b, on_drop_b),
+    });
+
+    #[test]
+    fn bridge_zones_support_priority_as_tag_and_data_rejected() {
+        use crate::core::hooks::use_bridge_world;
+        use crate::core::Rect;
+        use crate::test::{drag_sim, rerender, DragSimProbe};
+
+        const BRIDGE: ZoneId = ZoneId::new(501);
+        const LOW: ZoneId = ZoneId::new(502);
+        const MACRO: ZoneId = ZoneId::new(503);
+        const WORLD: ZoneId = ZoneId::new(504);
+
+        #[derive(Clone, Props)]
+        struct BridgeTestProps {
+            world_rejected: Rc<Cell<bool>>,
+            dropped: Rc<Cell<Option<&'static str>>>,
+        }
+        impl PartialEq for BridgeTestProps {
+            fn eq(&self, other: &Self) -> bool {
+                Rc::ptr_eq(&self.world_rejected, &other.world_rejected)
+                    && Rc::ptr_eq(&self.dropped, &other.dropped)
+            }
+        }
+
+        #[component]
+        fn WorldProbe(world_rejected: Rc<Cell<bool>>) -> Element {
+            let geometry = use_hook(BridgeGeometry::default);
+            let w = use_bridge_world::<u32>(
+                WORLD,
+                None,
+                None,
+                Some(Callback::new(|v: u32| v >= 10)),
+                EventHandler::new(|_| {}),
+                geometry,
+            );
+            world_rejected.set(w.rejected);
+            rsx! { div { "probe" } }
+        }
+
+        fn app(props: BridgeTestProps) -> Element {
+            let d1 = props.dropped.clone();
+            let d2 = props.dropped.clone();
+            let d3 = props.dropped.clone();
+            rsx! {
+                DndProvider::<u32> {
+                    DndProvider::<String> {
+                        DragSimProbe::<u32> {}
+                        BridgeDropZone::<u32, String> {
+                            id: BRIDGE,
+                            priority: 10,
+                            as_tag: ElementTag::Section,
+                            class: "b-sec",
+                            accepts_a: move |v: u32| v >= 10,
+                            on_drop_a: move |_| d1.set(Some("bridge")),
+                            on_drop_b: move |_| {},
+                            "bridge"
+                        }
+                        DropZone::<u32> {
+                            id: LOW,
+                            priority: 0,
+                            on_drop: move |_| d2.set(Some("low")),
+                            "low"
+                        }
+                        TestMacroBridge {
+                            id: MACRO,
+                            priority: 10,
+                            as_tag: ElementTag::Article,
+                            class: "b-art",
+                            accepts_a: move |v: u32| v >= 10,
+                            on_drop_a: move |_| d3.set(Some("macro")),
+                            on_drop_b: move |_| {},
+                            "macro"
+                        }
+                        WorldProbe { world_rejected: props.world_rejected }
+                    }
+                }
+            }
+        }
+
+        let world_rejected = Rc::new(Cell::new(false));
+        let dropped = Rc::new(Cell::new(None));
+        let mut dom = VirtualDom::new_with_props(
+            app,
+            BridgeTestProps {
+                world_rejected: world_rejected.clone(),
+                dropped: dropped.clone(),
+            },
+        );
+        dom.rebuild_in_place();
+        let idle = dioxus_ssr::render(&dom);
+        assert!(idle.contains(r#"<section class="b-sec""#), "{idle}");
+        assert!(idle.contains(r#"<article class="b-art""#), "{idle}");
+        assert!(!idle.contains("data-rejected"), "{idle}");
+
+        let mut sim = drag_sim::<u32>();
+        sim.place(&dom, BRIDGE, Rect::new(0.0, 0.0, 100.0, 50.0));
+        sim.place(&dom, LOW, Rect::new(0.0, 0.0, 100.0, 50.0));
+        sim.place(&dom, MACRO, Rect::new(150.0, 0.0, 100.0, 50.0));
+        sim.place(&dom, WORLD, Rect::new(300.0, 0.0, 100.0, 50.0));
+
+        // Higher priority BridgeDropZone beats later DropZone.
+        sim.pick_up(&dom, 20u32);
+        sim.move_to(&dom, Point::new(50.0, 25.0));
+        assert_eq!(sim.release(&dom), Some(BRIDGE));
+        assert_eq!(dropped.get(), Some("bridge"));
+
+        // Rejecting payload lights up data-rejected on BridgeDropZone, macro bridge, and BridgeWorld.
+        sim.pick_up(&dom, 1u32);
+        sim.move_to(&dom, Point::new(50.0, 25.0));
+        rerender(&mut dom);
+        let h1 = dioxus_ssr::render(&dom);
+        assert!(h1.contains(r#"data-rejected="true""#), "{h1}");
+
+        sim.move_to(&dom, Point::new(200.0, 25.0));
+        rerender(&mut dom);
+        let h2 = dioxus_ssr::render(&dom);
+        let art = h2
+            .split("<article")
+            .nth(1)
+            .and_then(|s| s.split('>').next())
+            .expect("article tag");
+        assert!(art.contains(r#"data-rejected="true""#), "{art}");
+
+        sim.move_to(&dom, Point::new(350.0, 25.0));
+        rerender(&mut dom);
+        assert!(world_rejected.get());
+
+        sim.move_to(&dom, Point::new(900.0, 900.0));
+        rerender(&mut dom);
+        assert!(!world_rejected.get());
+        sim.cancel(&dom);
     }
 }

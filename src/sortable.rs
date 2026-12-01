@@ -13,7 +13,8 @@ use crate::a11y::use_reduced_motion_css;
 use crate::core::activation::DEFAULT_DRAG_THRESHOLD_PX;
 pub(crate) use crate::core::components::RELEASE_RECOVERY_MOVES;
 use crate::core::components::{
-    overlay_style, pointer_client, primary_press, touch_style, HoldTimer, CAPTURE_SHIELD_Z_INDEX,
+    overlay_style, pointer_client, primary_press, render_element_tag, touch_style, HoldTimer,
+    CAPTURE_SHIELD_Z_INDEX,
 };
 use crate::core::hooks::use_rect_refresh_thunk;
 use crate::core::{
@@ -80,52 +81,6 @@ pub(crate) fn retain_sortable_keys(
     }
     index_keys.set(render_keys);
 }
-
-/// Dispatch an [`crate::core::ElementTag`] to the corresponding RSX element
-/// without duplicating caller markup across variants.
-macro_rules! render_element_tag {
-    ($tag:expr, key: $key:expr, { $($body:tt)* }) => {{
-        let dnd_key = $key;
-        match $tag {
-            $crate::core::ElementTag::Div => dioxus::prelude::rsx! { div { key: "{dnd_key}", $($body)* } },
-            $crate::core::ElementTag::Span => dioxus::prelude::rsx! { span { key: "{dnd_key}", $($body)* } },
-            $crate::core::ElementTag::Li => dioxus::prelude::rsx! { li { key: "{dnd_key}", $($body)* } },
-            $crate::core::ElementTag::Ul => dioxus::prelude::rsx! { ul { key: "{dnd_key}", $($body)* } },
-            $crate::core::ElementTag::Ol => dioxus::prelude::rsx! { ol { key: "{dnd_key}", $($body)* } },
-            $crate::core::ElementTag::Tr => dioxus::prelude::rsx! { tr { key: "{dnd_key}", $($body)* } },
-            $crate::core::ElementTag::Tbody => dioxus::prelude::rsx! { tbody { key: "{dnd_key}", $($body)* } },
-            $crate::core::ElementTag::Td => dioxus::prelude::rsx! { td { key: "{dnd_key}", $($body)* } },
-            $crate::core::ElementTag::Section => dioxus::prelude::rsx! { section { key: "{dnd_key}", $($body)* } },
-            $crate::core::ElementTag::Article => dioxus::prelude::rsx! { article { key: "{dnd_key}", $($body)* } },
-            $crate::core::ElementTag::Aside => dioxus::prelude::rsx! { aside { key: "{dnd_key}", $($body)* } },
-            $crate::core::ElementTag::Main => dioxus::prelude::rsx! { main { key: "{dnd_key}", $($body)* } },
-            $crate::core::ElementTag::Nav => dioxus::prelude::rsx! { nav { key: "{dnd_key}", $($body)* } },
-            $crate::core::ElementTag::Header => dioxus::prelude::rsx! { header { key: "{dnd_key}", $($body)* } },
-            $crate::core::ElementTag::Footer => dioxus::prelude::rsx! { footer { key: "{dnd_key}", $($body)* } },
-        }
-    }};
-    ($tag:expr, { $($body:tt)* }) => {
-        match $tag {
-            $crate::core::ElementTag::Div => dioxus::prelude::rsx! { div { $($body)* } },
-            $crate::core::ElementTag::Span => dioxus::prelude::rsx! { span { $($body)* } },
-            $crate::core::ElementTag::Li => dioxus::prelude::rsx! { li { $($body)* } },
-            $crate::core::ElementTag::Ul => dioxus::prelude::rsx! { ul { $($body)* } },
-            $crate::core::ElementTag::Ol => dioxus::prelude::rsx! { ol { $($body)* } },
-            $crate::core::ElementTag::Tr => dioxus::prelude::rsx! { tr { $($body)* } },
-            $crate::core::ElementTag::Tbody => dioxus::prelude::rsx! { tbody { $($body)* } },
-            $crate::core::ElementTag::Td => dioxus::prelude::rsx! { td { $($body)* } },
-            $crate::core::ElementTag::Section => dioxus::prelude::rsx! { section { $($body)* } },
-            $crate::core::ElementTag::Article => dioxus::prelude::rsx! { article { $($body)* } },
-            $crate::core::ElementTag::Aside => dioxus::prelude::rsx! { aside { $($body)* } },
-            $crate::core::ElementTag::Main => dioxus::prelude::rsx! { main { $($body)* } },
-            $crate::core::ElementTag::Nav => dioxus::prelude::rsx! { nav { $($body)* } },
-            $crate::core::ElementTag::Header => dioxus::prelude::rsx! { header { $($body)* } },
-            $crate::core::ElementTag::Footer => dioxus::prelude::rsx! { footer { $($body)* } },
-        }
-    };
-}
-
-pub(crate) use render_element_tag;
 
 static NEXT_SORT_SIM_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -1599,14 +1554,15 @@ pub fn SortableList(
         {rows.into_iter()}
     });
 
-    rsx! {
-        // Placed outside the list container so <style> does not shift :first-child/:nth-child indices
-        // or violate restricted parent content models (<tbody>, <ul>, <ol>).
-        {reduced_motion_css}
-        {container_node}
-        // Keep shield, timer, and floating overlay outside the container so <tbody>/<ul>/<ol>
-        // contain only semantic item children.
-        if current_drag.is_dragging() && !captured() {
+    let show_shield = current_drag.is_dragging() && !captured();
+    let active_hold_pid = hold_pid();
+    let hold_timer_tag = if as_tag == ElementTag::Tbody {
+        ElementTag::Td
+    } else {
+        ElementTag::Div
+    };
+    let drag_aux = rsx! {
+        if show_shield {
             CaptureShield {
                 on_pointer_move,
                 on_pointer_up,
@@ -1615,9 +1571,10 @@ pub fn SortableList(
                 on_context_menu,
             }
         }
-        if let Some(pid) = hold_pid() {
+        if let Some(pid) = active_hold_pid {
             HoldTimer {
                 pointer_id: pid,
+                as_tag: hold_timer_tag,
                 on_hold: move |pid| feed(GestureEvent::Hold { pointer_id: pid }),
             }
         }
@@ -1664,6 +1621,42 @@ pub fn SortableList(
                     {cb.call(s.index)}
                 }
             }
+        }
+    };
+
+    if as_tag == ElementTag::Tbody {
+        let has_aux = reduced_motion_css.is_some()
+            || show_shield
+            || active_hold_pid.is_some()
+            || overlay_ghost.is_some()
+            || active_settle.is_some();
+        // Inside `<table>`, wrap auxiliary `<style>`/`<div>` elements in a hidden
+        // `<tfoot><tr><td>` so neither `<tbody>` nor `<table>` receives invalid children.
+        rsx! {
+            {container_node}
+            if has_aux {
+                tfoot {
+                    aria_hidden: true,
+                    style: "position: absolute; width: 0; height: 0; border: 0; padding: 0; margin: 0;",
+                    tr {
+                        td {
+                            style: "padding: 0; border: 0;",
+                            {reduced_motion_css}
+                            {drag_aux}
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        rsx! {
+            // Placed outside the list container so <style> does not shift :first-child/:nth-child indices
+            // or violate restricted parent content models (<tbody>, <ul>, <ol>).
+            {reduced_motion_css}
+            {container_node}
+            // Keep shield, timer, and floating overlay outside the container so <tbody>/<ul>/<ol>
+            // contain only semantic item children.
+            {drag_aux}
         }
     }
 }
@@ -2004,8 +1997,10 @@ mod tests {
             .expect("<tbody> rendered");
         let tbody_end = html.find("</tbody>").expect("</tbody> rendered");
         assert!(
-            style_pos < tbody_pos,
-            "<style> must render outside <tbody>: {html}"
+            style_pos > tbody_end
+                && html[tbody_end..style_pos].contains("<tfoot")
+                && html[tbody_end..style_pos].contains("<td"),
+            "<style> must render outside <tbody> inside a hidden <tfoot><tr><td> cell: {html}"
         );
         let inner = &html[tbody_pos..tbody_end];
         assert_eq!(

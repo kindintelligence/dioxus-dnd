@@ -5,7 +5,6 @@ use std::time::Duration;
 
 use dioxus::prelude::*;
 use dioxus_dnd::prelude::*;
-use dioxus_dnd::tree::apply_tree_drop;
 
 use crate::ui::*;
 
@@ -348,7 +347,7 @@ fn FilesTreeDemo() -> Element {
                                                 }
                                             }
                                         },
-                                        class: "dnd-tree-row rounded-md transition-colors data-[intent=into]:bg-zinc-900/[0.06] dark:data-[intent=into]:bg-white/[0.08]",
+                                        class: "dnd-tree-row rounded-md transition-colors data-[intent=into]:bg-zinc-900/[0.06] dark:data-[intent=into]:bg-white/[0.08] data-rejected:bg-rose-500/10 data-rejected:ring-1 data-rejected:ring-rose-500/40",
                                         Draggable::<u64> {
                                             payload: n.id,
                                             label: n.name,

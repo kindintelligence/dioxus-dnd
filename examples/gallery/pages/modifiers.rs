@@ -29,13 +29,25 @@ pub fn ModifiersPage() -> Element {
                     ("DragModifier::Custom", "fn(Point, &ModifierCtx) -> Point", "Runs a pure function constraint over the proposed point and context."),
                     ("ModifierCtx", "container, element, origin, viewport", "Geometry context supplied to apply_modifiers."),
                     ("apply_modifiers", "fn(&[DragModifier], Point, &ModifierCtx)", "Runs a slice of modifiers sequentially in order."),
+                    ("DragOverlay { modifiers }", "Vec<DragModifier>", "Applies a modifier chain directly to the floating ghost anchor."),
                 ],
             }
         }
     }
 }
 
-const SNIPPET: &str = r#"let ctx = ModifierCtx::new()
+const SNIPPET: &str = r#"// Declarative: constrain a DragOverlay ghost directly
+DragOverlay::<Card> {
+    modifiers: vec![
+        DragModifier::RestrictToAxis(Axis::Horizontal),
+        DragModifier::Snap { x: 24.0, y: 24.0 },
+        DragModifier::KeepInsideWindow,
+    ],
+    render: move |card: Card| rsx! { CardFace { card } },
+}
+
+// Imperative: apply modifiers directly to a proposed canvas point
+let ctx = ModifierCtx::new()
     .with_container(Rect::new(0.0, 0.0, 480.0, 224.0))
     .with_element(Rect::new(0.0, 0.0, 128.0, 44.0))
     .with_origin(origin)

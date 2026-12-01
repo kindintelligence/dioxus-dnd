@@ -125,6 +125,20 @@ impl PressState {
     }
 }
 
+/// Native table and list elements carry implicit ARIA roles (`row`, `listitem`,
+/// `cell`, `rowgroup`, `list`) that `role="button"` would overwrite.
+const fn suppresses_button_role(tag: ElementTag) -> bool {
+    matches!(
+        tag,
+        ElementTag::Tr
+            | ElementTag::Li
+            | ElementTag::Td
+            | ElementTag::Tbody
+            | ElementTag::Ul
+            | ElementTag::Ol
+    )
+}
+
 /// Configuration for [`use_draggable_attrs`].
 #[non_exhaustive]
 pub struct DraggableOptions<T: DndPayload> {
@@ -145,14 +159,26 @@ pub struct DraggableOptions<T: DndPayload> {
     pub touch: TouchSense,
     /// Human label used in screen-reader announcements ("Picked up {label}").
     pub label: Option<String>,
+    /// Semantic HTML element tag rendered by the host element (defaults to
+    /// [`ElementTag::Div`]). Governs default ARIA role preservation and
+    /// [`DraggableAttrs::aux`] tag selection.
+    pub as_tag: ElementTag,
+    /// Explicit `tabindex` override (`None` uses `0` for enabled surface
+    /// draggables and `-1` otherwise).
+    pub tabindex: Option<i64>,
+    /// Explicit ARIA `role` override. When unset, enabled surface draggables
+    /// default to `Some("button")` except on table/list elements where native
+    /// semantics are preserved.
+    pub role: Option<&'static str>,
+    role_override: bool,
     /// Fired when a drag begins.
     pub on_drag_start: Option<EventHandler<()>>,
     /// Fired when the drag ends with a [`DragCompletion`] (`Dropped` or
     /// `Cancelled(CancelReason)`).
     pub on_drag_end: Option<EventHandler<DragCompletion>>,
-    /// Internal click listener invoked only when a click is not suppressed as
-    /// a trailing post-drag click.
-    pub(crate) on_click: Option<Callback<MouseEvent>>,
+    /// Click listener invoked only when a click is not suppressed as a trailing
+    /// post-drag click.
+    pub on_click: Option<Callback<MouseEvent>>,
 }
 
 impl<T: DndPayload> Clone for DraggableOptions<T> {
@@ -166,6 +192,10 @@ impl<T: DndPayload> Clone for DraggableOptions<T> {
             activation: self.activation.clone(),
             touch: self.touch,
             label: self.label.clone(),
+            as_tag: self.as_tag,
+            tabindex: self.tabindex,
+            role: self.role,
+            role_override: self.role_override,
             on_drag_start: self.on_drag_start,
             on_drag_end: self.on_drag_end,
             on_click: self.on_click,
@@ -183,6 +213,10 @@ impl<T: DndPayload> PartialEq for DraggableOptions<T> {
             && self.activation == other.activation
             && self.touch == other.touch
             && self.label == other.label
+            && self.as_tag == other.as_tag
+            && self.tabindex == other.tabindex
+            && self.role == other.role
+            && self.role_override == other.role_override
             && self.on_drag_start == other.on_drag_start
             && self.on_drag_end == other.on_drag_end
             && self.on_click == other.on_click
@@ -199,8 +233,12 @@ impl<T: DndPayload> fmt::Debug for DraggableOptions<T> {
             .field("activation", &self.activation)
             .field("touch", &self.touch)
             .field("label", &self.label)
+            .field("as_tag", &self.as_tag)
+            .field("tabindex", &self.tabindex)
+            .field("role", &self.role)
             .field("has_on_drag_start", &self.on_drag_start.is_some())
             .field("has_on_drag_end", &self.on_drag_end.is_some())
+            .field("has_on_click", &self.on_click.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -219,6 +257,10 @@ impl<T: DndPayload> DraggableOptions<T> {
             activation: ActivationPolicy::default(),
             touch: TouchSense::default(),
             label: None,
+            as_tag: ElementTag::Div,
+            tabindex: None,
+            role: None,
+            role_override: false,
             on_drag_start: None,
             on_drag_end: None,
             on_click: None,
@@ -267,6 +309,29 @@ impl<T: DndPayload> DraggableOptions<T> {
         self
     }
 
+    /// Set the semantic host element tag (affects default `role` and [`DraggableAttrs::aux`]).
+    #[must_use]
+    pub const fn with_as_tag(mut self, as_tag: ElementTag) -> Self {
+        self.as_tag = as_tag;
+        self
+    }
+
+    /// Override the emitted `tabindex` attribute explicitly.
+    #[must_use]
+    pub const fn with_tabindex(mut self, tabindex: i64) -> Self {
+        self.tabindex = Some(tabindex);
+        self
+    }
+
+    /// Override the emitted ARIA `role` attribute (`Some("option")` sets
+    /// `role="option"`; `None` suppresses the default `role="button"`).
+    #[must_use]
+    pub fn with_role(mut self, role: impl Into<Option<&'static str>>) -> Self {
+        self.role = role.into();
+        self.role_override = true;
+        self
+    }
+
     #[must_use]
     pub fn with_on_drag_start(mut self, on_drag_start: EventHandler<()>) -> Self {
         self.on_drag_start = Some(on_drag_start);
@@ -279,11 +344,10 @@ impl<T: DndPayload> DraggableOptions<T> {
         self
     }
 
+    /// Attach a click listener that runs only when not suppressed as a trailing
+    /// post-drag click.
     #[must_use]
-    pub(crate) fn with_on_click(
-        mut self,
-        on_click: impl Into<Option<Callback<MouseEvent>>>,
-    ) -> Self {
+    pub fn with_on_click(mut self, on_click: impl Into<Option<Callback<MouseEvent>>>) -> Self {
         self.on_click = on_click.into();
         self
     }
@@ -300,6 +364,9 @@ pub struct DraggableAttrs {
     /// Whether dragging is currently disabled.
     pub disabled: bool,
     surface: bool,
+    as_tag: ElementTag,
+    role: Option<&'static str>,
+    tabindex: i64,
     base_style: &'static str,
     show_shield: bool,
     hold_pid: Option<PointerId>,
@@ -342,14 +409,14 @@ impl DraggableAttrs {
 
     /// Required invariant CSS declarations (`touch-action`, `user-select`, etc.).
     #[must_use]
-    pub(crate) const fn base_style(&self) -> &'static str {
+    pub const fn base_style(&self) -> &'static str {
         self.base_style
     }
 
     /// Draggable attributes and listeners omitting `onmounted` and `style`,
     /// sorted by attribute name for composite wrappers.
     #[must_use]
-    pub(crate) fn attrs_without_mounted_or_style(&self) -> Vec<Attribute> {
+    pub fn attrs_without_mounted_or_style(&self) -> Vec<Attribute> {
         let on_pointer_down = self.on_pointer_down;
         let on_pointer_move = self.on_pointer_move;
         let on_pointer_up = self.on_pointer_up;
@@ -412,16 +479,12 @@ impl DraggableAttrs {
         attrs.push(dioxus::html::events::ontouchmove(move |evt| {
             on_touch_move.call(evt)
         }));
-        if self.surface {
-            attrs.push(Attribute::new("role", "button", None, false));
+        if let Some(role) = self.role {
+            attrs.push(Attribute::new("role", role, None, false));
         }
         attrs.push(Attribute::new(
             "tabindex",
-            AttributeValue::Int(if self.disabled || !self.surface {
-                -1
-            } else {
-                0
-            }),
+            AttributeValue::Int(self.tabindex),
             None,
             false,
         ));
@@ -448,9 +511,10 @@ impl DraggableAttrs {
     }
 
     /// Auxiliary capture shield and hold-timer elements rendered as children
-    /// of the draggable element when active (adapting the capture shield tag
-    /// for `<tr>` containers).
-    pub(crate) fn aux_for_tag(&self, as_tag: ElementTag) -> Element {
+    /// of the draggable element when active, adapting tags for table and list
+    /// containers (`<tr>`, `<tbody>`, `<ul>`, `<ol>`).
+    #[must_use = "include these auxiliary elements inside the draggable host"]
+    pub fn aux_for_tag(&self, as_tag: ElementTag) -> Element {
         let show_shield = self.show_shield;
         let active_hold_pid = self.hold_pid;
         let activation_delays = &self.activation_delays;
@@ -461,16 +525,35 @@ impl DraggableAttrs {
             // handlers above when native capture is unavailable; gated on
             // `dnd.dragging()` so external completion never strands an input shield.
             if show_shield {
-                if as_tag == ElementTag::Tr {
-                    td {
-                        style: "position: fixed; inset: 0; z-index: {CAPTURE_SHIELD_Z_INDEX}; touch-action: none;",
-                        aria_hidden: true,
-                    }
-                } else {
-                    div {
-                        style: "position: fixed; inset: 0; z-index: {CAPTURE_SHIELD_Z_INDEX}; touch-action: none;",
-                        aria_hidden: true,
-                    }
+                match as_tag {
+                    ElementTag::Tr => rsx! {
+                        td {
+                            style: "position: fixed; inset: 0; z-index: {CAPTURE_SHIELD_Z_INDEX}; touch-action: none;",
+                            aria_hidden: true,
+                        }
+                    },
+                    ElementTag::Tbody => rsx! {
+                        tr {
+                            style: "position: absolute; width: 0; height: 0; overflow: hidden;",
+                            aria_hidden: true,
+                            td {
+                                style: "position: fixed; inset: 0; z-index: {CAPTURE_SHIELD_Z_INDEX}; touch-action: none;",
+                                aria_hidden: true,
+                            }
+                        }
+                    },
+                    ElementTag::Ul | ElementTag::Ol => rsx! {
+                        li {
+                            style: "position: fixed; inset: 0; z-index: {CAPTURE_SHIELD_Z_INDEX}; list-style: none; touch-action: none;",
+                            aria_hidden: true,
+                        }
+                    },
+                    _ => rsx! {
+                        div {
+                            style: "position: fixed; inset: 0; z-index: {CAPTURE_SHIELD_Z_INDEX}; touch-action: none;",
+                            aria_hidden: true,
+                        }
+                    },
                 }
             }
             if let Some(pid) = active_hold_pid {
@@ -478,6 +561,7 @@ impl DraggableAttrs {
                     HoldTimer {
                         pointer_id: pid,
                         delay: HOLD_DELAY,
+                        as_tag,
                         on_hold: move |pid| on_legacy_hold.call(pid),
                     }
                 } else {
@@ -488,6 +572,7 @@ impl DraggableAttrs {
                             key: "{timer_index}-{duration.as_millis()}",
                             pointer_id: pid,
                             delay: duration,
+                            as_tag,
                             on_hold: move |pid| on_constraint_hold.call((pid, tolerance)),
                         }
                     }
@@ -497,9 +582,11 @@ impl DraggableAttrs {
     }
 
     /// Auxiliary capture shield and hold-timer elements to include inside the
-    /// element receiving `..drag.attrs()` (empty when idle).
+    /// element receiving `..drag.attrs()` (empty when idle), adapted for the
+    /// configured [`DraggableOptions::as_tag`].
+    #[must_use = "include these auxiliary elements inside the draggable host"]
     pub fn aux(&self) -> Element {
-        self.aux_for_tag(ElementTag::Div)
+        self.aux_for_tag(self.as_tag)
     }
 }
 
@@ -521,6 +608,10 @@ pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> Dragg
         activation,
         touch,
         label,
+        as_tag,
+        tabindex,
+        role,
+        role_override,
         on_drag_start,
         on_drag_end,
         on_click: on_click_cb,
@@ -1454,11 +1545,23 @@ pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> Dragg
         matches!(phase(), GesturePhase::Dragging { .. }) && dnd_dragging && !captured();
     let active_hold_pid = hold_pid();
 
+    let resolved_role = if role_override || role.is_some() {
+        role
+    } else if surface && !suppresses_button_role(as_tag) {
+        Some("button")
+    } else {
+        None
+    };
+    let resolved_tabindex = tabindex.unwrap_or(if disabled || !surface { -1 } else { 0 });
+
     DraggableAttrs {
         drag_id,
         dragging: is_dragging,
         disabled,
         surface,
+        as_tag,
+        role: resolved_role,
+        tabindex: resolved_tabindex,
         base_style: touch_style(touch),
         show_shield,
         hold_pid: active_hold_pid,
@@ -1578,12 +1681,17 @@ fn DraggableInstance<T: DndPayload>(
         activation,
         touch,
         label,
+        as_tag,
+        tabindex: None,
+        role: None,
+        role_override: false,
         on_drag_start,
         on_drag_end,
         on_click: None,
     });
     let mut attributes = attributes;
     let custom_tabindex = take_attribute(&mut attributes, "tabindex");
+    let custom_role = take_attribute(&mut attributes, "role");
     super::protect_attributes(
         &mut attributes,
         &[
@@ -1601,7 +1709,6 @@ fn DraggableInstance<T: DndPayload>(
             "onblur",
             "ontouchmove",
             "oncontextmenu",
-            "role",
             "aria-roledescription",
             "onkeydown",
             "onfocusout",
@@ -1625,6 +1732,13 @@ fn DraggableInstance<T: DndPayload>(
             merged_attrs.push(Attribute::new("tabindex", tabindex, None, false));
         }
     }
+    if let Some(role) = custom_role {
+        if let Some(slot) = merged_attrs.iter_mut().find(|attr| attr.name == "role") {
+            slot.value = role;
+        } else {
+            merged_attrs.push(Attribute::new("role", role, None, false));
+        }
+    }
     merged_attrs.push(Attribute::new("style", style, None, false));
     let on_mounted = drag.on_mounted_cb;
     merged_attrs.push(dioxus::html::events::onmounted(
@@ -1634,13 +1748,13 @@ fn DraggableInstance<T: DndPayload>(
     ));
     merged_attrs.extend(attributes);
     merged_attrs.sort_by_key(|attr| (attr.name, attr.namespace));
-    let aux = drag.aux_for_tag(as_tag);
+    let aux = drag.aux();
 
     super::render_element_tag!(
         as_tag,
         ..merged_attrs,
-        {aux}
         {children}
+        {aux}
     )
 }
 
@@ -2159,5 +2273,110 @@ mod tests {
         );
         dom.render_immediate(&mut ids);
         assert_eq!(dropped.get(), 55);
+    }
+
+    #[test]
+    fn draggable_options_role_tabindex_as_tag_and_children_before_aux() {
+        use crate::core::DndProvider;
+
+        #[component]
+        fn HeadlessOverrides() -> Element {
+            let tr_drag = use_draggable_attrs(
+                DraggableOptions::new(1u8)
+                    .with_as_tag(ElementTag::Tr)
+                    .with_tabindex(-1),
+            );
+            let opt_drag = use_draggable_attrs(DraggableOptions::new(2u8).with_role("option"));
+            let no_role_drag = use_draggable_attrs(DraggableOptions::new(3u8).with_role(None));
+            rsx! {
+                table {
+                    tbody {
+                        tr {
+                            class: "headless-tr",
+                            ..tr_drag.attrs(),
+                            td { "cell" }
+                            {tr_drag.aux()}
+                        }
+                    }
+                }
+                div {
+                    class: "headless-opt",
+                    ..opt_drag.attrs(),
+                    "opt"
+                    {opt_drag.aux()}
+                }
+                div {
+                    class: "headless-norole",
+                    ..no_role_drag.attrs(),
+                    "norole"
+                    {no_role_drag.aux()}
+                }
+            }
+        }
+
+        fn app() -> Element {
+            rsx! {
+                DndProvider::<u8> {
+                    HeadlessOverrides {}
+                    Draggable::<u8> {
+                        payload: 4u8,
+                        class: "comp-opt",
+                        role: "option",
+                        "comp-opt"
+                    }
+                    ul {
+                        Draggable::<u8> {
+                            payload: 5u8,
+                            as_tag: ElementTag::Li,
+                            class: "comp-li",
+                            "comp-li"
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+
+        let tr_tag = html
+            .split("<tr")
+            .nth(1)
+            .and_then(|s| s.split('>').next())
+            .expect("tr tag");
+        assert!(tr_tag.contains("tabindex=-1"), "{tr_tag}");
+        assert!(!tr_tag.contains("role="), "{tr_tag}");
+
+        let opt_tag = html
+            .split("<div")
+            .find(|s| s.contains(r#"class="headless-opt""#))
+            .and_then(|s| s.split('>').next())
+            .expect("opt div");
+        assert!(opt_tag.contains(r#"role="option""#), "{opt_tag}");
+
+        let norole_tag = html
+            .split("<div")
+            .find(|s| s.contains(r#"class="headless-norole""#))
+            .and_then(|s| s.split('>').next())
+            .expect("norole div");
+        assert!(!norole_tag.contains("role="), "{norole_tag}");
+
+        let comp_opt = html
+            .split("<div")
+            .find(|s| s.contains(r#"class="comp-opt""#))
+            .and_then(|s| s.split('>').next())
+            .expect("comp-opt div");
+        assert!(
+            comp_opt.contains(r#"role="option""#) && !comp_opt.contains(r#"role="button""#),
+            "{comp_opt}"
+        );
+
+        let comp_li = html
+            .split("<li")
+            .nth(1)
+            .and_then(|s| s.split('>').next())
+            .expect("comp-li");
+        assert!(!comp_li.contains(r#"role="button""#), "{comp_li}");
     }
 }
