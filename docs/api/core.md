@@ -135,12 +135,13 @@ if `accepts` is `None`), `cached_rect()`, `mounted_handle()`. Fields: `id: ZoneI
 Mutators degrade to no-ops on teardown or borrow collision, logging a `trace` event under
 `dioxus_dnd::registry`.
 
-Registration and measurement (`ZoneRegistration` tokens drop stale async writes):
+Registration and measurement (`ZoneRegistration` tokens expose `const fn`
+`ZoneRegistration::zone_id() -> ZoneId` and drop stale async writes):
 
 | Method | Behavior |
 |---|---|
 | `new()` | Creates an empty registry in the current scope (`Default` delegates to `new`). Prefer `use_dnd_provider`. |
-| `register(record)` | Adds or replaces in place; returns `ZoneRegistration`. |
+| `register(record)` | Adds or replaces in place; returns `ZoneRegistration` (`zone_id() -> ZoneId`). |
 | `unregister(id)` / `unregister_registration(reg)` | Removes zone on unmount; the registration form ignores stale tokens. |
 | `sync_label(id, label)` | In-place label sync; no-op if unchanged or unknown. |
 | `release_policy()` / `set_release_policy(policy)` | Reads or updates collision detector, recovery radius, and hover retention. |
@@ -197,8 +198,11 @@ fn App() -> Element {
 - `CollisionStrategy`: `PointerWithin` (default), `ClosestCenter`, `ClosestCorners`,
   `RectIntersection`.
 - `CollisionDetector<T>`: `BuiltIn(CollisionStrategy)` (default `PointerWithin`),
-  `FirstMatch(Vec<CollisionStrategy>)` (shorthand `ReleasePolicy::first_match(strategies)` tries
-  each strategy in order and takes the first non-empty match),
+  `FirstMatch(Vec<CollisionStrategy>)` (shorthand `ReleasePolicy::first_match(strategies)` first
+  tries exact hits across all listed strategies in order so a later exact hit beats an earlier
+  recovery snap; when no exact hit matches and `recovery_radius > 0`, recovery tries proximity
+  strategies `ClosestCenter` / `ClosestCorners` in listed order before falling back to edge-snap
+  recovery on containment/intersection strategies like `PointerWithin` / `RectIntersection`),
   `Fn(fn(CollisionRequest<T>) -> Vec<Collision>)` (pure function usable without a Dioxus runtime),
   or `Custom(Callback<CollisionRequest<T>, Vec<Collision>>)`.
 - `rank_collisions(detector, request) -> Vec<Collision>`: runs a detector over a `CollisionRequest`
@@ -254,8 +258,8 @@ assert!(matches!(fx, GestureEffect::Begin { .. }));
 | `Point` | 2D CSS-px `{ x, y }` (`Point::new`, `is_finite`, `length`, `distance_to`, `Add`, `Sub`). |
 | `Size` | 2D `{ width, height }` (`Size::new`, `is_finite`, `is_positive`). |
 | `GlobalPoint` | 2D global desktop `{ x, y }` (physical px on Windows/X11, AppKit logical points on macOS; `GlobalPoint::new`, `is_finite`, `Add`, `Sub`). |
-| `ScaleFactor` | Validated finite positive display scale (`ONE`, `new`, `try_new`, `get`; defaults to `1.0`). |
-| `Rect` | Client-coord `{ x, y, width, height }`; `size() -> Size`, `is_finite`, edge-inclusive `contains(point)`, `center()`, `origin()`. |
+| `ScaleFactor` | Validated finite positive display scale (`const fn` `ONE`, `new`, `try_new`, `ScaleFactor::ratio`, `get`; `Display for ScaleFactor`; defaults to `1.0`). |
+| `Rect` | Client-coord `{ x, y, width, height }`; `const fn` `new`, `size() -> Size`, `is_finite`, edge-inclusive `contains(point)`, `center()`, `origin()`, `Rect::translate(Point)`; `From<dioxus::html::geometry::PixelsRect> for Rect`. |
 | `Axis` | `Horizontal` or `Vertical` (default). |
 | `Step` | `Next` or `Prev` for cyclic keyboard zone stepping. |
 | `Easing` | Non-exhaustive CSS easing (`Ease` default, `Linear`, `EaseIn`, `EaseOut`, `EaseInOut`, `CubicBezier(f64, f64, f64, f64)`, `Custom(Cow<'static, str>)`; `From<&'static str>`, `From<String>`, `Display`). |
@@ -264,6 +268,12 @@ assert!(matches!(fx, GestureEffect::Begin { .. }));
 | `PointerKind` | Non-exhaustive: `Mouse` (default), `Touch`, `Pen`. `implicitly_captured()` is `true` only for `Touch` (unknown kinds default `false` so host glue bridges safely). `from_pointer_type(str)` falls back to `Mouse`. |
 | `TouchSense` | Non-exhaustive: `Auto` (default: `touch-action: pan-y`, 250ms hold or sideways pull) or `Immediate` (`touch-action: none`). Mouse unaffected; pens follow finger rules. |
 | `DragCompletion` | Non-exhaustive terminal source outcome: `Dropped` or `Cancelled(CancelReason)` (`is_dropped()`, `cancel_reason()`). |
+
+Pure constructors, builders, and geometry helpers (`ZoneId`, `DragId`, `Point`, `GlobalPoint`,
+`Size`, `ScaleFactor`, `Rect`, `DropOutcome`, `DragStart`, `DropQuery::new`, `ZoneCandidate`,
+`Collision`, `CollisionRequest`, `ReleasePolicy::strategy` / `with_recovery_radius` /
+`with_retention`, `ZoneRegistration::zone_id`, `SettleConfig::new` / `with_duration`) are
+`const fn` for compile-time constants and zero-overhead setup.
 
 Also in `core::types`: `Edge`, `EdgeSet`, `edge_of`, `DropOutcome`
 ([drag-and-drop.md](drag-and-drop.md)); `DropEffect`, `effective_effect`

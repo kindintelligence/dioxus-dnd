@@ -46,8 +46,9 @@ fn CanvasBoard() -> Element {
 
 ## `CanvasDropZone`
 
-Uses `DndContext<T>` (`T: Clone + PartialEq + 'static`) and `Draggable`'s grab offset so elements
-land where the ghost sat. Renders a wrapper `div` forwarding arbitrary attributes.
+Uses `DndContext<T>` (`T: DndPayload`) and `Draggable`'s grab offset so elements land where the
+ghost sat. Renders a wrapper element (defaults to `div`; customize via `as_tag: ElementTag`)
+forwarding arbitrary attributes.
 
 | Prop | Type | Default | Purpose |
 |---|---|---|---|

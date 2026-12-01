@@ -837,10 +837,10 @@ mod tests {
 
         let reg = registry_slot.get().expect("SortSimRegistry mounted");
         dom.in_runtime(|| {
-            assert_eq!(reg.entries().len(), 1);
-            let (registered_len, cb) = reg.latest().expect("SortableGrid registered");
-            assert_eq!(registered_len, 4);
-            cb.call(SortEvent::new(1, 3));
+            assert_eq!(reg.targets().len(), 1);
+            let target = reg.latest_target().expect("SortableGrid registered");
+            assert_eq!(target.len, 4);
+            target.on_sort.call(SortEvent::new(1, 3));
         });
         assert_eq!(*events.borrow(), vec![SortEvent::new(1, 3)]);
 
@@ -850,9 +850,9 @@ mod tests {
         dom.process_events();
         dom.render_immediate(&mut dioxus::core::NoOpMutations);
         dom.in_runtime(|| {
-            let (registered_len, cb) = reg.latest().expect("SortableGrid still registered");
-            assert_eq!(registered_len, 6);
-            cb.call(SortEvent::new(5, 0));
+            let target = reg.latest_target().expect("SortableGrid still registered");
+            assert_eq!(target.len, 6);
+            target.on_sort.call(SortEvent::new(5, 0));
         });
         assert_eq!(
             *events.borrow(),
@@ -865,8 +865,8 @@ mod tests {
         dom.process_events();
         dom.render_immediate(&mut dioxus::core::NoOpMutations);
         dom.in_runtime(|| {
-            assert!(reg.latest().is_none());
-            assert!(reg.entries().is_empty());
+            assert!(reg.latest_target().is_none());
+            assert!(reg.targets().is_empty());
         });
     }
 
@@ -929,14 +929,14 @@ mod tests {
 
         let reg = registry_slot.get().expect("SortSimRegistry mounted");
         dom.in_runtime(|| {
-            let all = reg.entries();
+            let all = reg.targets();
             assert_eq!(all.len(), 2);
-            assert_eq!(all[0].0, 2);
-            assert_eq!(all[1].0, 4);
+            assert_eq!(all[0].len, 2);
+            assert_eq!(all[1].len, 4);
 
-            let (latest_len, latest_cb) = reg.latest().expect("latest registered");
-            assert_eq!(latest_len, 4);
-            latest_cb.call(SortEvent::new(0, 3));
+            let latest = reg.latest_target().expect("latest registered");
+            assert_eq!(latest.len, 4);
+            latest.on_sort.call(SortEvent::new(0, 3));
         });
         assert_eq!(*grid_events.borrow(), vec![SortEvent::new(0, 3)]);
         assert!(list_events.borrow().is_empty());
@@ -947,10 +947,12 @@ mod tests {
         dom.render_immediate(&mut dioxus::core::NoOpMutations);
 
         dom.in_runtime(|| {
-            assert_eq!(reg.entries().len(), 1);
-            let (latest_len, latest_cb) = reg.latest().expect("list fallback after grid unmount");
-            assert_eq!(latest_len, 2);
-            latest_cb.call(SortEvent::new(1, 0));
+            assert_eq!(reg.targets().len(), 1);
+            let latest = reg
+                .latest_target()
+                .expect("list fallback after grid unmount");
+            assert_eq!(latest.len, 2);
+            latest.on_sort.call(SortEvent::new(1, 0));
         });
         assert_eq!(*list_events.borrow(), vec![SortEvent::new(1, 0)]);
     }

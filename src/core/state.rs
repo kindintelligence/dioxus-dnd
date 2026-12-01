@@ -481,6 +481,17 @@ impl<T: Clone + 'static> DndContext<T> {
         hit
     }
 
+    /// Whether a keyboard focus-restoration request is pending (non-reactive).
+    #[must_use]
+    pub(crate) fn has_refocus_peek(&self) -> bool {
+        self.alive()
+            && self
+                .state
+                .refocus()
+                .try_peek()
+                .is_ok_and(|refocus| refocus.is_some())
+    }
+
     /// Record the dragged element's client rect for custom drag sources (see
     /// [`DragState::source_rect`]).
     pub fn set_source_rect(&mut self, rect: Option<Rect>) {
@@ -1211,6 +1222,27 @@ mod tests {
             assert!(dnd.settle_snapshot().is_none());
             dnd.cancel();
             assert!(dnd.settle_snapshot().is_none());
+
+            // Non-reactive refocus presence probe tracks request/claim/start lifecycle.
+            assert!(!dnd.has_refocus_peek());
+            dnd.request_refocus(9);
+            assert!(dnd.has_refocus_peek());
+            assert!(!dnd.claim_refocus(&8));
+            assert!(dnd.has_refocus_peek());
+            assert!(dnd.claim_refocus(&9));
+            assert!(!dnd.has_refocus_peek());
+            dnd.request_refocus(10);
+            assert!(dnd.has_refocus_peek());
+            dnd.start(
+                4,
+                None,
+                Point::new(0.0, 0.0),
+                Point::default(),
+                DropEffect::Move,
+                DragMode::default(),
+            );
+            assert!(!dnd.has_refocus_peek());
+            dnd.cancel();
             rsx! {}
         });
         dom.rebuild_in_place();

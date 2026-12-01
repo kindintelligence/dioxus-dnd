@@ -282,6 +282,10 @@ impl DropZoneAttrs {
         self.on_mounted_cb.call(mounted);
     }
 
+    pub(crate) fn on_mounted_callback(&self) -> Callback<Rc<MountedData>> {
+        self.on_mounted_cb
+    }
+
     /// Attributes (`data-active`, `data-edge`, `data-over`, `data-rejected`,
     /// and `onmounted`) ready to spread onto an element via `..zone.attrs()`.
     #[must_use]
@@ -323,6 +327,22 @@ fn use_drop_zone_attrs_with_parent<T: DndPayload>(
         on_drop,
     } = options;
 
+    // Keep predicate identity stable across renders while reading the latest
+    // closure synchronously, so inline `accepts` props never trigger registry
+    // churn yet `None` remains `None` for zero-clone unconditional zones.
+    let mut accepts_slot = use_hook(|| CopyValue::new(accepts));
+    accepts_slot.set(accepts);
+    let mut accepts_query_slot = use_hook(|| CopyValue::new(accepts_query));
+    accepts_query_slot.set(accepts_query);
+    let stable_accepts = use_callback(move |payload: T| {
+        let cb = accepts_slot.try_read().ok().and_then(|slot| *slot);
+        cb.is_none_or(|cb| cb.call(payload))
+    });
+    let stable_accepts_query = use_callback(move |query: DropQuery<T>| {
+        let cb = accepts_query_slot.try_read().ok().and_then(|slot| *slot);
+        cb.is_none_or(|cb| cb.call(query))
+    });
+
     let registered_drop = use_callback(move |outcome: DropOutcome<T>| on_drop.call(outcome));
     let registration = crate::core::hooks::use_registered_zone_args(
         registry,
@@ -332,9 +352,9 @@ fn use_drop_zone_attrs_with_parent<T: DndPayload>(
             label,
             priority,
             on_drop: registered_drop,
-            accepts,
+            accepts: accepts.is_some().then_some(stable_accepts),
             policy: ZonePolicy {
-                accepts_query,
+                accepts_query: accepts_query.is_some().then_some(stable_accepts_query),
                 allowed_effects,
                 edge,
             },

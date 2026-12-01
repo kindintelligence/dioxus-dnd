@@ -143,19 +143,23 @@ impl DragModifier {
                 let (Some(c), Some(e)) = (ctx.container, ctx.element) else {
                     return p;
                 };
+                let elem_w = e.width.max(0.0);
+                let elem_h = e.height.max(0.0);
                 Point::new(
-                    clamp_axis(p.x, c.x, c.x + c.width - e.width),
-                    clamp_axis(p.y, c.y, c.y + c.height - e.height),
+                    clamp_axis(p.x, c.x, c.x + c.width - elem_w),
+                    clamp_axis(p.y, c.y, c.y + c.height - elem_h),
                 )
             }
             DragModifier::KeepInsideWindow => {
                 let Some(vp) = ctx.viewport else {
                     return p;
                 };
-                let (ew, eh) = ctx.element.map_or((0.0, 0.0), |e| (e.width, e.height));
+                let (elem_w, elem_h) = ctx
+                    .element
+                    .map_or((0.0, 0.0), |e| (e.width.max(0.0), e.height.max(0.0)));
                 Point::new(
-                    clamp_axis(p.x, 0.0, vp.width - ew),
-                    clamp_axis(p.y, 0.0, vp.height - eh),
+                    clamp_axis(p.x, 0.0, vp.width - elem_w),
+                    clamp_axis(p.y, 0.0, vp.height - elem_h),
                 )
             }
             DragModifier::Custom(f) => f(p, ctx),
@@ -316,6 +320,33 @@ mod tests {
             .with_element(Rect::new(0.0, 0.0, 20.0, f64::INFINITY));
         let clamped = DragModifier::KeepInsideWindow.apply(Point::new(15.0, 25.0), &non_finite);
         assert_eq!(clamped, Point::new(15.0, 25.0));
+    }
+
+    #[test]
+    fn keep_inside_and_window_clamp_negative_element_dimensions_to_zero() {
+        let inside_ctx = ModifierCtx::new()
+            .with_container(Rect::new(10.0, 20.0, 100.0, 80.0))
+            .with_element(Rect::new(0.0, 0.0, -50.0, -40.0));
+        assert_eq!(
+            DragModifier::KeepInside.apply(Point::new(150.0, 140.0), &inside_ctx),
+            Point::new(110.0, 100.0)
+        );
+        assert_eq!(
+            DragModifier::KeepInside.apply(Point::new(-5.0, 5.0), &inside_ctx),
+            Point::new(10.0, 20.0)
+        );
+
+        let window_ctx = ModifierCtx::new()
+            .with_viewport(Size::new(100.0, 80.0))
+            .with_element(Rect::new(0.0, 0.0, -50.0, -40.0));
+        assert_eq!(
+            DragModifier::KeepInsideWindow.apply(Point::new(150.0, 140.0), &window_ctx),
+            Point::new(100.0, 80.0)
+        );
+        assert_eq!(
+            DragModifier::KeepInsideWindow.apply(Point::new(-5.0, -10.0), &window_ctx),
+            Point::new(0.0, 0.0)
+        );
     }
 
     #[test]

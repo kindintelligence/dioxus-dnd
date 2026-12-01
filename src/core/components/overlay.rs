@@ -697,7 +697,9 @@ pub fn DragOverlay<T: DndPayload>(
     let snapshot_for_render = if render_snapshot.is_some() {
         if dragging {
             let live = dnd.snapshot();
-            if settle_enabled {
+            // Managed drags capture `runtime.settle_snapshot` once in `take_settling`;
+            // only cache per-frame here for untracked `from_parts` mutations.
+            if settle_enabled && drag_gen.is_none() {
                 last_snapshot.set(live.clone().map(|snap| CachedForDrag {
                     generation: drag_gen,
                     value: snap,

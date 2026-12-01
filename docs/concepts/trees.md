@@ -59,8 +59,6 @@ rsx! {
         }
     }
 }
-// In `reparent`, moving a whole subtree is one parent update:
-// DropIntent::Into => (Some(target_id), ns.len()), Before => (parent, t), After => (parent, t + 1)
 ```
 
 ## Styling, acceptance, cycle guard, and keyboard

@@ -79,24 +79,24 @@ impl<K: 'static> PartialEq for AnchorBacking<K> {
 impl<K: 'static> Eq for AnchorBacking<K> {}
 
 /// Selection state for keys of type `K`. Cheap to copy.
-pub struct Selection<K: Clone + PartialEq + 'static> {
+pub struct Selection<K: DndPayload> {
     items: Signal<Vec<K>>,
     anchor: AnchorBacking<K>,
 }
 
-impl<K: Clone + PartialEq + 'static> Copy for Selection<K> {}
-impl<K: Clone + PartialEq + 'static> Clone for Selection<K> {
+impl<K: DndPayload> Copy for Selection<K> {}
+impl<K: DndPayload> Clone for Selection<K> {
     fn clone(&self) -> Self {
         *self
     }
 }
-impl<K: Clone + PartialEq + 'static> PartialEq for Selection<K> {
+impl<K: DndPayload> PartialEq for Selection<K> {
     fn eq(&self, other: &Self) -> bool {
         self.items == other.items && self.anchor == other.anchor
     }
 }
-impl<K: Clone + PartialEq + 'static> Eq for Selection<K> {}
-impl<K: Clone + PartialEq + 'static> fmt::Debug for Selection<K> {
+impl<K: DndPayload> Eq for Selection<K> {}
+impl<K: DndPayload> fmt::Debug for Selection<K> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let len = self.items.try_peek().ok().map(|items| items.len());
         f.debug_struct("Selection")
@@ -109,7 +109,7 @@ impl<K: Clone + PartialEq + 'static> fmt::Debug for Selection<K> {
     }
 }
 
-impl<K: Clone + PartialEq + 'static> Selection<K> {
+impl<K: DndPayload> Selection<K> {
     /// Wrap an existing item signal without hook state (safe outside renders).
     /// Range operations anchor on the first selected item; use
     /// [`use_selection_from_signal`] or [`Self::from_signals`] for an independent anchor.
@@ -134,6 +134,10 @@ impl<K: Clone + PartialEq + 'static> Selection<K> {
     #[must_use]
     pub fn is_selected(&self, key: &K) -> bool {
         self.items.read().contains(key)
+    }
+
+    pub(crate) fn is_selected_peek(&self, key: &K) -> bool {
+        self.items.try_peek().is_ok_and(|items| items.contains(key))
     }
 
     /// Replace the selection with just `key`.
@@ -186,6 +190,13 @@ impl<K: Clone + PartialEq + 'static> Selection<K> {
     #[must_use]
     pub fn items(&self) -> Vec<K> {
         self.items.read().clone()
+    }
+
+    pub(crate) fn items_peek(&self) -> Vec<K> {
+        self.items
+            .try_peek()
+            .map(|items| items.clone())
+            .unwrap_or_default()
     }
 
     /// Number of selected keys.
@@ -332,15 +343,13 @@ impl<K: Clone + PartialEq + 'static> Selection<K> {
 /// Wrap an existing item signal with a range anchor owned by this component.
 /// Call this unconditionally during render, like [`use_selection`].
 #[must_use]
-pub fn use_selection_from_signal<K: Clone + PartialEq + 'static>(
-    items: Signal<Vec<K>>,
-) -> Selection<K> {
+pub fn use_selection_from_signal<K: DndPayload>(items: Signal<Vec<K>>) -> Selection<K> {
     Selection::from_signals(items, use_signal(|| None))
 }
 
 /// Create selection state owned by this component.
 #[must_use]
-pub fn use_selection<K: Clone + PartialEq + 'static>() -> Selection<K> {
+pub fn use_selection<K: DndPayload>() -> Selection<K> {
     Selection::from_signals(use_signal(Vec::new), use_signal(|| None))
 }
 
@@ -469,12 +478,15 @@ pub fn SelectableDraggable<K: DndPayload>(
         selection.is_selected(item_for_memo.as_ref())
     }));
     let selected = selected_memo();
-    let payload = if selected {
-        selection.items()
-    } else {
-        vec![(*item).clone()]
-    };
-    let click_key = item;
+    let resolver_item = Rc::clone(&item);
+    let payload_resolver = use_callback(move |()| {
+        if selection.is_selected_peek(resolver_item.as_ref()) {
+            selection.items_peek()
+        } else {
+            vec![(*resolver_item).clone()]
+        }
+    });
+    let click_key = Rc::clone(&item);
     let mut selection = selection;
     let on_select_click = use_callback(move |evt: MouseEvent| {
         let key = (*click_key).clone();
@@ -485,7 +497,8 @@ pub fn SelectableDraggable<K: DndPayload>(
         }
     });
 
-    let mut drag_opts = DraggableOptions::new(payload)
+    let mut drag_opts = DraggableOptions::new(vec![(*item).clone()])
+        .with_payload_resolver(payload_resolver)
         .with_zone(zone)
         .with_effect(effect)
         .with_disabled(disabled)

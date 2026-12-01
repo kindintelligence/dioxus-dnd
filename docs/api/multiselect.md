@@ -51,10 +51,10 @@ fn FileBrowser() -> Element {
 
 ## `SelectableDraggable`
 
-Wrapper element (defaults to `div`; customize via `as_tag: ElementTag`, with forwarded attributes,
-click handling, `data-selected="true"` when selected, absent otherwise) around `Draggable::<Vec<K>>`
-(`data-dragging`, keyboard support). Panics on first render without an ancestor
-`DndProvider::<Vec<K>>`.
+Single-element selectable draggable (defaults to `div`; customize via `as_tag: ElementTag`),
+carrying forwarded attributes, click handling, keyboard support, `data-selected="true"` when
+selected, and `data-dragging="true"` directly on the same element (both absent otherwise). Panics
+on first render without an ancestor `DndProvider::<Vec<K>>`.
 
 | Prop | Type | Default | What it does |
 |---|---|---|---|
@@ -63,11 +63,11 @@ click handling, `data-selected="true"` when selected, absent otherwise) around `
 | `ordered` | `Option<SelectionOrder<K>>` | `None` | Shared `O(1)` visual item order enabling Shift-click contiguous range selection via `Selection::click_in_order` (also accepts `Vec<K>` via `Into`). |
 | `zone` | `Option<ZoneId>` | `None` | Source zone reported in `DropOutcome::from`. |
 | `effect` | `DropEffect` | `Move` | Base drop effect; modifier keys can override at release. |
-| `disabled` | `bool` | `false` | Disables dragging when `true` (forwarded to `Draggable`). |
-| `touch` | `TouchSense` | `TouchSense::Auto` | Touch activation policy forwarded to `Draggable`. |
-| `activation` | `ActivationPolicy` | `Surface(Distance(8.0))` | Composable surface, handle, or manual activation policy forwarded to `Draggable`. |
+| `disabled` | `bool` | `false` | Disables dragging when `true`. |
+| `touch` | `TouchSense` | `TouchSense::Auto` | Touch activation policy. |
+| `activation` | `ActivationPolicy` | `Surface(Distance(8.0))` | Composable surface, handle, or manual activation policy. |
 | `label` | `Option<String>` | `None` | Screen-reader name ("Picked up {label}"). |
-| `as_tag` | `ElementTag` | `Div` | Semantic HTML element rendered for the wrapper (e.g. `ElementTag::Li`, `ElementTag::Tr`). |
+| `as_tag` | `ElementTag` | `Div` | Semantic HTML element rendered for the host (e.g. `ElementTag::Li`, `ElementTag::Tr`). |
 | `on_drag_end` | `Option<EventHandler<DragCompletion>>` | `None` | Fired when the drag ends (`Dropped` or `Cancelled(CancelReason)`). |
 
 - **Click & payload:** Plain click selects only this item; Ctrl/Cmd toggles (`Selection::click`),
@@ -76,8 +76,9 @@ click handling, `data-selected="true"` when selected, absent otherwise) around `
   unselected items drag `vec![item]`.
 - **Trailing-click guard:** Pointer drag start arms a flag consumed by the trailing `click` so
   multi-selection does not collapse; keyboard drags never arm it, and idle `pointerdown` clears it.
-- **Input:** `disabled`, `touch`, and `activation` forward to the inner `Draggable`. Compose
-  `Draggable::<Vec<K>>` directly if you need `on_drag_start`.
+- **Input:** `disabled`, `touch`, and `activation` configure the underlying draggable behavior via
+  `use_draggable_attrs`. Compose `Draggable::<Vec<K>>` (or `use_draggable_attrs`) directly if you
+  need `on_drag_start`.
 
 ## `SelectionCount`
 
@@ -93,7 +94,8 @@ marker; write `SelectionCount::<K> {}`).
 Pass `selection: Some(sel)` (or `selection: sel`) to `SortableGroup::<K>` or
 `SortableCollection::<K>` inside `SortableProvider::<K>` to enable click/Ctrl/Cmd/Shift range
 selection, `data-selected`, multi-item batch dragging, and `SelectionCount::<K>` inside
-`SortableOverlay::<K>`. Apply resulting `ReorderEvent<K>` batches with:
+`SortableOverlay::<K>`. Apply resulting `ReorderEvent<K>` batches (all four helpers require
+`K: Eq + Hash` for `O(N + S)` single-pass indexing) with:
 
 - `apply_multi_reorder(&mut Vec<K>, &ReorderEvent<K>) -> ReorderOutcome` and
   `apply_multi_reorder_by(&mut Vec<T>, &ReorderEvent<K>, key) -> ReorderOutcome` for single lists.
@@ -102,16 +104,18 @@ selection, `data-selected`, multi-item batch dragging, and `SelectionCount::<K>`
   for multi-column boards (both returning `ReorderOutcome` and delegating to single-item helpers
   when `event.selected.len() <= 1`). See [docs/api/sortable-lists.md](sortable-lists.md).
 
-## `Selection`, `use_selection`, and `use_selection_from_signal`
+## `Selection`, `SelectionOrder`, and selection hooks
 
-`Copy + Clone + PartialEq` handle aliasing shared signal state; reads subscribe reactively and
-mutating methods take `&mut self`. Hooks: `use_selection::<K>() -> Selection<K>` (component-owned),
+`Selection<K>` (`K: DndPayload`) is a `Copy + Clone + PartialEq + Eq` handle aliasing shared signal
+state; reads subscribe reactively and mutating methods take `&mut self`. Hooks:
+`use_selection::<K>() -> Selection<K>` (component-owned) and
 `use_selection_from_signal(items) -> Selection<K>` (external item signal, component-owned anchor).
+`Selection::from_signal` and `Selection::from_signals` are `const fn` constructors.
 
 | Method | Signature | What it does |
 |---|---|---|
-| `from_signal` | `(Signal<Vec<K>>) -> Selection<K>` | Non-hook wrapper; range anchor defaults to first selected item. |
-| `from_signals` | `(Signal<Vec<K>>, Signal<Option<K>>) -> Selection<K>` | Non-hook wrapper for external item and anchor signals. |
+| `from_signal` | `const fn (Signal<Vec<K>>) -> Selection<K>` | Non-hook wrapper; range anchor defaults to first selected item. |
+| `from_signals` | `const fn (Signal<Vec<K>>, Signal<Option<K>>) -> Selection<K>` | Non-hook wrapper for external item and anchor signals. |
 | `is_selected` | `(&K) -> bool` | Membership check. |
 | `select_only` | `(K)` | Replace selection with this key. |
 | `toggle` | `(K)` | Add or remove key and move range anchor to it. |
@@ -123,6 +127,11 @@ mutating methods take `&mut self`. Hooks: `use_selection::<K>() -> Selection<K>`
 | `select_range` | `(&[K], &K, RangeMode) -> RangeSelectionOutcome` | Inclusive range from anchor in visual order (`RangeMode::Replace` or `Additive`); returns `Updated`, `MissingAnchor`, or `MissingTarget` (`is_updated()`). |
 | `click_in_order` | `(K, Modifiers, &[K])` | Plain/Ctrl/Cmd click plus Shift and Ctrl/Cmd+Shift ranges. |
 | `keyboard_range` | `(&[K], usize, isize, KeyboardSelection) -> Option<usize>` | Clamped focus move (`KeyboardSelection::Move` or `Extend`) from the anchor. |
+
+`SelectionOrder<K>` wraps an `Rc<[K]>` for `O(1)` cloning and pointer-fast equality when passed to
+every `SelectableDraggable` row. It implements `Default`, `Clone`, `PartialEq`, `Eq` (when `K: Eq`),
+`Deref<Target = [K]>`, `AsRef<[K]>`, `FromIterator<K>`, `From<Vec<K>>`, `From<&[K]>`, and
+`From<Rc<[K]>>` (plus `SelectionOrder::new` and `as_slice`).
 
 Enums (non-exhaustive): `RangeMode` (`Replace` default, `Additive`), `KeyboardSelection` (`Move`
 default, `Extend`), `RangeSelectionOutcome` (`Updated`, `MissingAnchor`, `MissingTarget`).

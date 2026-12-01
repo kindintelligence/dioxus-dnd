@@ -308,7 +308,9 @@ pub fn FlipItem(
                         return;
                     }
                     // Subtract any active fallback Invert transform to recover
-                    // the un-transformed layout rect on rapid epoch bumps.
+                    // the un-transformed layout rect on rapid epoch bumps, while
+                    // passing the transformed visual rect so the active offset
+                    // is folded into the redirected delta.
                     let active_invert = match phase.try_peek().ok().map(|p| *p) {
                         Some(FlipPhase::Invert(d)) => Some(d),
                         Some(FlipPhase::Rest) | None => None,
@@ -320,7 +322,7 @@ pub fn FlipItem(
                     };
                     let old_prev = prev.try_read().ok().and_then(|p| *p);
                     let mut entered_invert = false;
-                    if let Some(d) = compute_flip_delta(old_prev, now, now) {
+                    if let Some(d) = compute_flip_delta(old_prev, raw, now) {
                         if let Ok(mut p) = phase.try_write() {
                             *p = FlipPhase::Invert(d);
                         }
@@ -477,7 +479,7 @@ pub fn FlipItem(
 
     let reduced_motion = match (as_tag, as_tag.content_model(), reduced_motion_css) {
         (_, _, None) => ReducedMotionSlot::None,
-        (ElementTag::Li, _, Some(css)) => ReducedMotionSlot::Inside(css),
+        (ElementTag::Li | ElementTag::Td, _, Some(css)) => ReducedMotionSlot::Inside(css),
         (_, TagContentModel::TableRow, Some(css)) => ReducedMotionSlot::Inside(rsx! {
             td {
                 style: "position: absolute; width: 0; height: 0; padding: 0; border: 0; overflow: hidden;",
@@ -710,5 +712,93 @@ mod tests {
             html.contains(r#"<tbody><tr "#) && html.contains("<td>cell</td></tr></tbody>"),
             "FlipItem(Tr) must render directly inside <tbody>: {html}"
         );
+    }
+
+    #[test]
+    fn flip_item_outside_provider_places_reduced_motion_style_validly_for_semantic_tags() {
+        fn render_tag(tag: ElementTag) -> String {
+            #[derive(Clone, Copy, PartialEq, Props)]
+            struct TagProps {
+                tag: ElementTag,
+            }
+            fn app(props: TagProps) -> Element {
+                rsx! {
+                    FlipItem {
+                        epoch: 0,
+                        as_tag: props.tag,
+                        "content"
+                    }
+                }
+            }
+            let mut dom = VirtualDom::new_with_props(app, TagProps { tag });
+            dom.rebuild_in_place();
+            dioxus_ssr::render(&dom)
+        }
+
+        let td_html = render_tag(ElementTag::Td);
+        assert!(
+            td_html.starts_with("<td") && td_html.contains("<style") && td_html.ends_with("</td>"),
+            "FlipItem(Td) outside DndProvider must place <style> inside <td>: {td_html}"
+        );
+
+        let li_html = render_tag(ElementTag::Li);
+        assert!(
+            li_html.starts_with("<li") && li_html.contains("<style") && li_html.ends_with("</li>"),
+            "FlipItem(Li) outside DndProvider must place <style> inside <li>: {li_html}"
+        );
+
+        let tr_html = render_tag(ElementTag::Tr);
+        assert!(
+            tr_html.starts_with("<tr")
+                && tr_html.contains("<td")
+                && tr_html.contains("<style")
+                && tr_html.ends_with("</tr>"),
+            "FlipItem(Tr) outside DndProvider must wrap <style> inside a hidden <td>: {tr_html}"
+        );
+
+        let tbody_html = render_tag(ElementTag::Tbody);
+        let tbody_end = tbody_html.find("</tbody>").expect("</tbody> present");
+        let style_pos = tbody_html.find("<style").expect("<style> present");
+        assert!(
+            tbody_html.starts_with("<tbody")
+                && style_pos > tbody_end
+                && tbody_html[tbody_end..style_pos].contains("<tfoot")
+                && tbody_html[tbody_end..style_pos].contains("<td"),
+            "FlipItem(Tbody) outside DndProvider must wrap <style> in <tfoot><tr><td>: {tbody_html}"
+        );
+
+        let div_html = render_tag(ElementTag::Div);
+        let div_start = div_html.find("<div").expect("<div> present");
+        let div_style = div_html.find("<style").expect("<style> present");
+        assert!(
+            div_style < div_start && div_html.ends_with("</div>"),
+            "FlipItem(Div) outside DndProvider must mount <style> before <div>: {div_html}"
+        );
+    }
+
+    #[test]
+    fn fallback_mid_flight_invert_redirect_preserves_active_offset() {
+        // Initial rect at y=0; first bump moves layout to y=100 -> Invert(0, -100), prev = y=100.
+        let r0 = Rect::new(0.0, 0.0, 100.0, 40.0);
+        let r1 = Rect::new(0.0, 100.0, 100.0, 40.0);
+        let d1 = compute_flip_delta(Some(r0), r1, r1).expect("first bump delta");
+        assert_eq!(d1, Point::new(0.0, -100.0));
+
+        // Second bump while Invert(0, -100) is still active moves layout further to y=200.
+        // Measured client rect carries the active invert transform: raw = layout + d1 = y=100.
+        let r2_layout = Rect::new(0.0, 200.0, 100.0, 40.0);
+        let r2_raw = r2_layout.translate(d1);
+        let recovered = r2_raw.translate(Point::new(-d1.x, -d1.y));
+        assert_eq!(recovered, r2_layout);
+        assert_eq!(
+            compute_flip_delta(Some(r1), r2_raw, recovered),
+            Some(Point::new(0.0, -200.0))
+        );
+
+        // Rapid round-trip back to y=0 while Invert(0, -100) is still active: visual is already at y=0.
+        let back_raw = r0.translate(d1);
+        let back_recovered = back_raw.translate(Point::new(-d1.x, -d1.y));
+        assert_eq!(back_recovered, r0);
+        assert_eq!(compute_flip_delta(Some(r1), back_raw, back_recovered), None);
     }
 }

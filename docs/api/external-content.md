@@ -28,13 +28,15 @@ fn LinkInbox() -> Element {
 
 ## `ExternalDropZone`
 
-Wrapper `div` (forwards arbitrary attributes `class`, `style`, `id`, ...) that handles
-`preventDefault` on dragover/dragenter and enter/leave depth counting.
+Wrapper element (defaults to `div`; customize via `as_tag: ElementTag`, forwards arbitrary
+attributes `class`, `style`, `id`, ...) that handles `preventDefault` on dragover/dragenter and
+enter/leave depth counting.
 
 | Prop | Type | Default | What it does |
 |---|---|---|---|
 | `on_drop` | `EventHandler<ExternalDrop>` | required | Fired with decoded drop; skipped when the drop carries no known formats and no files. |
 | `on_hover` | `Option<EventHandler<bool>>` | `None` | Fired with `true`/`false` on hover enter/leave. |
+| `as_tag` | `ElementTag` | `Div` | Semantic HTML element rendered for the drop zone (e.g. `ElementTag::Section`, `ElementTag::Aside`). |
 
 Data attributes: `data-over="true"` while any drag hovers, absent otherwise. `DataTransfer`
 protected mode hides payload data during hover, so filtering only happens at drop.
@@ -71,15 +73,17 @@ side is `TypedDragSource` in [docs/api/drag-out.md](drag-out.md)).
 
 ### `TypedDropZone` and `TypedDrop`
 
-`TypedDropZone<T>` (`T: DeserializeOwned + Clone + PartialEq + 'static`) shares `ExternalDropZone`'s
-wrapper `div`, forwarded attributes, `preventDefault`, depth counting, and `data-over="true"`
-(lights on any drag because protected mode hides data and Dioxus exposes no `types` list).
+`TypedDropZone<T>` (`T: DeserializeOwned + DndPayload`) shares `ExternalDropZone`'s customizable
+wrapper element (`as_tag: ElementTag`, default `Div`), forwarded attributes, `preventDefault`,
+depth counting, and `data-over="true"` (lights on any drag because protected mode hides data and
+Dioxus exposes no `types` list).
 
 | Prop | Type | Default | What it does |
 |---|---|---|---|
 | `on_drop` | `EventHandler<TypedDrop<T>>` | required | Fired when a `typed::MIME` entry decodes as `T`. |
 | `on_invalid` | `Option<EventHandler<TypedPayloadError>>` | `None` | Fired with a `TypedPayloadError` when a `typed::MIME` entry fails to decode as `T`. |
 | `on_hover` | `Option<EventHandler<bool>>` | `None` | Fired with `true`/`false` on hover enter/leave. |
+| `as_tag` | `ElementTag` | `Div` | Semantic HTML element rendered for the drop zone (e.g. `ElementTag::Section`, `ElementTag::Aside`). |
 
 Drags with no `typed::MIME` entry are ignored silently. `TypedDrop<T>` (`TypedDrop::new`) fields:
 `payload: T` (untrusted across app boundaries; validate it), `client: Point`, `element: Point`.

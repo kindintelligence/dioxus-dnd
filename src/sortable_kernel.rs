@@ -1164,6 +1164,19 @@ struct LivePreviewOffset {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ItemSettleState {
+    auto_settling: bool,
+    primary_settle_token: Option<SettleGeneration>,
+}
+
+impl ItemSettleState {
+    const IDLE: Self = Self {
+        auto_settling: false,
+        primary_settle_token: None,
+    };
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SettleVisibility {
     Unchanged,
     Hidden,
@@ -1239,6 +1252,7 @@ enum CachedPlacement {
 struct ProjectedPlacementKey {
     drag_gen: Option<DragGeneration>,
     mounted_rev: Revision,
+    base_rects_rev: Revision,
     placement: CachedPlacement,
 }
 
@@ -1301,6 +1315,8 @@ struct LivePreviewCache<K> {
     drag_gen: Option<DragGeneration>,
     synced: bool,
     mounted_rev: Revision,
+    base_rects_rev: Revision,
+    has_missing_base_rects: bool,
     ordered: Vec<OrderedItem<K>>,
     ordered_ids: Vec<K>,
     zone_to_index: HashMap<ZoneId, usize>,
@@ -1315,6 +1331,8 @@ impl<K> LivePreviewCache<K> {
             drag_gen: None,
             synced: false,
             mounted_rev: Revision::default(),
+            base_rects_rev: Revision::default(),
+            has_missing_base_rects: false,
             ordered: Vec::new(),
             ordered_ids: Vec::new(),
             zone_to_index: HashMap::new(),
@@ -1328,6 +1346,8 @@ impl<K> LivePreviewCache<K> {
         self.drag_gen = None;
         self.synced = false;
         self.mounted_rev = Revision::default();
+        self.base_rects_rev = Revision::default();
+        self.has_missing_base_rects = false;
         self.ordered.clear();
         self.ordered_ids.clear();
         self.zone_to_index.clear();
@@ -1374,9 +1394,9 @@ impl<K: SortableKey> LivePreviewCache<K> {
             self.mounted_rev = current_mounted_rev;
             self.synced = true;
             self.last_placement = None;
-            self.fill_missing_base_rects(delta, registry);
-        } else if self.base_rects.len() < self.ordered.len() {
-            self.fill_missing_base_rects(delta, registry);
+            self.has_missing_base_rects = self.fill_missing_base_rects(delta, registry);
+        } else if self.has_missing_base_rects {
+            self.has_missing_base_rects = self.fill_missing_base_rects(delta, registry);
         }
 
         delta
@@ -1386,18 +1406,28 @@ impl<K: SortableKey> LivePreviewCache<K> {
         &mut self,
         delta: Point,
         registry: &ZoneRegistry<SortablePayload<K>>,
-    ) {
+    ) -> bool {
         let neg_delta = Point::new(-delta.x, -delta.y);
+        let mut inserted = false;
+        let mut still_missing = false;
         for item in &self.ordered {
             if !self.base_rects.contains_key(&item.key) {
-                if let Some(rect) = registry.cached_rect(item.zone) {
-                    if rect.is_finite() {
+                match registry.cached_rect(item.zone) {
+                    Some(rect) if rect.is_finite() => {
                         self.base_rects
                             .insert(item.key.clone(), rect.translate(neg_delta));
+                        inserted = true;
+                    }
+                    _ => {
+                        still_missing = true;
                     }
                 }
             }
         }
+        if inserted {
+            self.base_rects_rev.bump();
+        }
+        still_missing
     }
 }
 
@@ -1419,39 +1449,42 @@ fn ordered_items_from<K: SortableKey>(
     entries
 }
 
-fn compute_selected_batch_from<K: SortableKey>(
+fn compute_selected_batch_from_items<K: SortableKey>(
     mounted_items: &CopyValue<HashMap<K, MountedItem>>,
-    selected_set: &HashSet<K>,
-    selection: Option<Selection<K>>,
+    items: Vec<K>,
 ) -> Vec<K> {
-    if selected_set.is_empty() {
+    if items.is_empty() {
         return Vec::new();
     }
-    let mut in_group: Vec<(&K, MountedItem)> = Vec::new();
-    let mut batch = Vec::with_capacity(selected_set.len());
+    let mut seen: HashSet<&K> = HashSet::with_capacity(items.len());
+    let mut in_group: Vec<(usize, MountedItem)> = Vec::new();
+    let mut outside_group: Vec<usize> = Vec::new();
     if let Ok(map) = mounted_items.try_read() {
-        for (k, &item) in map.iter() {
-            if selected_set.contains(k) {
-                in_group.push((k, item));
-            }
-        }
-        in_group.sort_unstable_by_key(|&(_, item)| (item.position, item.zone));
-        for (k, _) in in_group {
-            batch.push(k.clone());
-        }
-    }
-    if batch.len() < selected_set.len() {
-        if let Some(sel) = selection {
-            let mut remaining: HashSet<K> = selected_set.clone();
-            for key in &batch {
-                remaining.remove(key);
-            }
-            for key in sel.items() {
-                if remaining.remove(&key) {
-                    batch.push(key);
+        for (idx, key) in items.iter().enumerate() {
+            if seen.insert(key) {
+                if let Some(&item) = map.get(key) {
+                    in_group.push((idx, item));
+                } else {
+                    outside_group.push(idx);
                 }
             }
         }
+    } else {
+        for (idx, key) in items.iter().enumerate() {
+            if seen.insert(key) {
+                outside_group.push(idx);
+            }
+        }
+    }
+    drop(seen);
+    in_group.sort_unstable_by_key(|&(_, item)| (item.position, item.zone));
+    let mut slots: Vec<Option<K>> = items.into_iter().map(Some).collect();
+    let mut batch = Vec::with_capacity(in_group.len() + outside_group.len());
+    for (idx, _) in in_group {
+        batch.push(slots[idx].take().expect("unique selected index"));
+    }
+    for idx in outside_group {
+        batch.push(slots[idx].take().expect("unique selected index"));
     }
     batch
 }
@@ -1481,6 +1514,7 @@ struct GroupContext<K: SortableKey> {
     strategy: Signal<SortStrategy>,
     activation: Signal<Option<ActivationPolicy>>,
     accepts: Signal<Option<Callback<SortablePayload<K>, bool>>>,
+    priority: Signal<i32>,
     on_reorder: Callback<ReorderEvent<K>>,
     selection: Signal<Option<Selection<K>>>,
     selected_set: Memo<SelectedSet<K>>,
@@ -1543,7 +1577,10 @@ impl<K: SortableKey> GroupContext<K> {
         if mounted_rev == batch_rev {
             (*self.selected_batch.read().0).clone()
         } else {
-            compute_selected_batch_from(&self.mounted_items, &sel_set.0, *self.selection.peek())
+            let Some(sel) = *self.selection.peek() else {
+                return Vec::new();
+            };
+            compute_selected_batch_from_items(&self.mounted_items, sel.items())
         }
     }
 }
@@ -1766,6 +1803,7 @@ fn SortableGroupInstance<K: SortableKey>(
     let strategy_state = use_synced_signal(strategy);
     let activation_state = use_synced_signal(activation);
     let accepts_state = use_synced_signal(accepts);
+    let priority_state = use_synced_signal(priority);
     let selection_state = use_synced_signal(selection);
     let live_preview_state = use_synced_signal(live_preview);
     let transition_state = use_synced_signal(transition);
@@ -1790,13 +1828,16 @@ fn SortableGroupInstance<K: SortableKey>(
 
     let empty_selected_batch = use_hook(SelectedBatch::<K>::default);
     let selected_batch = use_memo(move || -> SelectedBatch<K> {
-        let set = selected_set.read();
-        if set.0.is_empty() {
+        let Some(sel) = *selection_state.read() else {
+            return empty_selected_batch.clone();
+        };
+        let items = sel.items();
+        if items.is_empty() {
             return empty_selected_batch.clone();
         }
         let _ = positions_rev.read();
         let rev = mounted_rev.try_read().map(|r| *r).unwrap_or_default();
-        let batch = compute_selected_batch_from(&mounted_items, &set.0, *selection_state.peek());
+        let batch = compute_selected_batch_from_items(&mounted_items, items);
         batch_mounted_rev.set(rev);
         SelectedBatch(Rc::new(batch))
     });
@@ -1955,16 +1996,17 @@ fn SortableGroupInstance<K: SortableKey>(
             }
         };
 
-        let resolved_rev = {
+        let (resolved_rev, resolved_rects_rev) = {
             let Ok(mut cache) = preview_cache.try_write() else {
                 return None;
             };
             cache.last_placement = Some(placement);
-            cache.mounted_rev
+            (cache.mounted_rev, cache.base_rects_rev)
         };
         Some(ProjectedPlacementKey {
             drag_gen: current_gen,
             mounted_rev: resolved_rev,
+            base_rects_rev: resolved_rects_rev,
             placement,
         })
     });
@@ -1978,7 +2020,10 @@ fn SortableGroupInstance<K: SortableKey>(
         let Ok(cache) = preview_cache.try_read() else {
             return empty_offsets.clone();
         };
-        if cache.drag_gen != key.drag_gen || cache.mounted_rev != key.mounted_rev {
+        if cache.drag_gen != key.drag_gen
+            || cache.mounted_rev != key.mounted_rev
+            || cache.base_rects_rev != key.base_rects_rev
+        {
             return empty_offsets.clone();
         }
         let placement = match key.placement {
@@ -2018,6 +2063,7 @@ fn SortableGroupInstance<K: SortableKey>(
         strategy: strategy_state,
         activation: activation_state,
         accepts: accepts_state,
+        priority: priority_state,
         on_reorder: reorder,
         selection: selection_state,
         selected_set,
@@ -2414,9 +2460,11 @@ pub fn SortableItem<K: SortableKey>(
         );
     });
 
+    let group_priority = *group.priority.read();
     let mut drop_opts = DropZoneOptions::new(on_drop)
         .with_id(item_zone_id)
         .with_edge(strategy.edges())
+        .with_priority(group_priority)
         .with_accepts_query(accepts_query);
     if let Some(zone_label) = label.clone() {
         drop_opts = drop_opts.with_label(zone_label);
@@ -2434,31 +2482,40 @@ pub fn SortableItem<K: SortableKey>(
         SortablePayload::new(group.id, key, position).with_selected(selected)
     });
 
-    let settle_token = current_settle_token(&dnd, joined);
-    if settle_token.is_none() {
-        if let Some(last_target) = last_drop_target {
-            last_target.clear();
-        }
-    }
-    let settle_target_group =
-        settle_token.and_then(|gen| last_drop_target.and_then(|lt| lt.group_for(gen)));
-    let matches_settle_group = settle_target_group.is_none_or(|g| g == group.id);
-    let (auto_settling, is_primary_settle_target) =
-        if settle_token.is_some() && matches_settle_group {
-            dnd.with_payload(|p| {
-                p.map_or((false, false), |p| {
-                    let is_primary = p.item == id;
-                    let is_settling = is_primary || p.selected.contains(&id);
-                    (is_settling, is_primary)
-                })
-            })
-        } else {
-            (false, false)
+    // Isolate per-item auto-settle state so settled drops only re-render the
+    // settling item(s), not every unrelated sibling in the group.
+    let settle_state = use_memo(move || -> ItemSettleState {
+        let Some(generation) = current_settle_token(&dnd, joined) else {
+            if let Some(last_target) = last_drop_target {
+                last_target.clear();
+            }
+            return ItemSettleState::IDLE;
         };
+        let matches_settle_group = last_drop_target
+            .and_then(|lt| lt.group_for(generation))
+            .is_none_or(|g| g == group.id);
+        if !matches_settle_group {
+            return ItemSettleState::IDLE;
+        }
+        let id_ref = item_id_sig.read();
+        dnd.with_payload(|p| {
+            p.map_or(ItemSettleState::IDLE, |p| {
+                let is_primary = p.item == *id_ref;
+                let auto_settling = is_primary || p.selected.contains(&*id_ref);
+                ItemSettleState {
+                    auto_settling,
+                    primary_settle_token: is_primary.then_some(generation),
+                }
+            })
+        })
+    });
+    let ItemSettleState {
+        auto_settling,
+        primary_settle_token,
+    } = settle_state();
 
     // Retarget settle when an already-mounted item becomes the landing target
     // (same-group reorder); `onmounted` handles freshly mounted cross-group moves.
-    let primary_settle_token = is_primary_settle_target.then_some(settle_token).flatten();
     use_effect(use_reactive!(|primary_settle_token| {
         if let Some(generation) = primary_settle_token {
             if let Some(mounted) = mounted_node.try_read().ok().and_then(|m| m.clone()) {
@@ -2521,12 +2578,12 @@ pub fn SortableItem<K: SortableKey>(
 
     let prev_settling = was_settling.try_read().is_ok_and(|v| *v);
     let visibility_override = if auto_settling {
-        was_settling.set(true);
+        if !prev_settling {
+            was_settling.set(true);
+        }
         SettleVisibility::Hidden
     } else if prev_settling {
         was_settling.set(false);
-        SettleVisibility::Inherit
-    } else if settle_token.is_some() && matches_settle_group {
         SettleVisibility::Inherit
     } else {
         SettleVisibility::Unchanged
@@ -3544,13 +3601,13 @@ mod tests {
                 DragMode::default(),
             );
             let _ = dnd.take_settling(Rect::new(0.0, 0.0, 100.0, 40.0));
-            let gen = dnd
+            let generation = dnd
                 .settle_generation_peek()
                 .expect("active settle generation");
             retarget_settle_node(
                 dnd,
                 None,
-                gen,
+                generation,
                 Rc::new(MountedData::new(StubMountedRect(landed_rect))),
             );
             // A stale generation token must not overwrite the active settle target.
@@ -3563,7 +3620,7 @@ mod tests {
         });
         flush_effects(&mut dom);
 
-        // Auto-SettleSlot must hide items 1 and 2, keep item 3 visible, and retarget settle rect to item-1.
+        // Auto-SettleSlot must hide items 1 and 2, keep item 3 untouched, and retarget settle rect to item-1.
         let html = dioxus_ssr::render(&dom);
         assert!(
             html.contains("ghost-1"),
@@ -3587,8 +3644,8 @@ mod tests {
             );
             if !expect_settling {
                 assert!(
-                    tag.contains("visibility: inherit;"),
-                    "{item_id} must stay visible: <div {tag}>"
+                    !tag.contains("visibility: inherit;"),
+                    "{item_id} must not inject visibility: inherit on unrelated sibling: <div {tag}>"
                 );
             }
         }
@@ -3604,6 +3661,221 @@ mod tests {
         assert!(
             !done_html.contains("data-settling") && !done_html.contains("visibility: hidden;"),
             "all items must reveal after settle finishes: {done_html}"
+        );
+        for (item_id, expect_inherit) in [("item-1", true), ("item-2", true), ("item-3", false)] {
+            let tag = done_html
+                .split("<div ")
+                .find(|s| s.contains(&format!(r#"data-test-id="{item_id}""#)))
+                .and_then(|s| s.split('>').next())
+                .expect("item opening tag after settle");
+            assert_eq!(
+                tag.contains("visibility: inherit;"),
+                expect_inherit,
+                "{item_id} reveal visibility mismatch: <div {tag}>"
+            );
+        }
+    }
+
+    #[test]
+    fn sortable_item_auto_settle_scopes_visibility_and_mutations_to_settling_item() {
+        use crate::core::DropEffect;
+        use std::hash::Hasher;
+
+        #[derive(Default)]
+        struct StyleMutationCounter {
+            style_sets: usize,
+        }
+        impl dioxus::core::WriteMutations for StyleMutationCounter {
+            fn append_children(&mut self, _: dioxus::core::ElementId, _: usize) {}
+            fn assign_node_id(&mut self, _: &'static [u8], _: dioxus::core::ElementId) {}
+            fn create_placeholder(&mut self, _: dioxus::core::ElementId) {}
+            fn create_text_node(&mut self, _: &str, _: dioxus::core::ElementId) {}
+            fn load_template(
+                &mut self,
+                _: dioxus::core::Template,
+                _: usize,
+                _: dioxus::core::ElementId,
+            ) {
+            }
+            fn replace_node_with(&mut self, _: dioxus::core::ElementId, _: usize) {}
+            fn replace_placeholder_with_nodes(&mut self, _: &'static [u8], _: usize) {}
+            fn insert_nodes_after(&mut self, _: dioxus::core::ElementId, _: usize) {}
+            fn insert_nodes_before(&mut self, _: dioxus::core::ElementId, _: usize) {}
+            fn set_attribute(
+                &mut self,
+                name: &'static str,
+                _: Option<&'static str>,
+                _: &dioxus::core::AttributeValue,
+                _: dioxus::core::ElementId,
+            ) {
+                if name == "style" {
+                    self.style_sets += 1;
+                }
+            }
+            fn set_node_text(&mut self, _: &str, _: dioxus::core::ElementId) {}
+            fn create_event_listener(&mut self, _: &'static str, _: dioxus::core::ElementId) {}
+            fn remove_event_listener(&mut self, _: &'static str, _: dioxus::core::ElementId) {}
+            fn remove_node(&mut self, _: dioxus::core::ElementId) {}
+            fn push_root(&mut self, _: dioxus::core::ElementId) {}
+        }
+
+        #[derive(Debug)]
+        struct TrackedKey {
+            id: u32,
+            clones: Rc<Cell<usize>>,
+        }
+        impl Clone for TrackedKey {
+            fn clone(&self) -> Self {
+                self.clones.set(self.clones.get() + 1);
+                Self {
+                    id: self.id,
+                    clones: self.clones.clone(),
+                }
+            }
+        }
+        impl PartialEq for TrackedKey {
+            fn eq(&self, other: &Self) -> bool {
+                self.id == other.id
+            }
+        }
+        impl Eq for TrackedKey {}
+        impl Hash for TrackedKey {
+            fn hash<H: Hasher>(&self, state: &mut H) {
+                self.id.hash(state);
+            }
+        }
+
+        const GROUP: SortableGroupId = SortableGroupId::new(309);
+
+        #[derive(Clone, Props)]
+        struct Props {
+            keys: Rc<Vec<TrackedKey>>,
+            dnd_slot: Rc<Cell<Option<DndContext<SortablePayload<TrackedKey>>>>>,
+        }
+        impl PartialEq for Props {
+            fn eq(&self, other: &Self) -> bool {
+                Rc::ptr_eq(&self.keys, &other.keys) && Rc::ptr_eq(&self.dnd_slot, &other.dnd_slot)
+            }
+        }
+
+        #[component]
+        fn CaptureDnd(slot: Rc<Cell<Option<DndContext<SortablePayload<TrackedKey>>>>>) -> Element {
+            slot.set(Some(use_sortable_dnd::<TrackedKey>()));
+            rsx! {}
+        }
+
+        fn app(props: Props) -> Element {
+            rsx! {
+                SortableProvider::<TrackedKey> {
+                    CaptureDnd { slot: props.dnd_slot.clone() }
+                    SortableGroup::<TrackedKey> {
+                        id: GROUP,
+                        on_reorder: move |_| {},
+                        for (pos, key) in props.keys.iter().enumerate() {
+                            SortableItem::<TrackedKey> {
+                                key: "{key.id}",
+                                id: key.clone(),
+                                position: pos,
+                                "data-test-id": format!("iso-item-{}", key.id),
+                                "item-{key.id}"
+                            }
+                        }
+                    }
+                    SortableOverlay::<TrackedKey> {
+                        settle: SettleConfig::default(),
+                        "ghost"
+                    }
+                }
+            }
+        }
+
+        let per_key: Vec<Rc<Cell<usize>>> = (0..16).map(|_| Rc::new(Cell::new(0))).collect();
+        let keys = Rc::new(
+            (0..16u32)
+                .map(|id| TrackedKey {
+                    id,
+                    clones: per_key[id as usize].clone(),
+                })
+                .collect::<Vec<_>>(),
+        );
+        let dnd_slot = Rc::new(Cell::new(None));
+        let mut dom = VirtualDom::new_with_props(
+            app,
+            Props {
+                keys: keys.clone(),
+                dnd_slot: dnd_slot.clone(),
+            },
+        );
+        dom.rebuild_in_place();
+        flush_effects(&mut dom);
+
+        let mut dnd = dnd_slot.get().expect("sortable dnd captured");
+        dom.in_runtime(|| {
+            dnd.start(
+                SortablePayload::new(GROUP, keys[0].clone(), 0),
+                None,
+                Point::new(10.0, 10.0),
+                Point::default(),
+                DropEffect::Move,
+                DragMode::default(),
+            );
+        });
+        flush_effects(&mut dom);
+
+        // Entering settle must only mutate `style` on item 0 (plus the overlay),
+        // never injecting `visibility: inherit;` onto the 15 unrelated siblings.
+        let mut settle_start_muts = StyleMutationCounter::default();
+        dom.in_runtime(|| {
+            assert!(dnd
+                .take_settling(Rect::new(0.0, 0.0, 100.0, 40.0))
+                .is_some());
+        });
+        for _ in 0..3 {
+            dom.process_events();
+            dom.render_immediate(&mut settle_start_muts);
+        }
+        assert!(
+            settle_start_muts.style_sets <= 3,
+            "entering settle must only mutate style on the settling item and overlay, got {} style sets",
+            settle_start_muts.style_sets
+        );
+        let settling_html = dioxus_ssr::render(&dom);
+        assert!(
+            !settling_html.contains("visibility: inherit;"),
+            "entering settle must not inject visibility: inherit onto unrelated siblings: {settling_html}"
+        );
+
+        // Retargeting settle must not re-render unrelated siblings at all.
+        for counter in &per_key[1..] {
+            counter.set(0);
+        }
+        dom.in_runtime(|| {
+            dnd.retarget_settle(Rect::new(0.0, 40.0, 100.0, 40.0));
+        });
+        flush_effects(&mut dom);
+        let retarget_clones: usize = per_key[1..].iter().map(|c| c.get()).sum();
+        assert_eq!(
+            retarget_clones, 0,
+            "unrelated sibling SortableItems must not re-render on settle retarget (observed {retarget_clones} clones)"
+        );
+
+        // Finishing settle must only emit `visibility: inherit;` (mutating `style`) on item 0.
+        let mut settle_end_muts = StyleMutationCounter::default();
+        dom.in_runtime(|| dnd.finish_settle());
+        for _ in 0..3 {
+            dom.process_events();
+            dom.render_immediate(&mut settle_end_muts);
+        }
+        assert_eq!(
+            settle_end_muts.style_sets, 1,
+            "finishing settle must only update style on the previously hidden landing item, got {} style sets",
+            settle_end_muts.style_sets
+        );
+        let done_html = dioxus_ssr::render(&dom);
+        assert_eq!(
+            done_html.matches("visibility: inherit;").count(),
+            1,
+            "only the revealed landing item should emit visibility: inherit on settle end: {done_html}"
         );
     }
 

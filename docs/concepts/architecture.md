@@ -61,7 +61,7 @@ fn TrashZone(on_trash: EventHandler<DropOutcome<Card>>) -> Element {
                 registry.set_mounted(reg, m.clone());
                 spawn(async move {
                     if let Ok(r) = m.get_client_rect().await {
-                        let rect = Rect::new(r.origin.x, r.origin.y, r.size.width, r.size.height);
+                        let rect = Rect::from(r);
                         registry.set_rect_if_present(reg, rect);
                     }
                 });

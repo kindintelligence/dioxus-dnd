@@ -43,6 +43,7 @@ const SNIPPET: &str = r#"SortableProvider::<u32> {
     SortableGroup::<u32> {
         id: DOING,
         label: "In progress",
+        class: "data-rejected:border-rose-500 data-rejected:bg-rose-500/5",
         accepts: move |p: SortablePayload<u32>| {
             p.group == DOING || count(DOING) < WIP
         },
@@ -168,7 +169,7 @@ fn SprintColumns(mut board: Signal<HashMap<SortableGroupId, Vec<Card>>>) -> Elem
                         label: name,
                         on_reorder,
                         accepts: move |p: SortablePayload<u32>| wip_gate(col, p),
-                        class: "flex-1 space-y-2 p-2.5 min-h-40 transition-colors data-over:bg-zinc-100/80 dark:data-over:bg-zinc-900/60",
+                        class: "flex-1 space-y-2 rounded-b-xl border border-transparent p-2.5 min-h-40 transition-colors data-over:bg-zinc-100/80 dark:data-over:bg-zinc-900/60 data-rejected:border-rose-500 data-rejected:bg-rose-500/5 dark:data-rejected:bg-rose-500/10",
                         for (ix, card) in board.read().get(&col).cloned().unwrap_or_default().into_iter().enumerate() {
                             SortableItem::<u32> {
                                 key: "{card.id}",

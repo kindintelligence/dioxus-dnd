@@ -1308,21 +1308,38 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
                     Some(cache) => cache,
                     None => &mut local_cache,
                 };
-                if max_distance > 0.0 {
-                    for &strategy in strategies.as_slice() {
-                        if let Some(hit) = self.resolve_builtin_strategy(
-                            strategy,
-                            query,
-                            point,
-                            active_rect,
-                            0.0,
-                            Some(cache),
-                        ) {
-                            return Some(hit);
-                        }
+                // Pass 1: exact hits in declared order so an exact later strategy beats recovery.
+                for &strategy in strategies.as_slice() {
+                    if let Some(hit) = self.resolve_builtin_strategy(
+                        strategy,
+                        query,
+                        point,
+                        active_rect,
+                        0.0,
+                        Some(cache),
+                    ) {
+                        return Some(hit);
                     }
                 }
-                for &strategy in strategies.as_slice() {
+                if max_distance == 0.0 {
+                    return None;
+                }
+                // Pass 2 (recovery): try proximity strategies in declared order before
+                // containment fallbacks so `FirstMatch([PointerWithin, ClosestCorners])`
+                // honors its proximity strategy during near-miss recovery.
+                for &strategy in strategies.as_slice().iter().filter(|s| s.is_proximity()) {
+                    if let Some(hit) = self.resolve_builtin_strategy(
+                        strategy,
+                        query,
+                        point,
+                        active_rect,
+                        max_distance,
+                        Some(cache),
+                    ) {
+                        return Some(hit);
+                    }
+                }
+                for &strategy in strategies.as_slice().iter().filter(|s| !s.is_proximity()) {
                     if let Some(hit) = self.resolve_builtin_strategy(
                         strategy,
                         query,
@@ -2559,6 +2576,28 @@ mod tests {
                 b_observed.get(),
                 1,
                 "rejected zone must only be evaluated once across exact and recovery passes"
+            );
+
+            // FirstMatch([PointerWithin, ClosestCorners]) uses ClosestCorners during recovery
+            // while still preserving PointerWithin for exact hits and caching rejections once.
+            let mut prox_reg = ZoneRegistry::<u8>::new();
+            prox_reg.set_release_policy(ReleasePolicy::first_match([
+                super::CollisionStrategy::PointerWithin,
+                super::CollisionStrategy::ClosestCorners,
+            ]));
+            let r_wide = prox_reg.register(ZoneRecord::new(ZoneId::new(1), Callback::new(|_| {})));
+            prox_reg.set_rect_if_present(r_wide, Rect::new(0.0, 0.0, 200.0, 100.0));
+            let r_small = prox_reg.register(ZoneRecord::new(ZoneId::new(2), Callback::new(|_| {})));
+            prox_reg.set_rect_if_present(r_small, Rect::new(100.0, 115.0, 10.0, 10.0));
+            assert_eq!(
+                prox_reg.resolve(&DropQuery::new(1), Point::new(100.0, 105.0), None, 48.0),
+                Some((ZoneId::new(2), crate::core::DropEffect::Move)),
+                "ClosestCorners must win Pass 2 recovery over PointerWithin edge fallback"
+            );
+            assert_eq!(
+                prox_reg.resolve(&DropQuery::new(1), Point::new(100.0, 50.0), None, 48.0),
+                Some((ZoneId::new(1), crate::core::DropEffect::Move)),
+                "PointerWithin must still win Pass 1 exact hits"
             );
             rsx! {}
         });

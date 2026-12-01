@@ -6,7 +6,7 @@ use dioxus::prelude::*;
 
 #[cfg(feature = "serde")]
 use crate::core::DndPayload;
-use crate::core::DropEffect;
+use crate::core::{DropEffect, ElementTag};
 #[cfg(feature = "serde")]
 use crate::external::TypedPayloadError;
 
@@ -198,6 +198,9 @@ pub fn ExternalDragSource(
     /// Disable without unmounting.
     #[props(default)]
     disabled: bool,
+    /// HTML element tag to render (defaults to [`ElementTag::Div`]).
+    #[props(default)]
+    as_tag: ElementTag,
     #[props(extends = div, extends = GlobalAttributes)] attributes: Vec<Attribute>,
     children: Element,
 ) -> Element {
@@ -206,27 +209,37 @@ pub fn ExternalDragSource(
         &mut attributes,
         &["draggable", "ondragstart", "data-disabled", "aria-disabled"],
     );
-    rsx! {
-        div {
-            draggable: !disabled,
-            "data-disabled": if disabled { "true" },
-            "aria-disabled": if disabled { "true" },
-            ondragstart: move |evt: DragEvent| {
-                if disabled {
-                    evt.prevent_default();
-                    return;
-                }
-                evt.stop_propagation();
-                let dt = evt.data_transfer();
-                for entry in content.entries() {
-                    let _ = dt.set_data(&entry.format, &entry.data);
-                }
-                dt.set_effect_allowed(effect.as_str());
-            },
-            ..attributes,
-            {children}
-        }
+
+    let mut merged_attrs = Vec::with_capacity(attributes.len() + 4);
+    if disabled {
+        merged_attrs.push(Attribute::new("aria-disabled", "true", None, false));
+        merged_attrs.push(Attribute::new("data-disabled", "true", None, false));
     }
+    merged_attrs.push(Attribute::new(
+        "draggable",
+        if disabled { "false" } else { "true" },
+        None,
+        false,
+    ));
+    merged_attrs.push(dioxus::html::events::ondragstart(move |evt: DragEvent| {
+        if disabled {
+            evt.prevent_default();
+            return;
+        }
+        evt.stop_propagation();
+        let dt = evt.data_transfer();
+        for entry in content.entries() {
+            let _ = dt.set_data(&entry.format, &entry.data);
+        }
+        dt.set_effect_allowed(effect.as_str());
+    }));
+    if !attributes.is_empty() {
+        merged_attrs.extend(attributes);
+        merged_attrs.sort_by_key(|attr| (attr.name, attr.namespace));
+    }
+    debug_assert!(merged_attrs.is_sorted_by_key(|attr| (attr.name, attr.namespace)));
+
+    crate::core::components::render_element_tag!(as_tag, ..merged_attrs, { children })
 }
 
 /// Makes children draggable with a JSON-serialized payload under
@@ -250,6 +263,9 @@ pub fn TypedDragSource<T: serde::Serialize + DndPayload>(
     /// Disable without unmounting.
     #[props(default)]
     disabled: bool,
+    /// HTML element tag to render (defaults to [`ElementTag::Div`]).
+    #[props(default)]
+    as_tag: ElementTag,
     /// Fired when serialization or `DataTransfer` writes fail at drag start.
     #[props(default)]
     on_error: Option<EventHandler<TypedPayloadError>>,
@@ -261,47 +277,57 @@ pub fn TypedDragSource<T: serde::Serialize + DndPayload>(
         &mut attributes,
         &["draggable", "ondragstart", "data-disabled", "aria-disabled"],
     );
-    rsx! {
-        div {
-            draggable: !disabled,
-            "data-disabled": if disabled { "true" },
-            "aria-disabled": if disabled { "true" },
-            ondragstart: move |evt: DragEvent| {
-                if disabled {
-                    evt.prevent_default();
-                    return;
-                }
-                evt.stop_propagation();
-                let dt = evt.data_transfer();
-                let json = match serde_json::to_string(&payload) {
-                    Ok(json) => {
-                        if let Err(err) = dt.set_data(crate::external::typed::MIME, &json) {
-                            if let Some(h) = &on_error {
-                                h.call(TypedPayloadError::DataTransfer(err));
-                            }
-                        }
-                        Some(json)
-                    }
-                    Err(e) => {
-                        if let Some(h) = &on_error {
-                            h.call(TypedPayloadError::Serialize(e.to_string()));
-                        }
-                        None
-                    }
-                };
-                if let Some(text) = fallback_text.clone().or(json) {
-                    if let Err(err) = dt.set_data("text/plain", &text) {
-                        if let Some(h) = &on_error {
-                            h.call(TypedPayloadError::DataTransfer(err));
-                        }
-                    }
-                }
-                dt.set_effect_allowed(effect.as_str());
-            },
-            ..attributes,
-            {children}
-        }
+
+    let mut merged_attrs = Vec::with_capacity(attributes.len() + 4);
+    if disabled {
+        merged_attrs.push(Attribute::new("aria-disabled", "true", None, false));
+        merged_attrs.push(Attribute::new("data-disabled", "true", None, false));
     }
+    merged_attrs.push(Attribute::new(
+        "draggable",
+        if disabled { "false" } else { "true" },
+        None,
+        false,
+    ));
+    merged_attrs.push(dioxus::html::events::ondragstart(move |evt: DragEvent| {
+        if disabled {
+            evt.prevent_default();
+            return;
+        }
+        evt.stop_propagation();
+        let dt = evt.data_transfer();
+        let json = match serde_json::to_string(&payload) {
+            Ok(json) => {
+                if let Err(err) = dt.set_data(crate::external::typed::MIME, &json) {
+                    if let Some(h) = &on_error {
+                        h.call(TypedPayloadError::DataTransfer(err));
+                    }
+                }
+                Some(json)
+            }
+            Err(e) => {
+                if let Some(h) = &on_error {
+                    h.call(TypedPayloadError::Serialize(e.to_string()));
+                }
+                None
+            }
+        };
+        if let Some(text) = fallback_text.clone().or(json) {
+            if let Err(err) = dt.set_data("text/plain", &text) {
+                if let Some(h) = &on_error {
+                    h.call(TypedPayloadError::DataTransfer(err));
+                }
+            }
+        }
+        dt.set_effect_allowed(effect.as_str());
+    }));
+    if !attributes.is_empty() {
+        merged_attrs.extend(attributes);
+        merged_attrs.sort_by_key(|attr| (attr.name, attr.namespace));
+    }
+    debug_assert!(merged_attrs.is_sorted_by_key(|attr| (attr.name, attr.namespace)));
+
+    crate::core::components::render_element_tag!(as_tag, ..merged_attrs, { children })
 }
 
 #[cfg(test)]

@@ -964,8 +964,8 @@ fn sortable_item_auto_settle_slot_hides_landing_item_without_manual_wrapper() {
     for sibling in [r#"class="task-2""#, r#"class="task-3""#] {
         let sib_tag = open_tag_with(&settling_html, "div", sibling);
         assert!(
-            !sib_tag.contains("data-settling") && sib_tag.contains("visibility: inherit;"),
-            "non-landing sibling {sibling} must stay visible: <div {sib_tag}>"
+            !sib_tag.contains("data-settling") && !sib_tag.contains("visibility: hidden"),
+            "non-landing sibling {sibling} must stay visible without style churn: <div {sib_tag}>"
         );
     }
 

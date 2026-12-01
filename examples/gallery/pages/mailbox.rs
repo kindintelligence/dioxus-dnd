@@ -190,7 +190,7 @@ fn MailboxDemo() -> Element {
                                                 selection,
                                                 ordered: ordered.clone(),
                                                 label: e.subject,
-                                                class: "block cursor-grab select-none border-b border-zinc-100 px-3 py-2.5 text-[13px] transition last:border-0 hover:bg-zinc-50 active:cursor-grabbing data-selected:bg-blue-50/80 [&_[data-dragging]]:opacity-40 dark:border-zinc-800/80 dark:hover:bg-zinc-800/60 dark:data-selected:bg-blue-950/50",
+                                                class: "block cursor-grab select-none border-b border-zinc-100 px-3 py-2.5 text-[13px] transition last:border-0 hover:bg-zinc-50 active:cursor-grabbing data-selected:bg-blue-50/80 data-dragging:opacity-40 dark:border-zinc-800/80 dark:hover:bg-zinc-800/60 dark:data-selected:bg-blue-950/50",
                                                 div { class: "flex w-full items-center gap-2.5",
                                                     NoDrag {
                                                         class: "inline-flex shrink-0 items-center",

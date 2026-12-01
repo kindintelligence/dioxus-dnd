@@ -52,8 +52,9 @@ rsx! {
   pointer drags do not collapse the stack (keyboard drags never arm suppression).
 - **Counted ghost:** `SelectionCount` renders a localized count ([Localization](localization.md))
   without cloning rows; read `use_dnd::<Vec<K>>().payload()` for a custom badge.
-- **Data attributes:** Selected rows set `data-selected="true"` on the outer wrapper; during a stack
-  drag every selected row also gets `data-dragging` on its inner `Draggable`.
+- **Data attributes:** `SelectableDraggable` renders a single element (`as_tag`, default `Div`)
+  that carries `data-selected="true"` when selected and `data-dragging="true"` directly on the same
+  element while its stack is in flight (style with `data-selected:...` and `data-dragging:...`).
 
 ## Gotchas
 
@@ -62,8 +63,9 @@ rsx! {
   destination order matters.
 - **Keyboard multi-select needs a control:** Space/Enter drags without changing selection; add a
   per-row checkbox calling `selection.toggle` for keyboard/switch users.
-- **`class` lands on the outer wrapper:** `data-dragging` is one div deeper; target it with a
-  descendant or `:has()` selector ([Styling](styling.md)).
+- **Single-element host:** Forwarded `class`/`style` and both `data-selected` and `data-dragging`
+  land on the same rendered element, so direct `data-selected:...` and `data-dragging:...` selectors
+  work without descendant rules ([Styling](styling.md)).
 - **Need `on_drag_start`?** Compose `Draggable::<Vec<K>>` directly from `selection`
   (`SelectableDraggable` already forwards `ordered`, `disabled`, `touch`, `activation`, and
   `on_drag_end`).

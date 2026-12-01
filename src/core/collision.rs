@@ -16,6 +16,12 @@ pub enum CollisionStrategy {
     RectIntersection,
 }
 
+impl CollisionStrategy {
+    pub(crate) const fn is_proximity(self) -> bool {
+        matches!(self, Self::ClosestCenter | Self::ClosestCorners)
+    }
+}
+
 /// Whether hover clears immediately when the pointer leaves all zones or
 /// stays locked to the last hovered zone until another zone matches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -264,15 +270,26 @@ pub fn rank_collisions<T: Clone + 'static>(
     match detector {
         CollisionDetector::BuiltIn(strategy) => rank_builtin(strategy, &request, max_distance),
         CollisionDetector::FirstMatch(strategies) => {
-            if max_distance > 0.0 {
-                for &strategy in &strategies {
-                    let ranked = rank_builtin(strategy, &request, 0.0);
-                    if !ranked.is_empty() {
-                        return ranked;
-                    }
+            // Pass 1: exact hits in declared order so an exact later strategy beats recovery.
+            for &strategy in &strategies {
+                let ranked = rank_builtin(strategy, &request, 0.0);
+                if !ranked.is_empty() {
+                    return ranked;
                 }
             }
-            for strategy in strategies {
+            if max_distance == 0.0 {
+                return Vec::new();
+            }
+            // Pass 2 (recovery): try proximity strategies in declared order before
+            // containment fallbacks so `FirstMatch([PointerWithin, ClosestCorners])`
+            // honors its proximity strategy during near-miss recovery.
+            for &strategy in strategies.iter().filter(|s| s.is_proximity()) {
+                let ranked = rank_builtin(strategy, &request, max_distance);
+                if !ranked.is_empty() {
+                    return ranked;
+                }
+            }
+            for &strategy in strategies.iter().filter(|s| !s.is_proximity()) {
                 let ranked = rank_builtin(strategy, &request, max_distance);
                 if !ranked.is_empty() {
                     return ranked;
@@ -986,6 +1003,32 @@ mod tests {
                 .with_max_distance(48.0),
         );
         assert_eq!(recovery_fallback[0].zone, ZoneId::new(1));
+    }
+
+    #[test]
+    fn first_match_recovery_runs_proximity_strategies_before_containment_fallbacks() {
+        let detector = CollisionDetector::FirstMatch(vec![
+            CollisionStrategy::PointerWithin,
+            CollisionStrategy::ClosestCorners,
+        ]);
+        let wide_a = ZoneCandidate::new(ZoneId::new(1), Rect::new(0.0, 0.0, 200.0, 100.0), 0);
+        let compact_b = ZoneCandidate::new(ZoneId::new(2), Rect::new(100.0, 115.0, 10.0, 10.0), 1);
+
+        // Near miss at (100, 105): ClosestCorners picks compact B (corner dist 10px < ~100px).
+        let recovery = rank_collisions(
+            detector.clone(),
+            CollisionRequest::new(Point::new(100.0, 105.0), (), vec![wide_a, compact_b])
+                .with_max_distance(48.0),
+        );
+        assert_eq!(recovery[0].zone, ZoneId::new(2));
+
+        // Exact hit inside A still wins via PointerWithin in Pass 1.
+        let exact = rank_collisions(
+            detector,
+            CollisionRequest::new(Point::new(100.0, 50.0), (), vec![wide_a, compact_b])
+                .with_max_distance(48.0),
+        );
+        assert_eq!(exact[0].zone, ZoneId::new(1));
     }
 
     #[test]

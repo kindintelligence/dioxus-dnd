@@ -25,10 +25,11 @@ fn ScrollableList() -> Element {
 
 ## `AutoScroll`
 
-Renders a wrapper `div` and forwards arbitrary attributes (`class`, `style`, `id`, ...), except
-component-owned mounted, wheel, drag, and pointer listeners. Provide your own `overflow` CSS (and
-optionally `overscroll-behavior: contain` to stop wheel/touch chaining; edge-scrolling itself
-clamps and never chains).
+Renders a wrapper element (defaults to `div`; customize via `as_tag: ElementTag`) and forwards
+arbitrary attributes (`class`, `style`, `id`, ...), except component-owned mounted, wheel, drag,
+and pointer listeners. Provide your own `overflow` CSS (and optionally
+`overscroll-behavior: contain` to stop wheel/touch chaining; edge-scrolling itself clamps and never
+chains).
 
 | Prop | Type | Default | What it does |
 |---|---|---|---|
@@ -37,6 +38,7 @@ clamps and never chains).
 | `axis` | `ScrollAxis` | `Y` | Axes to scroll (`Y`, `X`, or `Both`). |
 | `trigger` | `AutoScrollTrigger` | `Auto` | Controls edge-scroll activation: `Auto` (contact heuristic), `Disabled`, `Active` (any pointer move), or `External(Point)` (host-supplied client coordinates). |
 | `on_scroll` | `Option<EventHandler<Point>>` | `None` | Fired with changed scroll offset after rect refresh (on mount, auto-scroll, wheel/trackpad, or pointer move). Drives virtualized lists via `offset.y`. |
+| `as_tag` | `ElementTag` | `Div` | Semantic HTML element rendered for the scroll container (e.g. `ElementTag::Section`, `ElementTag::Ul`). |
 
 Behavior notes:
 

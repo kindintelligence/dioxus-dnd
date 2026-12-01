@@ -69,7 +69,7 @@ fn SortableBoard() -> Element {
 | `strategy` | `SortStrategy` | `LinearVertical` | `LinearVertical`, `LinearHorizontal`, `GridInsert`, or `GridSwap`. |
 | `activation` | `Option<ActivationPolicy>` | core default | Forwarded to each item's `Draggable`. |
 | `accepts` | `Option<Callback<SortablePayload<K>, bool>>` | `None` | Optional filter gating drops on the group and all nested `SortableItem`s (e.g. WIP limits; include `p.group == col` so full columns still reorder internally). |
-| `priority` | `i32` | `0` | Collision priority for overlapping or competing groups (higher wins). |
+| `priority` | `i32` | `0` | Collision priority for overlapping or competing groups (higher wins); inherited by every nested `SortableItem`. |
 | `selection` | `Option<Selection<K>>` | `None` | Optional shared multi-select state enabling click/Shift-click selection, batch drags, and `SelectionCount<K>` inside `SortableOverlay<K>`. |
 | `live_preview` | `bool` | `false` | Opt-in live layout preview translating displaced non-dragged items mid-drag. |
 | `transition` | `Duration` | `Duration::from_millis(200)` | Transition duration for `live_preview` item shifts. |
@@ -93,21 +93,23 @@ fn SortableBoard() -> Element {
   (and `apply_group_reorder_by` for `HashMap<SortableGroupId, Vec<T>, S>` with a key extractor)
   applies both same-group and cross-group moves atomically, leaving the map untouched on missing
   active or target IDs.
-- Multi-select batch helpers: `apply_multi_reorder`, `apply_multi_reorder_by`,
-  `apply_multi_group_reorder`, and `apply_multi_group_reorder_by` move `event.selected` as a
-  contiguous batch (delegating to the single-item helpers when `event.selected.len() <= 1`).
+- Multi-select batch helpers (requiring `K: Eq + Hash` for `O(N + S)` single-pass indexing):
+  `apply_multi_reorder`, `apply_multi_reorder_by`, `apply_multi_group_reorder`, and
+  `apply_multi_group_reorder_by` move `event.selected` as a contiguous batch (delegating to the
+  single-item helpers when `event.selected.len() <= 1`).
 - Custom layouts use `SortableGroup<K>` (same `id`, `label`, `strategy`, `activation`, `accepts`,
-  `priority`, `selection`, `live_preview`, `transition`, `as_tag`, `on_reorder`, plus forwarded
-  attributes and children; sets `data-sortable-group`) with keyed
-  `SortableItem<K> { id, position, label, disabled, touch, as_tag, .. }` (`disabled: bool` defaults
-  `false`; `touch: TouchSense` defaults `TouchSense::Auto`). `SortableItem` renders a single
-  element carrying `data-sortable-item`, drop-zone and draggable `data-*` attrs, `data-selected`
-  when selected, automatic drop-settle (`data-settling`) when paired with `SortableOverlay`, and
-  `data-dnd-motion` during `live_preview`, while preserving caller `onclick` handlers and explicit
-  `role` attributes (and keeping native ARIA roles on `ElementTag::Tr` / `ElementTag::Li`).
-  `position` is the 0-based visual index used for deterministic keyboard intent (later-to-earlier
-  yields `Before`, earlier-to-later yields `After`, cross-group item yields `Before`, background
-  yields `Append`, `GridSwap` yields `On`). `SortableHandle` aliases `DragHandle`.
+  `priority` inherited by every nested `SortableItem`, `selection`, `live_preview`, `transition`,
+  `as_tag`, `on_reorder`, plus forwarded attributes and children; sets `data-sortable-group`) with
+  keyed `SortableItem<K> { id, position, label, disabled, touch, as_tag, .. }` (`disabled: bool`
+  defaults `false`; `touch: TouchSense` defaults `TouchSense::Auto`). `SortableItem` renders a
+  single element carrying `data-sortable-item`, drop-zone and draggable `data-*` attrs,
+  `data-selected` when selected, automatic drop-settle (`data-settling`) when paired with
+  `SortableOverlay`, and `data-dnd-motion` during `live_preview`, while preserving caller `onclick`
+  handlers and explicit `role` attributes (and keeping native ARIA roles on semantic, landmark,
+  list, and table tags). `position` is the 0-based visual index used for deterministic keyboard
+  intent (later-to-earlier yields `Before`, earlier-to-later yields `After`, cross-group item yields
+  `Before`, background yields `Append`, `GridSwap` yields `On`). `SortableHandle` aliases
+  `DragHandle`.
 - **Variable-size projection:** `project_layout(items, rects, active, &target: &DropPlacement<K>)`
   returns `Vec<ItemTransform<K>>` (`{ id: K, offset: Point }`, `ItemTransform::new`) from real
   measured rect origins, supporting variable heights, gaps, and virtualization.
@@ -138,7 +140,8 @@ fn SimpleList() -> Element {
 
 ## `SortableList`
 
-Headless list: renders one wrapper `div` per index inside a root `div` (forwards attributes).
+Headless list: renders one wrapper element per index (`item_tag`, default `Div`) inside a root
+element (`as_tag`, default `Div`; forwards attributes).
 
 | Prop | Type | Default | Purpose |
 |---|---|---|---|

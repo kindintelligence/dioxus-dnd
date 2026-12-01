@@ -8,9 +8,9 @@ use dioxus::html::geometry::PixelsVector2D;
 use dioxus::html::{MountedData, ScrollBehavior};
 use dioxus::prelude::*;
 
-use crate::core::components::pointer_client;
+use crate::core::components::{pointer_client, TagContentModel};
 use crate::core::hooks::{use_rect_refresh_provider, use_rect_refresh_thunk};
-use crate::core::{client_point, platform, Point, PointerKind, Rect};
+use crate::core::{client_point, platform, ElementTag, Point, PointerKind, Rect};
 
 static NEXT_SCROLL_CONTAINER: AtomicU64 = AtomicU64::new(1);
 
@@ -348,6 +348,7 @@ impl Drop for ResetFlag {
 fn ScrollClockSentinel(
     active_clock: Signal<Option<ClockToken>>,
     latest_pointer: Signal<Option<Point>>,
+    as_tag: ElementTag,
     on_tick: Callback<(Point, Duration, ClockToken)>,
 ) -> Element {
     let mut clock_generation = use_signal(|| 0u64);
@@ -355,25 +356,66 @@ fn ScrollClockSentinel(
         return rsx! {};
     };
     let tick = (token.epoch, clock_generation());
-    rsx! {
-        // Single-item keyed `for` forces DOM replacement on each tick so the CSS animation restarts.
-        for (epoch, generation) in [tick] {
-            div {
-                key: "{epoch}-{generation}",
-                style: "position: absolute; width: 0; height: 0; overflow: hidden; \
-                        animation: dnd-scroll-clock 16ms linear forwards;",
-                aria_hidden: true,
-                onanimationend: move |event: AnimationEvent| {
-                    let elapsed = animation_elapsed(event.data().elapsed_time());
-                    if let Some(point) = *latest_pointer.peek() {
-                        on_tick.call((point, elapsed, token));
-                    }
-                    if *active_clock.peek() == Some(token) {
-                        clock_generation += 1;
-                    }
-                },
-            }
+    let on_end = move |event: AnimationEvent| {
+        let elapsed = animation_elapsed(event.data().elapsed_time());
+        if let Some(point) = *latest_pointer.peek() {
+            on_tick.call((point, elapsed, token));
         }
+        if *active_clock.peek() == Some(token) {
+            clock_generation += 1;
+        }
+    };
+    // Single-item keyed `for` forces DOM replacement on each tick so the CSS animation restarts.
+    match as_tag.content_model() {
+        TagContentModel::Flow => rsx! {
+            for (epoch, generation) in [tick] {
+                div {
+                    key: "{epoch}-{generation}",
+                    style: "position: absolute; width: 0; height: 0; overflow: hidden; \
+                            animation: dnd-scroll-clock 16ms linear forwards;",
+                    aria_hidden: true,
+                    onanimationend: on_end,
+                }
+            }
+        },
+        TagContentModel::List => rsx! {
+            for (epoch, generation) in [tick] {
+                li {
+                    key: "{epoch}-{generation}",
+                    style: "position: absolute; width: 0; height: 0; padding: 0; border: 0; \
+                            list-style: none; overflow: hidden; \
+                            animation: dnd-scroll-clock 16ms linear forwards;",
+                    aria_hidden: true,
+                    onanimationend: on_end,
+                }
+            }
+        },
+        TagContentModel::TableRow => rsx! {
+            for (epoch, generation) in [tick] {
+                td {
+                    key: "{epoch}-{generation}",
+                    style: "position: absolute; width: 0; height: 0; padding: 0; border: 0; \
+                            overflow: hidden; animation: dnd-scroll-clock 16ms linear forwards;",
+                    aria_hidden: true,
+                    onanimationend: on_end,
+                }
+            }
+        },
+        TagContentModel::TableBody => rsx! {
+            for (epoch, generation) in [tick] {
+                tr {
+                    key: "{epoch}-{generation}",
+                    style: "position: absolute; width: 0; height: 0; overflow: hidden;",
+                    aria_hidden: true,
+                    td {
+                        style: "position: absolute; width: 0; height: 0; padding: 0; border: 0; \
+                                overflow: hidden; animation: dnd-scroll-clock 16ms linear forwards;",
+                        aria_hidden: true,
+                        onanimationend: on_end,
+                    }
+                }
+            }
+        },
     }
 }
 
@@ -395,6 +437,9 @@ pub fn AutoScroll(
     /// disabled, always active on pointer move, or driven by an external point).
     #[props(default)]
     trigger: AutoScrollTrigger,
+    /// HTML element tag to render (defaults to [`ElementTag::Div`]).
+    #[props(default)]
+    as_tag: ElementTag,
     /// Fired with the scroll offset when it changes (after auto-scroll, wheel,
     /// or pointer moves), following the rect-refresh ping. Suitable for driving
     /// windowed lists.
@@ -714,67 +759,126 @@ pub fn AutoScroll(
         ],
     );
 
-    rsx! {
-        if is_root {
+    let mut merged_attrs = Vec::with_capacity(attributes.len() + 9);
+    // Omit prevent_default so child drop zones control native drop acceptance.
+    merged_attrs.push(dioxus::html::events::ondragenter(move |_| {
+        native_drag_depth += 1;
+    }));
+    merged_attrs.push(dioxus::html::events::ondragleave(move |_| {
+        let next = native_drag_depth.peek().saturating_sub(1);
+        native_drag_depth.set(next);
+        if next == 0 {
+            end_gesture(ClockOwner::NativeDrag);
+        }
+    }));
+    merged_attrs.push(dioxus::html::events::ondragover(move |evt: DragEvent| {
+        if *native_drag_depth.peek() == 0 {
+            native_drag_depth.set(1);
+        }
+        start_clock(client_point(&evt), ClockOwner::NativeDrag);
+    }));
+    merged_attrs.push(dioxus::html::events::ondrop(move |_| {
+        native_drag_depth.set(0);
+        end_gesture(ClockOwner::NativeDrag);
+    }));
+    merged_attrs.push(dioxus::html::events::onmounted(
+        move |evt: Event<MountedData>| {
+            mounted.set(Some(evt.data()));
+            // Report any restored initial scroll offset so windowed lists start aligned.
+            sample();
+        },
+    ));
+    merged_attrs.push(dioxus::html::events::onpointercancel(move |_| {
+        end_gesture(ClockOwner::Pointer);
+    }));
+    merged_attrs.push(dioxus::html::events::onpointermove(
+        move |evt: PointerEvent| {
+            if pointer_move_should_scroll(
+                &evt.pointer_type(),
+                evt.pressure(),
+                !evt.held_buttons().is_empty(),
+                trigger,
+            ) {
+                start_clock(pointer_client(&evt), ClockOwner::Pointer);
+            } else if !matches!(trigger, AutoScrollTrigger::External(_)) {
+                end_gesture(ClockOwner::Pointer);
+            } else {
+                stop_clock(ClockOwner::Pointer);
+            }
+            // Only poll scroll offset on hover when `on_scroll` is wired and no auto-scroll tick owns it.
+            if on_scroll.is_some() && active_clock.peek().is_none() {
+                sample();
+            }
+        },
+    ));
+    merged_attrs.push(dioxus::html::events::onpointerup(move |_| {
+        end_gesture(ClockOwner::Pointer);
+    }));
+    // Async offset read resolves after the browser applies the wheel scroll.
+    merged_attrs.push(dioxus::html::events::onwheel(move |_| sample()));
+    if !attributes.is_empty() {
+        merged_attrs.extend(attributes);
+        merged_attrs.sort_by_key(|attr| (attr.name, attr.namespace));
+    }
+    debug_assert!(merged_attrs.is_sorted_by_key(|attr| (attr.name, attr.namespace)));
+
+    let keyframes = is_root.then(|| {
+        rsx! {
             style { style: "display: none;",
                 "@keyframes dnd-scroll-clock {{ from {{ opacity: 0.99; }} to {{ opacity: 1; }} }}"
             }
         }
-        div {
-            onmounted: move |evt: Event<MountedData>| {
-                mounted.set(Some(evt.data()));
-                // Report any restored initial scroll offset so windowed lists start aligned.
-                sample();
-            },
-            // Async offset read resolves after the browser applies the wheel scroll.
-            onwheel: move |_| sample(),
-            // Omit prevent_default so child drop zones control native drop acceptance.
-            ondragenter: move |_| native_drag_depth += 1,
-            ondragover: move |evt: DragEvent| {
-                if *native_drag_depth.peek() == 0 {
-                    native_drag_depth.set(1);
+    });
+    let (before_css, inside_css, after_css) = match (as_tag, as_tag.content_model(), keyframes) {
+        (_, _, None) => (None, None, None),
+        (ElementTag::Li | ElementTag::Td, _, Some(css)) => (None, Some(css), None),
+        (_, TagContentModel::TableRow, Some(css)) => (
+            None,
+            Some(rsx! {
+                td {
+                    style: "position: absolute; width: 0; height: 0; padding: 0; border: 0; overflow: hidden;",
+                    aria_hidden: true,
+                    {css}
                 }
-                start_clock(client_point(&evt), ClockOwner::NativeDrag);
-            },
-            ondragleave: move |_| {
-                let next = native_drag_depth.peek().saturating_sub(1);
-                native_drag_depth.set(next);
-                if next == 0 {
-                    end_gesture(ClockOwner::NativeDrag);
+            }),
+            None,
+        ),
+        (_, TagContentModel::TableBody, Some(css)) => (
+            None,
+            None,
+            Some(rsx! {
+                tfoot {
+                    aria_hidden: true,
+                    style: "position: absolute; width: 0; height: 0; border: 0; padding: 0; margin: 0;",
+                    tr {
+                        td {
+                            style: "padding: 0; border: 0;",
+                            {css}
+                        }
+                    }
                 }
-            },
-            ondrop: move |_| {
-                native_drag_depth.set(0);
-                end_gesture(ClockOwner::NativeDrag);
-            },
-            onpointermove: move |evt: PointerEvent| {
-                if pointer_move_should_scroll(
-                    &evt.pointer_type(),
-                    evt.pressure(),
-                    !evt.held_buttons().is_empty(),
-                    trigger,
-                ) {
-                    start_clock(pointer_client(&evt), ClockOwner::Pointer);
-                } else if !matches!(trigger, AutoScrollTrigger::External(_)) {
-                    end_gesture(ClockOwner::Pointer);
-                } else {
-                    stop_clock(ClockOwner::Pointer);
-                }
-                // Only poll scroll offset on hover when `on_scroll` is wired and no auto-scroll tick owns it.
-                if on_scroll.is_some() && active_clock.peek().is_none() {
-                    sample();
-                }
-            },
-            onpointerup: move |_| end_gesture(ClockOwner::Pointer),
-            onpointercancel: move |_| end_gesture(ClockOwner::Pointer),
-            ..attributes,
-            {children}
-            ScrollClockSentinel {
-                active_clock,
-                latest_pointer,
-                on_tick,
-            }
+            }),
+        ),
+        (_, _, Some(css)) => (Some(css), None, None),
+    };
+
+    let host = crate::core::components::render_element_tag!(
+        as_tag,
+        ..merged_attrs,
+        {children}
+        {inside_css}
+        ScrollClockSentinel {
+            active_clock,
+            latest_pointer,
+            as_tag,
+            on_tick,
         }
+    );
+
+    rsx! {
+        {before_css}
+        {host}
+        {after_css}
     }
 }
 
@@ -1059,6 +1163,62 @@ mod tests {
             html.matches("@keyframes dnd-scroll-clock").count(),
             1,
             "nested AutoScroll must emit keyframes stylesheet only at the coordinator root: {html}"
+        );
+    }
+
+    #[test]
+    fn autoscroll_as_tag_adapts_sentinel_and_keyframes_for_list_and_table_tags() {
+        fn list_app() -> Element {
+            rsx! {
+                AutoScroll {
+                    as_tag: ElementTag::Ul,
+                    trigger: AutoScrollTrigger::External(Point::new(5.0, 5.0)),
+                    li { "row" }
+                }
+            }
+        }
+        let mut list_dom = VirtualDom::new(list_app);
+        list_dom.rebuild_in_place();
+        flush_effects(&mut list_dom);
+        let list_html = dioxus_ssr::render(&list_dom);
+        let ul_start = list_html.find("<ul").expect("<ul> rendered");
+        let ul_end = list_html.find("</ul>").expect("</ul> rendered");
+        let ul_inner = &list_html[ul_start..ul_end];
+        assert!(
+            !ul_inner.contains("<div") && !ul_inner.contains("<style"),
+            "AutoScroll(Ul) must keep <div> and <style> out of <ul>: {list_html}"
+        );
+        assert!(
+            ul_inner.contains("dnd-scroll-clock"),
+            "active AutoScroll(Ul) must mount <li> clock sentinel: {list_html}"
+        );
+
+        fn tbody_app() -> Element {
+            rsx! {
+                table {
+                    AutoScroll {
+                        as_tag: ElementTag::Tbody,
+                        trigger: AutoScrollTrigger::External(Point::new(5.0, 5.0)),
+                        tr { td { "cell" } }
+                    }
+                }
+            }
+        }
+        let mut tbody_dom = VirtualDom::new(tbody_app);
+        tbody_dom.rebuild_in_place();
+        flush_effects(&mut tbody_dom);
+        let tbody_html = dioxus_ssr::render(&tbody_dom);
+        let tbody_start = tbody_html.find("<tbody").expect("<tbody> rendered");
+        let tbody_end = tbody_html.find("</tbody>").expect("</tbody> rendered");
+        let tbody_inner = &tbody_html[tbody_start..tbody_end];
+        assert!(
+            !tbody_inner.contains("<div") && !tbody_inner.contains("<style"),
+            "AutoScroll(Tbody) must keep <div> and <style> out of <tbody>: {tbody_html}"
+        );
+        assert!(
+            tbody_html[tbody_end..].contains("<tfoot")
+                && tbody_html[tbody_end..].contains("@keyframes dnd-scroll-clock"),
+            "AutoScroll(Tbody) must wrap keyframes <style> in <tfoot>: {tbody_html}"
         );
     }
 }

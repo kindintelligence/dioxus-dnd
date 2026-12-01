@@ -5,7 +5,6 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::time::Duration;
 
-use dioxus::html::MountedData;
 use dioxus::prelude::*;
 
 use crate::core::components::CssAnimationTimer;
@@ -237,40 +236,46 @@ fn compute_descendants(
     id_to_idx: &HashMap<NodeId, usize>,
     ancestor: NodeId,
 ) -> Vec<bool> {
-    const UNKNOWN: u8 = 0;
-    const VISITING: u8 = 1;
-    const NO: u8 = 2;
-    const YES: u8 = 3;
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    #[repr(u8)]
+    enum DescendantState {
+        Unknown = 0,
+        Visiting = 1,
+        No = 2,
+        Yes = 3,
+    }
 
     let n = ids.len();
-    let mut state = vec![UNKNOWN; n];
+    let mut state = vec![DescendantState::Unknown; n];
     let mut path = Vec::new();
 
     for start in 0..n {
         let canonical = id_to_idx[&ids[start]];
-        if state[canonical] != UNKNOWN {
+        if state[canonical] != DescendantState::Unknown {
             continue;
         }
         if ids[canonical] == ancestor {
-            state[canonical] = NO;
+            state[canonical] = DescendantState::No;
             continue;
         }
         path.clear();
         let mut cur = canonical;
         let outcome = loop {
-            if state[cur] != UNKNOWN {
-                break if state[cur] == YES { YES } else { NO };
+            match state[cur] {
+                DescendantState::Yes => break DescendantState::Yes,
+                DescendantState::Visiting | DescendantState::No => break DescendantState::No,
+                DescendantState::Unknown => {}
             }
-            state[cur] = VISITING;
+            state[cur] = DescendantState::Visiting;
             path.push(cur);
             let Some(parent_id) = parents[cur] else {
-                break NO;
+                break DescendantState::No;
             };
             if parent_id == ancestor {
-                break YES;
+                break DescendantState::Yes;
             }
             let Some(&parent_idx) = id_to_idx.get(&parent_id) else {
-                break NO;
+                break DescendantState::No;
             };
             cur = parent_idx;
         };
@@ -279,7 +284,9 @@ fn compute_descendants(
         }
     }
 
-    ids.iter().map(|id| state[id_to_idx[id]] == YES).collect()
+    ids.iter()
+        .map(|id| state[id_to_idx[id]] == DescendantState::Yes)
+        .collect()
 }
 
 /// Apply a [`TreeDropEvent`] to a flat `Vec<N>` of parent-linked tree nodes.
@@ -830,9 +837,9 @@ pub fn TreeNodeTarget<T: DndPayload>(
     // Defer `RectRefresh` to a post-render effect read only here (never in render)
     // so newly revealed children mount before measuring without re-rendering this row.
     use_effect(move || {
-        let gen = pending_refresh_gen();
-        if gen != *handled_refresh_gen.peek() {
-            handled_refresh_gen.set(gen);
+        let generation = pending_refresh_gen();
+        if generation != *handled_refresh_gen.peek() {
+            handled_refresh_gen.set(generation);
             if let Some(refresh) = rect_refresh {
                 refresh.refresh_all();
             }
@@ -930,16 +937,17 @@ pub fn TreeNodeTarget<T: DndPayload>(
             }
         }
     };
+    let on_mounted = use_callback(move |evt: MountedEvent| {
+        if let Ok(reg) = registration.try_read() {
+            crate::core::hooks::mount_and_measure_zone(registry, *reg, evt.data());
+        }
+    });
     crate::core::components::render_element_tag!(
         as_tag,
         "data-intent": intent_str,
         "data-rejected": if is_rejected_now { "true" },
         "data-target-depth": target_depth_str,
-        onmounted: move |evt: Event<MountedData>| {
-            if let Ok(reg) = registration.try_read() {
-                crate::core::hooks::mount_and_measure_zone(registry, *reg, evt.data());
-            }
-        },
+        onmounted: on_mounted,
         ..attributes,
         {content}
     )

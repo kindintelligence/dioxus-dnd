@@ -4,11 +4,13 @@ use std::cell::Cell;
 use std::fmt;
 use std::rc::Rc;
 
+use dioxus::core::AttributeValue;
 use dioxus::html::{FileData, HasFileData};
 use dioxus::prelude::*;
 
 use crate::a11y::is_activation_key;
-use crate::core::{client_point, element_point, Point};
+use crate::core::components::TagContentModel;
+use crate::core::{client_point, element_point, ElementTag, Point};
 use crate::external::HoverDepth;
 
 // Root-scoped counter so SSR and client hydration produce matching IDs.
@@ -479,6 +481,9 @@ pub fn FileDropZone(
     /// Accessible name for the keyboard-focusable drop zone.
     #[props(default = "Choose or drop files".to_string())]
     label: String,
+    /// HTML element tag to render (defaults to [`ElementTag::Div`]).
+    #[props(default)]
+    as_tag: ElementTag,
     #[props(extends = div, extends = GlobalAttributes)] attributes: Vec<Attribute>,
     children: Element,
 ) -> Element {
@@ -525,83 +530,121 @@ pub fn FileDropZone(
         ],
     );
 
-    rsx! {
-        div {
-            "data-over": if !disabled && depth().is_over() { "true" },
-            "data-disabled": if disabled { "true" },
-            role: "button",
-            tabindex: if disabled { -1_i64 } else { 0 },
-            aria_label: label,
-            aria_disabled: disabled,
-            onclick: move |_| open_picker.call(()),
-            onkeydown: move |event: KeyboardEvent| {
-                if disabled {
-                    return;
+    let mut merged_attrs = Vec::with_capacity(attributes.len() + 12);
+    merged_attrs.push(Attribute::new(
+        "aria-disabled",
+        AttributeValue::Bool(disabled),
+        None,
+        false,
+    ));
+    merged_attrs.push(Attribute::new("aria-label", label, None, false));
+    if disabled {
+        merged_attrs.push(Attribute::new("data-disabled", "true", None, false));
+    }
+    if !disabled && depth().is_over() {
+        merged_attrs.push(Attribute::new("data-over", "true", None, false));
+    }
+    merged_attrs.push(dioxus::html::events::onclick(move |_| open_picker.call(())));
+    merged_attrs.push(dioxus::html::events::ondragenter(move |evt: DragEvent| {
+        evt.prevent_default();
+        update_hover_depth(depth, on_hover.as_ref(), |d| d.enter(disabled));
+    }));
+    merged_attrs.push(dioxus::html::events::ondragleave(move |_| {
+        update_hover_depth(depth, on_hover.as_ref(), |d| d.leave(disabled));
+    }));
+    merged_attrs.push(dioxus::html::events::ondragover(move |evt: DragEvent| {
+        // Without preventDefault, the browser opens the dropped file instead of firing ondrop.
+        evt.prevent_default();
+        if disabled {
+            evt.data_transfer().set_drop_effect("none");
+        }
+    }));
+    merged_attrs.push(dioxus::html::events::ondrop(move |evt: DragEvent| {
+        evt.prevent_default();
+        update_hover_depth(depth, on_hover.as_ref(), HoverDepth::drop_reset);
+        if disabled {
+            return;
+        }
+        deliver_files(
+            evt.files(),
+            filter.as_ref(),
+            &on_files,
+            on_rejected.as_ref(),
+            FileDropOrigin::Drop {
+                client: client_point(&evt),
+                element: element_point(&evt),
+            },
+        );
+    }));
+    merged_attrs.push(dioxus::html::events::onkeydown(
+        move |event: KeyboardEvent| {
+            if disabled {
+                return;
+            }
+            if is_activation_key(&event.key()) {
+                event.prevent_default();
+                if !event.is_auto_repeating() {
+                    open_picker.call(());
                 }
-                if is_activation_key(&event.key()) {
-                    event.prevent_default();
-                    if !event.is_auto_repeating() {
-                        open_picker.call(());
-                    }
-                }
-            },
-            ondragover: move |evt: DragEvent| {
-                // Without preventDefault, the browser opens the dropped file instead of firing ondrop.
-                evt.prevent_default();
-                if disabled {
-                    evt.data_transfer().set_drop_effect("none");
-                }
-            },
-            ondragenter: move |evt: DragEvent| {
-                evt.prevent_default();
-                update_hover_depth(depth, on_hover.as_ref(), |d| d.enter(disabled));
-            },
-            ondragleave: move |_| {
-                update_hover_depth(depth, on_hover.as_ref(), |d| d.leave(disabled));
-            },
-            ondrop: move |evt: DragEvent| {
-                evt.prevent_default();
-                update_hover_depth(depth, on_hover.as_ref(), HoverDepth::drop_reset);
+            }
+        },
+    ));
+    merged_attrs.push(Attribute::new("role", "button", None, false));
+    merged_attrs.push(Attribute::new(
+        "tabindex",
+        AttributeValue::Int(if disabled { -1 } else { 0 }),
+        None,
+        false,
+    ));
+    if !attributes.is_empty() {
+        merged_attrs.extend(attributes);
+        merged_attrs.sort_by_key(|attr| (attr.name, attr.namespace));
+    }
+    debug_assert!(merged_attrs.is_sorted_by_key(|attr| (attr.name, attr.namespace)));
+
+    let file_input = rsx! {
+        input {
+            id: input_id,
+            type: "file",
+            accept: picker_accept,
+            multiple,
+            disabled,
+            hidden: true,
+            // Stop programmatic input.click() from bubbling back into the zone's onclick.
+            onclick: move |evt: MouseEvent| evt.stop_propagation(),
+            onchange: move |evt: FormEvent| {
                 if disabled {
                     return;
                 }
                 deliver_files(
                     evt.files(),
-                    filter.as_ref(),
-                    &on_files,
-                    on_rejected.as_ref(),
-                    FileDropOrigin::Drop {
-                        client: client_point(&evt),
-                        element: element_point(&evt),
-                    },
+                    picker_filter.as_ref(),
+                    &picker_on_files,
+                    picker_on_rejected.as_ref(),
+                    FileDropOrigin::Picker,
                 );
             },
-            ..attributes,
-            {children}
-            input {
-                id: input_id,
-                type: "file",
-                accept: picker_accept,
-                multiple,
-                disabled,
-                hidden: true,
-                // Stop programmatic input.click() from bubbling back into the zone's onclick.
-                onclick: move |evt: MouseEvent| evt.stop_propagation(),
-                onchange: move |evt: FormEvent| {
-                    if disabled {
-                        return;
-                    }
-                    deliver_files(
-                        evt.files(),
-                        picker_filter.as_ref(),
-                        &picker_on_files,
-                        picker_on_rejected.as_ref(),
-                        FileDropOrigin::Picker,
-                    );
-                },
-            }
         }
-    }
+    };
+    let wrapped_input = match as_tag.content_model() {
+        TagContentModel::Flow => file_input,
+        TagContentModel::List => rsx! {
+            li { hidden: true, {file_input} }
+        },
+        TagContentModel::TableRow => rsx! {
+            td { hidden: true, {file_input} }
+        },
+        TagContentModel::TableBody => rsx! {
+            tr { hidden: true, td { hidden: true, {file_input} } }
+        },
+    };
+
+    crate::core::components::render_element_tag!(
+        as_tag,
+        ..merged_attrs,
+        {children}
+        {wrapped_input}
+    )
 }
 
 #[cfg(test)]

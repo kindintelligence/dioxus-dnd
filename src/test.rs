@@ -851,16 +851,16 @@ impl SortSim {
     ) -> bool {
         let fired = dom.in_runtime(|| {
             let entry = match target {
-                Some(index) => self.registry.entries().get(index).copied(),
-                None => self.registry.latest(),
+                Some(index) => self.registry.targets().get(index).copied(),
+                None => self.registry.latest_target(),
             };
-            let Some((len, on_sort)) = entry else {
+            let Some(entry) = entry else {
                 return false;
             };
-            let Some(event) = checked_sort_event(Some(from), Some(to), len) else {
+            let Some(event) = checked_sort_event(Some(from), Some(to), entry.len) else {
                 return false;
             };
-            on_sort.call(event);
+            entry.on_sort.call(event);
             true
         });
         if fired {
@@ -893,7 +893,7 @@ impl SortSim {
     /// [`crate::grid::SortableGrid`] instances registered under this probe.
     #[must_use]
     pub fn count(&self, dom: &VirtualDom) -> usize {
-        dom.in_runtime(|| self.registry.entries().len())
+        dom.in_runtime(|| self.registry.targets().len())
     }
 }
 

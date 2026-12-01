@@ -187,12 +187,13 @@ pub(crate) fn update_drag_hover<T: Clone + 'static>(
     point: Point,
     proposed: DropEffect,
 ) {
+    let Some(token) = dnd.active_drag_token_peek() else {
+        return;
+    };
     // `WorldHit::Window` is authoritative so a zone covered by a foreign window stays unlit.
     match membership {
         Some(joined) => {
-            let hit = if dnd.phase_peek() == DragPhase::Dragging
-                && dnd.with_payload_peek(|p| p.is_some())
-            {
+            let hit = if dnd.with_payload_peek(|p| p.is_some()) {
                 joined.zone_under_query_lazy(point, proposed, || {
                     dnd.payload_peek()
                         .map(|payload| drop_query(dnd, payload, proposed))
@@ -200,6 +201,10 @@ pub(crate) fn update_drag_hover<T: Clone + 'static>(
             } else {
                 WorldHit::Unresolved
             };
+            // Acceptance callbacks may cancel or start a replacement drag; fence before mutating hover.
+            if dnd.active_drag_token_peek() != Some(token) {
+                return;
+            }
             match hit {
                 WorldHit::Zone { location, rejected } => {
                     joined.set_rejected_locations(rejected);
@@ -212,6 +217,9 @@ pub(crate) fn update_drag_hover<T: Clone + 'static>(
                 WorldHit::Unresolved => {
                     let resolution =
                         resolve_drag_hover_and_rejected(registry, dnd, point, proposed);
+                    if dnd.active_drag_token_peek() != Some(token) {
+                        return;
+                    }
                     let rejected_locations = resolution
                         .rejected
                         .into_iter()
@@ -227,6 +235,9 @@ pub(crate) fn update_drag_hover<T: Clone + 'static>(
         }
         None => {
             let resolution = resolve_drag_hover_and_rejected(registry, dnd, point, proposed);
+            if dnd.active_drag_token_peek() != Some(token) {
+                return;
+            }
             dnd.set_rejected_over(resolution.rejected);
             match resolution.hit {
                 Some(hit) => dnd.enter(hit.zone),

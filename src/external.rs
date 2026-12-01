@@ -7,7 +7,7 @@ use dioxus::prelude::*;
 
 #[cfg(feature = "serde")]
 use crate::core::DndPayload;
-use crate::core::{client_point, element_point, Point};
+use crate::core::{client_point, element_point, ElementTag, Point};
 use crate::files::update_hover_depth;
 
 /// External drag payload, decoded in order of specificity.
@@ -183,7 +183,7 @@ pub fn classify(evt: &DragEvent) -> Vec<ExternalPayload> {
 
 /// A zone accepting drops that originate outside the app.
 ///
-/// While a drag hovers the zone the div carries `data-over="true"` (absent
+/// While a drag hovers the zone the host carries `data-over="true"` (absent
 /// otherwise) for styling without `on_hover` wiring.
 #[component]
 pub fn ExternalDropZone(
@@ -191,6 +191,9 @@ pub fn ExternalDropZone(
     /// Fired with `true`/`false` on hover enter/leave.
     #[props(default)]
     on_hover: Option<EventHandler<bool>>,
+    /// HTML element tag to render (defaults to [`ElementTag::Div`]).
+    #[props(default)]
+    as_tag: ElementTag,
     #[props(extends = div, extends = GlobalAttributes)] attributes: Vec<Attribute>,
     children: Element,
 ) -> Element {
@@ -207,38 +210,42 @@ pub fn ExternalDropZone(
         ],
     );
 
-    rsx! {
-        div {
-            "data-over": if depth().is_over() { "true" },
-            ondragover: move |evt: DragEvent| {
-                evt.prevent_default();
-            },
-            ondragenter: move |evt: DragEvent| {
-                evt.prevent_default();
-                update_hover_depth(depth, on_hover.as_ref(), |d| d.enter(false));
-            },
-            ondragleave: move |_| {
-                update_hover_depth(depth, on_hover.as_ref(), |d| d.leave(false));
-            },
-            ondrop: move |evt: DragEvent| {
-                evt.prevent_default();
-                update_hover_depth(depth, on_hover.as_ref(), HoverDepth::drop_reset);
-                let payloads = classify(&evt);
-                let files = evt.files();
-                if payloads.is_empty() && files.is_empty() {
-                    return;
-                }
-                on_drop.call(ExternalDrop::new(
-                    payloads,
-                    files,
-                    client_point(&evt),
-                    element_point(&evt),
-                ));
-            },
-            ..attributes,
-            {children}
-        }
+    let mut merged_attrs = Vec::with_capacity(attributes.len() + 5);
+    if depth().is_over() {
+        merged_attrs.push(Attribute::new("data-over", "true", None, false));
     }
+    merged_attrs.push(dioxus::html::events::ondragenter(move |evt: DragEvent| {
+        evt.prevent_default();
+        update_hover_depth(depth, on_hover.as_ref(), |d| d.enter(false));
+    }));
+    merged_attrs.push(dioxus::html::events::ondragleave(move |_| {
+        update_hover_depth(depth, on_hover.as_ref(), |d| d.leave(false));
+    }));
+    merged_attrs.push(dioxus::html::events::ondragover(move |evt: DragEvent| {
+        evt.prevent_default();
+    }));
+    merged_attrs.push(dioxus::html::events::ondrop(move |evt: DragEvent| {
+        evt.prevent_default();
+        update_hover_depth(depth, on_hover.as_ref(), HoverDepth::drop_reset);
+        let payloads = classify(&evt);
+        let files = evt.files();
+        if payloads.is_empty() && files.is_empty() {
+            return;
+        }
+        on_drop.call(ExternalDrop::new(
+            payloads,
+            files,
+            client_point(&evt),
+            element_point(&evt),
+        ));
+    }));
+    if !attributes.is_empty() {
+        merged_attrs.extend(attributes);
+        merged_attrs.sort_by_key(|attr| (attr.name, attr.namespace));
+    }
+    debug_assert!(merged_attrs.is_sorted_by_key(|attr| (attr.name, attr.namespace)));
+
+    crate::core::components::render_element_tag!(as_tag, ..merged_attrs, { children })
 }
 
 /// Error produced when encoding, writing, or decoding a typed `DataTransfer` payload.
@@ -366,6 +373,9 @@ pub fn TypedDropZone<T: serde::de::DeserializeOwned + DndPayload>(
     /// Fired with `true`/`false` on hover enter/leave.
     #[props(default)]
     on_hover: Option<EventHandler<bool>>,
+    /// HTML element tag to render (defaults to [`ElementTag::Div`]).
+    #[props(default)]
+    as_tag: ElementTag,
     #[props(extends = div, extends = GlobalAttributes)] attributes: Vec<Attribute>,
     children: Element,
 ) -> Element {
@@ -382,40 +392,44 @@ pub fn TypedDropZone<T: serde::de::DeserializeOwned + DndPayload>(
         ],
     );
 
-    rsx! {
-        div {
-            "data-over": if depth().is_over() { "true" },
-            ondragover: move |evt: DragEvent| {
-                evt.prevent_default();
-            },
-            ondragenter: move |evt: DragEvent| {
-                evt.prevent_default();
-                update_hover_depth(depth, on_hover.as_ref(), |d| d.enter(false));
-            },
-            ondragleave: move |_| {
-                update_hover_depth(depth, on_hover.as_ref(), |d| d.leave(false));
-            },
-            ondrop: move |evt: DragEvent| {
-                evt.prevent_default();
-                update_hover_depth(depth, on_hover.as_ref(), HoverDepth::drop_reset);
-                match typed::retrieve::<T>(&evt) {
-                    Ok(Some(payload)) => on_drop.call(TypedDrop::new(
-                        payload,
-                        client_point(&evt),
-                        element_point(&evt),
-                    )),
-                    Ok(None) => {}
-                    Err(e) => {
-                        if let Some(h) = &on_invalid {
-                            h.call(e);
-                        }
-                    }
-                }
-            },
-            ..attributes,
-            {children}
-        }
+    let mut merged_attrs = Vec::with_capacity(attributes.len() + 5);
+    if depth().is_over() {
+        merged_attrs.push(Attribute::new("data-over", "true", None, false));
     }
+    merged_attrs.push(dioxus::html::events::ondragenter(move |evt: DragEvent| {
+        evt.prevent_default();
+        update_hover_depth(depth, on_hover.as_ref(), |d| d.enter(false));
+    }));
+    merged_attrs.push(dioxus::html::events::ondragleave(move |_| {
+        update_hover_depth(depth, on_hover.as_ref(), |d| d.leave(false));
+    }));
+    merged_attrs.push(dioxus::html::events::ondragover(move |evt: DragEvent| {
+        evt.prevent_default();
+    }));
+    merged_attrs.push(dioxus::html::events::ondrop(move |evt: DragEvent| {
+        evt.prevent_default();
+        update_hover_depth(depth, on_hover.as_ref(), HoverDepth::drop_reset);
+        match typed::retrieve::<T>(&evt) {
+            Ok(Some(payload)) => on_drop.call(TypedDrop::new(
+                payload,
+                client_point(&evt),
+                element_point(&evt),
+            )),
+            Ok(None) => {}
+            Err(e) => {
+                if let Some(h) = &on_invalid {
+                    h.call(e);
+                }
+            }
+        }
+    }));
+    if !attributes.is_empty() {
+        merged_attrs.extend(attributes);
+        merged_attrs.sort_by_key(|attr| (attr.name, attr.namespace));
+    }
+    debug_assert!(merged_attrs.is_sorted_by_key(|attr| (attr.name, attr.namespace)));
+
+    crate::core::components::render_element_tag!(as_tag, ..merged_attrs, { children })
 }
 
 #[cfg(test)]

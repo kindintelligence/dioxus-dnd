@@ -42,8 +42,9 @@ fn TreeRow(node: TreeNode, parents: HashMap<u64, Option<u64>>) -> Element {
 
 ## `TreeNodeTarget`
 
-Target-only wrapper `div` (forwards arbitrary attributes `class`, `style`, `id`, ...) using the
-shared `DndContext<T>`. Start drags from a core `Draggable` inside it.
+Target-only wrapper element (defaults to `div`; customize via `as_tag: ElementTag`, forwards
+arbitrary attributes `class`, `style`, `id`, ...) using the shared `DndContext<T>`. Start drags
+from a core `Draggable` inside it.
 
 | Prop | Type | Default | What it does |
 |---|---|---|---|

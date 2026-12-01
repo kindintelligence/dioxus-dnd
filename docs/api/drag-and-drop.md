@@ -66,15 +66,17 @@ Focusable pointer and keyboard drag source.
 | `on_drag_start` / `on_drag_end` | `Option<EventHandler<()>>` / `Option<EventHandler<DragCompletion>>` | `None` | Fired on drag start / once on end (`DragCompletion::Dropped` or `DragCompletion::Cancelled(CancelReason)`). |
 
 Data attributes: `data-dragging` (while this element's payload is in flight, including custom
-sources) and `data-disabled` (while `disabled`). Semantic elements like `ElementTag::Tr` and
-`ElementTag::Li` keep their native ARIA role instead of receiving `role="button"`. Keyboard on
-focus: Space/Enter pick up and drop, Up/Down cycle spatially, Right descends / Left ascends
-(mirrored under `Rtl`), Escape or losing focus cancels; drops deliver `DragMode::Keyboard`. Keys
-inside nested inputs, IME composition, and held Enter/Space repeats are ignored. Forwarded
-`tabindex` is preserved (for roving-tabindex lists). On pointer drags, mouse capture defers until
-drag promotion (or pointer leave) so clicks and double-clicks reach child elements, trailing
-post-drag mouse/pen clicks are swallowed, a second finger cancels touch drags into a pinch, and
-under `web` Escape or window blur cancels pointer drags.
+sources) and `data-disabled` (while `disabled`). Only generic `ElementTag::Div` and
+`ElementTag::Span` default to `role="button"`; landmark, sectioning, list, and table elements
+(`Article`, `Section`, `Nav`, `Main`, `Aside`, `Header`, `Footer`, `Li`, `Ul`, `Ol`, `Tr`,
+`Tbody`, `Td`) keep their native ARIA roles. Keyboard on focus: Space/Enter pick up and drop,
+Up/Down cycle spatially, Right descends / Left ascends (mirrored under `Rtl`), Escape or losing
+focus cancels; drops deliver `DragMode::Keyboard`. Keys inside nested inputs, IME composition, and
+held Enter/Space repeats are ignored. Forwarded `tabindex` is preserved (for roving-tabindex
+lists). On pointer drags, mouse capture defers until drag promotion (or pointer leave) so clicks
+and double-clicks reach child elements, trailing post-drag mouse/pen clicks are swallowed, a second
+finger cancels touch drags into a pinch, and under `web` Escape or window blur cancels pointer
+drags.
 
 ### Activation policies, `DragHandle`, and `NoDrag`
 
@@ -152,14 +154,20 @@ When you need zero wrapper elements or custom HTML tags (`<tr>`, `<li>`, custom 
   `zone.rejected`, `zone.edge`.
 - `use_draggable_attrs::<T>(DraggableOptions<T>) -> DraggableAttrs`: construct options via
   `DraggableOptions::new(payload)` plus `.with_drag_id()`, `.with_zone()`, `.with_effect()`,
-  `.with_disabled()`, `.with_activation()`, `.with_touch()`, `.with_label()`, `.with_as_tag()`,
-  `.with_tabindex()`, `.with_role()`, `.with_on_click()`, `.with_on_drag_start()`,
+  `.with_disabled()`, `.with_activation()`, `.with_touch()`, `.with_label()`,
+  `.with_as_tag(ElementTag)`, `.with_tabindex(i64)`, `.with_role(impl Into<Option<&'static str>>)`
+  (`None` suppresses default `role="button"`), `.with_on_click()`, `.with_on_drag_start()`, and
   `.with_on_drag_end()`. Spread `..drag.attrs()` onto your element, include `{drag.aux()}` inside
-  its children (capture shield and hold timers), and read `drag.drag_id`, `drag.dragging`,
-  `drag.disabled`. To compose `DraggableAttrs` with `DropZoneAttrs` or custom inline styles on a
-  single element (such as `<tr>` or `<li>`), merge `drag.base_style()` into your `style`, spread
-  `drag.attrs_without_mounted_or_style()` + `zone.data_attrs()`, forward `onmounted` to both
-  `zone.on_mounted` and `drag.on_mounted`, and render `{drag.aux_for_tag(tag)}`.
+  its children (after content cells such as `<td>` inside `<tr>`) for capture shields and hold
+  timers, and read `drag.drag_id`, `drag.dragging`, `drag.disabled`.
+- Composing one source+target element (such as `<tr>` or `<li>`): call
+  `drag.merge_with_drop_zone(&drop) -> Vec<Attribute>` to combine draggable attributes, drop-zone
+  `data-*` attributes, base style, and a chained `onmounted` handler in the exact sorted order
+  Dioxus requires. If you instead assemble custom attribute vectors manually (using
+  `drag.base_style()`, `drag.attrs_without_mounted_or_style()`, `zone.data_attrs()`, and
+  `drag.on_mounted` / `zone.on_mounted`), always sort the final `Vec<Attribute>` by
+  `(a.name, a.namespace)` before spreading so Dioxus attribute diffing preserves every attribute,
+  and render `{drag.aux()}` (or `{drag.aux_for_tag(tag)}`) after child cells.
 
 ```rust,no_run
 use dioxus::prelude::*;
@@ -170,15 +178,19 @@ struct Row(u32);
 
 #[component]
 fn TableDropBody(row: Row, on_drop: EventHandler<DropOutcome<Row>>) -> Element {
-    let zone = use_drop_zone_attrs(DropZoneOptions::new(on_drop));
-    let drag = use_draggable_attrs(DraggableOptions::new(row.clone()).with_label("Row"));
+    let drop = use_drop_zone_attrs(DropZoneOptions::new(on_drop));
+    let drag = use_draggable_attrs(
+        DraggableOptions::new(row.clone())
+            .with_label("Row")
+            .with_as_tag(ElementTag::Tr),
+    );
+    let row_attrs = drag.merge_with_drop_zone(&drop);
     rsx! {
         tbody {
-            ..zone.attrs(),
             tr {
-                ..drag.attrs(),
-                {drag.aux()}
+                ..row_attrs,
                 td { "Row #{row.0}" }
+                {drag.aux()}
             }
         }
     }

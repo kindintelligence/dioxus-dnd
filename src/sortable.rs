@@ -91,13 +91,27 @@ pub(crate) fn retain_sortable_keys(
     mut mounteds: Signal<HashMap<RenderKey, Rc<MountedData>>>,
     mut generations: Signal<HashMap<RenderKey, MeasureGeneration>>,
 ) {
-    {
+    let has_entries =
+        !rects.peek().is_empty() || !mounteds.peek().is_empty() || !generations.peek().is_empty();
+    if has_entries {
         let active: HashSet<&RenderKey> = render_keys.iter().collect();
-        rects.write().retain(|key, _| active.contains(key));
-        mounteds.write().retain(|key, _| active.contains(key));
-        generations.write().retain(|key, _| active.contains(key));
+        let prune_rects = rects.peek().keys().any(|key| !active.contains(key));
+        if prune_rects {
+            rects.write().retain(|key, _| active.contains(key));
+        }
+        let prune_mounteds = mounteds.peek().keys().any(|key| !active.contains(key));
+        if prune_mounteds {
+            mounteds.write().retain(|key, _| active.contains(key));
+        }
+        let prune_generations = generations.peek().keys().any(|key| !active.contains(key));
+        if prune_generations {
+            generations.write().retain(|key, _| active.contains(key));
+        }
     }
-    index_keys.set(render_keys);
+    let keys_changed = *index_keys.peek() != render_keys;
+    if keys_changed {
+        index_keys.set(render_keys);
+    }
 }
 
 static NEXT_SORT_SIM_ID: AtomicU64 = AtomicU64::new(1);
@@ -130,7 +144,6 @@ pub(crate) struct SortSimRegistry {
 }
 
 impl SortSimRegistry {
-    #[allow(dead_code)]
     #[must_use]
     pub(crate) fn new() -> Self {
         Self {
@@ -156,7 +169,6 @@ impl SortSimRegistry {
         }
     }
 
-    #[allow(dead_code)]
     #[must_use]
     pub(crate) fn latest_target(&self) -> Option<SortSimTarget> {
         let entries = self.entries.try_read().ok()?;
@@ -169,7 +181,6 @@ impl SortSimRegistry {
         })
     }
 
-    #[allow(dead_code)]
     #[must_use]
     pub(crate) fn targets(&self) -> Vec<SortSimTarget> {
         let Ok(entries) = self.entries.try_read() else {
@@ -184,22 +195,6 @@ impl SortSimRegistry {
                     on_sort: entry.on_sort,
                 })
             })
-            .collect()
-    }
-
-    #[allow(dead_code)]
-    #[must_use]
-    pub(crate) fn latest(&self) -> Option<(usize, Callback<SortEvent>)> {
-        self.latest_target()
-            .map(|target| (target.len, target.on_sort))
-    }
-
-    #[allow(dead_code)]
-    #[must_use]
-    pub(crate) fn entries(&self) -> Vec<(usize, Callback<SortEvent>)> {
-        self.targets()
-            .into_iter()
-            .map(|target| (target.len, target.on_sort))
             .collect()
     }
 }
@@ -2387,10 +2382,10 @@ mod tests {
 
         let reg = registry_slot.get().expect("SortSimRegistry mounted");
         dom.in_runtime(|| {
-            assert_eq!(reg.entries().len(), 1);
-            let (registered_len, cb) = reg.latest().expect("SortableList registered");
-            assert_eq!(registered_len, 3);
-            cb.call(SortEvent::new(0, 2));
+            assert_eq!(reg.targets().len(), 1);
+            let target = reg.latest_target().expect("SortableList registered");
+            assert_eq!(target.len, 3);
+            target.on_sort.call(SortEvent::new(0, 2));
         });
         assert_eq!(*events.borrow(), vec![SortEvent::new(0, 2)]);
 
@@ -2400,9 +2395,9 @@ mod tests {
         dom.process_events();
         dom.render_immediate(&mut dioxus::core::NoOpMutations);
         dom.in_runtime(|| {
-            let (registered_len, cb) = reg.latest().expect("SortableList still registered");
-            assert_eq!(registered_len, 5);
-            cb.call(SortEvent::new(4, 1));
+            let target = reg.latest_target().expect("SortableList still registered");
+            assert_eq!(target.len, 5);
+            target.on_sort.call(SortEvent::new(4, 1));
         });
         assert_eq!(
             *events.borrow(),
@@ -2415,8 +2410,8 @@ mod tests {
         dom.process_events();
         dom.render_immediate(&mut dioxus::core::NoOpMutations);
         dom.in_runtime(|| {
-            assert!(reg.latest().is_none());
-            assert!(reg.entries().is_empty());
+            assert!(reg.latest_target().is_none());
+            assert!(reg.targets().is_empty());
         });
     }
 

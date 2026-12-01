@@ -126,7 +126,7 @@ plain CSS `[data-*]` selectors:
 | `data-dragging` | `Draggable`, `SortableItem`, `SortableList` / `SortableGrid` items | that item is being dragged |
 | `data-over` | `DropZone`, `SortableGroup`, `SortableItem`, `FileDropZone`, `ExternalDropZone` | a compatible drag hovers the zone |
 | `data-active` | `DropZone`, `SortableGroup`, `SortableItem`, `CanvasDropZone` | a compatible drag is in flight anywhere |
-| `data-rejected` | `DropZone`, `CanvasDropZone`, `SortableGroup`, `SortableItem`, `TreeNodeTarget` | a rejecting drag hovers the zone |
+| `data-rejected` | `DropZone`, `CanvasDropZone`, `BridgeDropZone`, `SortableGroup`, `SortableItem`, `TreeNodeTarget` | a rejecting drag hovers the zone |
 | `data-drop-target` | `SortableList` / `SortableGrid` items | hovered as the drop slot |
 | `data-edge` | `DropZone` with `edge` set, `SortableItem` | `"top" \| "bottom" \| "left" \| "right"` |
 | `data-intent` | `TreeNodeTarget` | `"before" \| "after" \| "into"` |

@@ -44,8 +44,8 @@ fn popup() -> Element {
 ## `MultiWindowProvider` (`desktop`)
 
 One-per-window desktop provider: runs `use_window_geometry_feed` above `DndProvider<T>`, forwards
-`dir` and `release`, and mounts `DragBridge<T>` inside. Emits one `tracing::warn!` if no
-`DndWorld<T>` is in context (falls back to isolated state) or if nested under an existing
+`dir`, `release`, and `on_event`, and mounts `DragBridge<T>` inside. Emits one `tracing::warn!` if
+no `DndWorld<T>` is in context (falls back to isolated state) or if nested under an existing
 `DndProvider<T>` (only the outermost same-type provider joins).
 
 | Prop | Type | Default | Purpose |
@@ -152,6 +152,7 @@ Drag metadata, settle routing, and bridging kill switch:
 | Method | Behavior |
 |---|---|
 | `source_location()` / `over_location()` | Window-qualified `Option<ZoneLocation>` for active drag source or hover. |
+| `rejected_locations() -> Vec<ZoneLocation>` | Window-qualified drop zones under the pointer currently rejecting the active drag. |
 | `drag_session() -> Option<DragSessionId>` | Current tracked pointer-drag session owned by this world. |
 | `claim_settle(key)` | Elects `key` to present the next settle glide (automatic for built-ins; required before custom `take_settling`; survives origin window close). |
 | `finish_settle_from(key) -> bool` | Finishes settle from its elected window and clears world metadata. |
@@ -185,6 +186,7 @@ providers). `JoinedWindow<T>` (`Copy`) exposes fields `world: DndWorld<T>`, `key
 | `location(zone) -> ZoneLocation` | Qualifies a local `ZoneId` with this window's key. |
 | `enter(location)` / `clear_hover()` | Sets window-qualified world hover or clears both world and legacy hover. |
 | `is_over(zone) -> bool` | Whether this `(window, zone)` owns the world hover. |
+| `is_rejected(zone) -> bool` | Whether this `(window, zone)` is currently rejecting a hovered drag. |
 | `local_pointer() -> Option<Point>` | Global pointer in this window's client CSS px (origin window keeps context-local fallback if geometry vanishes). |
 
 ## `WindowGeometry`

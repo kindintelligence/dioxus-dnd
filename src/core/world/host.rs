@@ -28,32 +28,43 @@ impl<T: Clone + 'static> DndWorld<T> {
     /// Update live modifiers for the active world drag, immediately
     /// re-evaluating proposed effect and hover at the last global pointer.
     pub fn update_modifiers(&self, modifiers: Modifiers) {
+        let _ = self.update_modifiers_refreshed(modifiers);
+    }
+
+    /// Update live modifiers for the active world drag, returning `true` when
+    /// `refresh_hover_at_global` ran against a resolved live window so callers
+    /// can skip a duplicate hover resolution pass.
+    #[must_use]
+    pub(crate) fn update_modifiers_refreshed(&self, modifiers: Modifiers) -> bool {
         let mut ctx = self.ctx;
         if !ctx.dragging_peek() {
-            return;
+            return false;
         }
         if !matches!(self.active_phase(), Some(WorldPhase::Dragging { .. })) {
-            return;
+            return false;
         }
         if try_peek_copy(self.modifiers).unwrap_or_else(Modifiers::empty) == modifiers {
-            return;
+            return false;
         }
         set_if_changed(self.modifiers, modifiers);
         if !ctx.mode_peek().is_pointer() || !self.bridging_enabled() {
-            return;
+            return false;
         }
         let Some(global) = try_peek_copy(self.global_pointer).flatten() else {
-            return;
+            return false;
         };
         let effect = effective_effect(ctx.effect_peek(), modifiers);
         ctx.set_proposed_effect(effect);
-        self.refresh_hover_at_global(global, effect);
+        self.refresh_hover_at_global(global, effect)
     }
 
-    fn refresh_hover_at_global(&self, global: GlobalPoint, effect: DropEffect) {
+    fn refresh_hover_at_global(&self, global: GlobalPoint, effect: DropEffect) -> bool {
         let ctx = self.ctx;
+        let Some(drag_token) = ctx.active_drag_token_peek() else {
+            return false;
+        };
         if !ctx.with_payload_peek(|payload| payload.is_some()) {
-            return;
+            return false;
         }
         let token = self.drag_generation_peek();
         let resolved = self.resolve_global(global).map(|(rec, local)| {
@@ -85,8 +96,10 @@ impl<T: Clone + 'static> DndWorld<T> {
                 .collect();
             (location, rejected)
         });
-        if token.is_some_and(|t| !self.is_drag_generation(t)) {
-            return;
+        if ctx.active_drag_token_peek() != Some(drag_token)
+            || token.is_some_and(|t| !self.is_drag_generation(t))
+        {
+            return true;
         }
         match resolved {
             Some((location, rejected)) => {
@@ -95,10 +108,12 @@ impl<T: Clone + 'static> DndWorld<T> {
                     Some(location) => self.enter_location(location),
                     None => self.clear_hover(),
                 }
+                true
             }
             None => {
                 self.set_rejected_locations(Vec::new());
                 self.clear_hover();
+                false
             }
         }
     }
@@ -133,7 +148,7 @@ impl<T: Clone + 'static> DndWorld<T> {
         let modifiers = try_peek_copy(self.modifiers).unwrap_or_else(Modifiers::empty);
         let effect = effective_effect(ctx.effect_peek(), modifiers);
         ctx.set_proposed_effect(effect);
-        self.refresh_hover_at_global(global, effect);
+        let _ = self.refresh_hover_at_global(global, effect);
     }
 
     /// Complete an in-flight pointer drag at `global` (global desktop
@@ -475,6 +490,58 @@ mod tests {
                 assert_eq!(world.drop_at_global(GlobalPoint::new(550.0, 50.0)), None);
             });
             assert_eq!(warns.load(Ordering::Relaxed), 1);
+        });
+    }
+
+    #[test]
+    fn update_modifiers_refreshed_reports_whether_hover_ran() {
+        let slot = Rc::new(Cell::new(None));
+        let mut dom =
+            VirtualDom::new_with_props(origin_window, WorldSlotProps { slot: slot.clone() });
+        dom.rebuild_in_place();
+        let world = slot.get().unwrap();
+
+        dom.in_runtime(|| {
+            let rec = world.windows()[0];
+            // Idle: does not refresh.
+            assert!(!world.update_modifiers_refreshed(Modifiers::CONTROL));
+
+            let mut ctx = world.context();
+            ctx.start(
+                1u32,
+                None,
+                Point::new(10.0, 10.0),
+                Point::default(),
+                DropEffect::Move,
+                DragMode::Pointer(PointerKind::Mouse),
+            );
+            world.begin_from(rec.key);
+            // No geometry / global_pointer recorded yet: updates modifier state but cannot refresh hover.
+            assert!(!world.update_modifiers_refreshed(Modifiers::CONTROL));
+            assert_eq!(world.modifiers(), Modifiers::CONTROL);
+
+            rec.geometry.set(
+                GlobalPoint::new(0.0, 0.0),
+                Size::new(400.0, 400.0),
+                ScaleFactor::ONE,
+            );
+            // Tracked inside the window: changing modifiers refreshes hover once.
+            world.track_global(GlobalPoint::new(50.0, 50.0));
+            assert!(world.update_modifiers_refreshed(Modifiers::empty()));
+            // Unchanged modifiers: no-op.
+            assert!(!world.update_modifiers_refreshed(Modifiers::empty()));
+
+            // Tracked in dead space outside all windows: does not resolve a live window.
+            world.track_global(GlobalPoint::new(900.0, 900.0));
+            assert!(!world.update_modifiers_refreshed(Modifiers::ALT));
+
+            // Bridging disabled: updates modifiers without refreshing global hover.
+            world.track_global(GlobalPoint::new(50.0, 50.0));
+            world.set_bridging(false);
+            assert!(!world.update_modifiers_refreshed(Modifiers::SHIFT));
+            assert_eq!(world.modifiers(), Modifiers::SHIFT);
+
+            world.cancel_drag();
         });
     }
 }

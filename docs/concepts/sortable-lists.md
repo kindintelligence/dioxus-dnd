@@ -58,8 +58,9 @@ fn Playlist() -> Element {
   `DragHandleMode::grip()` / `DragHandleMode::grip_with(cb)` to confine drags to a
   `[data-sort-handle]` grip. Grids use `touch-action: none`. Wrap scrolling lists in `AutoScroll`
   (or call `use_rect_refresh()` after custom layout shifts).
-- **Accessible fallback:** Sortables have no built-in keyboard drag; render `ReorderButtons` inside
-  `render` to emit the same `SortEvent` from real buttons.
+- **Accessible fallback:** Index-based `SortableList` and `SortableGrid` have no built-in keyboard
+  drag; render `ReorderButtons` inside `render` to emit the same `SortEvent` from real buttons (for
+  built-in keyboard DnD, use `SortableCollection` or `SortableGroup` inside `SortableProvider`).
 
 ## Gotchas
 

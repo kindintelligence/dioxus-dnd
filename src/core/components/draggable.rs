@@ -31,7 +31,7 @@ use super::delivery::{
 use super::handle::{HandleMount, PendingActivation};
 use super::pointer::{pointer_client, primary_press_for, touch_style, HoldTimer, HOLD_DELAY};
 use super::{
-    merge_style_invariant_last, take_attribute, ActivatorContext, TagContentModel,
+    merge_style_invariant_last, take_attribute, ActivatorContext, DropZoneAttrs, TagContentModel,
     CAPTURE_SHIELD_Z_INDEX, DRAGGABLE_INVARIANT_STYLE_PROPS, DRAGGABLE_PROTECTED_ATTRS,
 };
 
@@ -151,18 +151,10 @@ impl PressState {
     }
 }
 
-/// Native table and list elements carry implicit ARIA roles (`row`, `listitem`,
-/// `cell`, `rowgroup`, `list`) that `role="button"` would overwrite.
+/// Non-generic HTML elements (table, list, and sectioning/landmark tags) carry
+/// implicit ARIA roles that a default `role="button"` would overwrite.
 const fn suppresses_button_role(tag: ElementTag) -> bool {
-    matches!(
-        tag,
-        ElementTag::Tr
-            | ElementTag::Li
-            | ElementTag::Td
-            | ElementTag::Tbody
-            | ElementTag::Ul
-            | ElementTag::Ol
-    )
+    !matches!(tag, ElementTag::Div | ElementTag::Span)
 }
 
 /// Configuration for [`use_draggable_attrs`].
@@ -193,8 +185,9 @@ pub struct DraggableOptions<T: DndPayload> {
     /// draggables and `-1` otherwise).
     pub tabindex: Option<i64>,
     /// Explicit ARIA `role` override. When unset, enabled surface draggables
-    /// default to `Some("button")` except on table/list elements where native
-    /// semantics are preserved.
+    /// default to `Some("button")` on generic elements (`div`/`span`) and
+    /// omit `role` on semantic table, list, and landmark elements so native
+    /// ARIA roles are preserved.
     pub role: Option<&'static str>,
     default_role: DefaultRole,
     payload_resolver: Option<Callback<(), T>>,
@@ -581,6 +574,36 @@ impl DraggableAttrs {
         attrs
     }
 
+    /// Compose all draggable attributes and listeners with `drop`'s live state
+    /// attributes (`data-active`, `data-over`, `data-rejected`, `data-edge`)
+    /// and a chained `onmounted` handler invoking both `drop.on_mounted` and
+    /// `self.on_mounted`, returned sorted by `(name, namespace)` for spreading
+    /// onto a single host element (such as `<tr>`).
+    #[must_use]
+    pub fn merge_with_drop_zone(&self, drop: &DropZoneAttrs) -> Vec<Attribute> {
+        let mut attrs = Vec::with_capacity(24);
+        self.push_ordered_attrs(
+            &mut attrs,
+            false,
+            Some(Cow::Borrowed(self.base_style)),
+            None,
+            None,
+        );
+        drop.push_data_attrs(&mut attrs);
+        let drop_mounted = drop.on_mounted_callback();
+        let drag_mounted = self.on_mounted_callback();
+        attrs.push(dioxus::html::events::onmounted(
+            move |evt: Event<MountedData>| {
+                let mounted = evt.data();
+                drop_mounted.call(mounted.clone());
+                drag_mounted.call(mounted);
+            },
+        ));
+        attrs.sort_by_key(|attr| (attr.name, attr.namespace));
+        debug_assert!(attrs.is_sorted_by_key(|attr| (attr.name, attr.namespace)));
+        attrs
+    }
+
     /// Auxiliary capture shield and hold-timer elements rendered as children
     /// of the draggable element when active, adapting tags for table and list
     /// containers (`<tr>`, `<tbody>`, `<ul>`, `<ol>`).
@@ -766,12 +789,15 @@ pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> Dragg
     let mut cancel_watch = use_hook(|| CopyValue::new(None::<platform::CancelWatch>));
 
     let source_completion = use_callback(move |result: DragCompletion| {
-        let pointer_id = phase.try_peek().ok().and_then(|p| match *p {
+        let current_phase = phase.try_peek().ok().map(|p| *p);
+        let pointer_id = current_phase.and_then(|p| match p {
             GesturePhase::Dragging { pointer_id, .. } => Some(pointer_id),
             _ => None,
         });
-        if let Ok(mut p) = phase.try_write() {
-            *p = GesturePhase::Idle;
+        if current_phase.is_some_and(|p| p != GesturePhase::Idle) {
+            if let Ok(mut p) = phase.try_write() {
+                *p = GesturePhase::Idle;
+            }
         }
         if let Ok(mut s) = session.try_write() {
             *s = None;
@@ -782,14 +808,18 @@ pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> Dragg
                 platform::release_pointer(&n, pointer_id);
             }
         }
-        if let Ok(mut c) = captured.try_write() {
-            *c = false;
+        if captured.try_peek().is_ok_and(|c| *c) {
+            if let Ok(mut c) = captured.try_write() {
+                *c = false;
+            }
         }
         if let Ok(mut w) = cancel_watch.try_write() {
             *w = None;
         }
-        if let Ok(mut h) = hold_pid.try_write() {
-            *h = None;
+        if hold_pid.try_peek().is_ok_and(|h| h.is_some()) {
+            if let Ok(mut h) = hold_pid.try_write() {
+                *h = None;
+            }
         }
         if let Ok(mut p) = press.try_write() {
             p.reset_preserving_generation();
@@ -1110,7 +1140,7 @@ pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> Dragg
 
     let on_mounted_cb = use_callback(move |m: Rc<MountedData>| {
         node.set(Some(m.clone()));
-        if !disabled {
+        if !disabled && dnd.has_refocus_peek() {
             let claimed = match payload_resolver {
                 Some(resolver) => {
                     let resolved = resolver.call(());
@@ -1337,22 +1367,14 @@ pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> Dragg
                 let mut hover_refreshed = false;
                 if let Some(joined) = membership {
                     if joined.world.modifiers() != current_mods {
-                        // Sync global pointer first so `update_modifiers` refreshes hover at
-                        // the new position instead of running hover resolution twice per move.
+                        // Sync global pointer first so `update_modifiers_refreshed` refreshes
+                        // hover at the new position instead of running hover resolution twice.
                         joined.sync_global_pointer(at);
-                        let will_refresh = dnd.dragging_peek()
-                            && dnd.mode_peek().is_pointer()
-                            && joined.world.bridging_enabled()
-                            && joined.world.drag_generation_peek().is_some()
-                            && joined
-                                .geometry
-                                .to_global(at)
-                                .is_some_and(|g| joined.world.resolve_global(g).is_some());
-                        joined.world.update_modifiers(current_mods);
+                        let refreshed = joined.world.update_modifiers_refreshed(current_mods);
                         if !dnd.is_session(id) {
                             return;
                         }
-                        hover_refreshed = will_refresh;
+                        hover_refreshed = refreshed;
                     }
                 }
                 if !hover_refreshed {
@@ -1860,6 +1882,244 @@ fn DraggableInstance<T: DndPayload>(
 mod tests {
     use super::*;
 
+    #[derive(Clone)]
+    struct TestSimPointer {
+        client: Point,
+        held: dioxus::html::input_data::MouseButtonSet,
+        trigger: Option<dioxus::html::input_data::MouseButton>,
+    }
+    impl dioxus::html::InteractionLocation for TestSimPointer {
+        fn client_coordinates(&self) -> dioxus::html::geometry::ClientPoint {
+            dioxus::html::geometry::ClientPoint::new(self.client.x, self.client.y)
+        }
+        fn screen_coordinates(&self) -> dioxus::html::geometry::ScreenPoint {
+            dioxus::html::geometry::ScreenPoint::new(self.client.x, self.client.y)
+        }
+        fn page_coordinates(&self) -> dioxus::html::geometry::PagePoint {
+            dioxus::html::geometry::PagePoint::new(self.client.x, self.client.y)
+        }
+    }
+    impl dioxus::html::InteractionElementOffset for TestSimPointer {
+        fn element_coordinates(&self) -> dioxus::html::geometry::ElementPoint {
+            dioxus::html::geometry::ElementPoint::new(0.0, 0.0)
+        }
+    }
+    impl dioxus::html::ModifiersInteraction for TestSimPointer {
+        fn modifiers(&self) -> Modifiers {
+            Modifiers::empty()
+        }
+    }
+    impl dioxus::html::PointerInteraction for TestSimPointer {
+        fn held_buttons(&self) -> dioxus::html::input_data::MouseButtonSet {
+            self.held
+        }
+        fn trigger_button(&self) -> Option<dioxus::html::input_data::MouseButton> {
+            self.trigger
+        }
+    }
+    impl dioxus::html::HasPointerData for TestSimPointer {
+        fn pointer_id(&self) -> i32 {
+            1
+        }
+        fn width(&self) -> f64 {
+            1.0
+        }
+        fn height(&self) -> f64 {
+            1.0
+        }
+        fn pressure(&self) -> f32 {
+            0.5
+        }
+        fn tangential_pressure(&self) -> f32 {
+            0.0
+        }
+        fn tilt_x(&self) -> i32 {
+            0
+        }
+        fn tilt_y(&self) -> i32 {
+            0
+        }
+        fn twist(&self) -> i32 {
+            0
+        }
+        fn pointer_type(&self) -> String {
+            "mouse".to_string()
+        }
+        fn is_primary(&self) -> bool {
+            true
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    #[derive(Clone)]
+    struct TestStubMounted(Rect);
+    impl dioxus::html::RenderedElementBacking for TestStubMounted {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn get_client_rect(
+            &self,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                    Output = dioxus::html::MountedResult<dioxus::html::geometry::PixelsRect>,
+                >,
+            >,
+        > {
+            let rect = self.0;
+            Box::pin(async move {
+                Ok(dioxus::html::geometry::PixelsRect::new(
+                    dioxus::html::geometry::euclid::Point2D::new(rect.x, rect.y),
+                    dioxus::html::geometry::PixelsSize::new(rect.width, rect.height),
+                ))
+            })
+        }
+    }
+
+    struct DraggableTestEventConverter;
+    impl dioxus::html::HtmlEventConverter for DraggableTestEventConverter {
+        fn convert_animation_data(
+            &self,
+            _: &dioxus::html::PlatformEventData,
+        ) -> dioxus::html::AnimationData {
+            unimplemented!()
+        }
+        fn convert_before_input_data(
+            &self,
+            _: &dioxus::html::PlatformEventData,
+        ) -> dioxus::html::BeforeInputData {
+            unimplemented!()
+        }
+        fn convert_cancel_data(
+            &self,
+            _: &dioxus::html::PlatformEventData,
+        ) -> dioxus::html::CancelData {
+            unimplemented!()
+        }
+        fn convert_clipboard_data(
+            &self,
+            _: &dioxus::html::PlatformEventData,
+        ) -> dioxus::html::ClipboardData {
+            unimplemented!()
+        }
+        fn convert_composition_data(
+            &self,
+            _: &dioxus::html::PlatformEventData,
+        ) -> dioxus::html::CompositionData {
+            unimplemented!()
+        }
+        fn convert_drag_data(&self, _: &dioxus::html::PlatformEventData) -> dioxus::html::DragData {
+            unimplemented!()
+        }
+        fn convert_focus_data(
+            &self,
+            _: &dioxus::html::PlatformEventData,
+        ) -> dioxus::html::FocusData {
+            unimplemented!()
+        }
+        fn convert_form_data(&self, _: &dioxus::html::PlatformEventData) -> dioxus::html::FormData {
+            unimplemented!()
+        }
+        fn convert_image_data(
+            &self,
+            _: &dioxus::html::PlatformEventData,
+        ) -> dioxus::html::ImageData {
+            unimplemented!()
+        }
+        fn convert_keyboard_data(
+            &self,
+            _: &dioxus::html::PlatformEventData,
+        ) -> dioxus::html::KeyboardData {
+            unimplemented!()
+        }
+        fn convert_media_data(
+            &self,
+            _: &dioxus::html::PlatformEventData,
+        ) -> dioxus::html::MediaData {
+            unimplemented!()
+        }
+        fn convert_mounted_data(&self, event: &dioxus::html::PlatformEventData) -> MountedData {
+            let data = event
+                .downcast::<TestStubMounted>()
+                .expect("TestStubMounted payload")
+                .clone();
+            MountedData::new(data)
+        }
+        fn convert_mouse_data(
+            &self,
+            _: &dioxus::html::PlatformEventData,
+        ) -> dioxus::html::MouseData {
+            unimplemented!()
+        }
+        fn convert_pointer_data(
+            &self,
+            event: &dioxus::html::PlatformEventData,
+        ) -> dioxus::html::PointerData {
+            let data = event
+                .downcast::<TestSimPointer>()
+                .expect("TestSimPointer payload")
+                .clone();
+            dioxus::html::PointerData::new(data)
+        }
+        fn convert_resize_data(
+            &self,
+            _: &dioxus::html::PlatformEventData,
+        ) -> dioxus::html::ResizeData {
+            unimplemented!()
+        }
+        fn convert_scroll_data(
+            &self,
+            _: &dioxus::html::PlatformEventData,
+        ) -> dioxus::html::ScrollData {
+            unimplemented!()
+        }
+        fn convert_selection_data(
+            &self,
+            _: &dioxus::html::PlatformEventData,
+        ) -> dioxus::html::SelectionData {
+            unimplemented!()
+        }
+        fn convert_toggle_data(
+            &self,
+            _: &dioxus::html::PlatformEventData,
+        ) -> dioxus::html::ToggleData {
+            unimplemented!()
+        }
+        fn convert_touch_data(
+            &self,
+            _: &dioxus::html::PlatformEventData,
+        ) -> dioxus::html::TouchData {
+            unimplemented!()
+        }
+        fn convert_transition_data(
+            &self,
+            _: &dioxus::html::PlatformEventData,
+        ) -> dioxus::html::TransitionData {
+            unimplemented!()
+        }
+        fn convert_visible_data(
+            &self,
+            _: &dioxus::html::PlatformEventData,
+        ) -> dioxus::html::VisibleData {
+            unimplemented!()
+        }
+        fn convert_wheel_data(
+            &self,
+            _: &dioxus::html::PlatformEventData,
+        ) -> dioxus::html::WheelData {
+            unimplemented!()
+        }
+    }
+
+    fn init_draggable_test_converter() {
+        static INIT: std::sync::Once = std::sync::Once::new();
+        INIT.call_once(|| {
+            dioxus::html::set_event_converter(Box::new(DraggableTestEventConverter));
+        });
+    }
+
     #[test]
     fn nav_keys_mirror_under_rtl() {
         for dir in [Direction::Ltr, Direction::Rtl] {
@@ -1989,12 +2249,8 @@ mod tests {
         use std::collections::HashMap;
 
         use dioxus::core::{ElementId, Event as CoreEvent, WriteMutations};
-        use dioxus::html::geometry::{ClientPoint, ElementPoint, PagePoint, ScreenPoint};
         use dioxus::html::input_data::{MouseButton, MouseButtonSet};
-        use dioxus::html::{
-            HasPointerData, InteractionElementOffset, InteractionLocation, ModifiersInteraction,
-            PlatformEventData, PointerInteraction,
-        };
+        use dioxus::html::PlatformEventData;
 
         use crate::core::components::{use_drop_zone_attrs, DropZoneOptions};
         use crate::core::{DndProvider, DropOutcome, ZoneRegistry};
@@ -2033,165 +2289,13 @@ mod tests {
             fn push_root(&mut self, _: ElementId) {}
         }
 
-        #[derive(Clone)]
-        struct SimPointer {
-            client: Point,
-            held: MouseButtonSet,
-            trigger: Option<MouseButton>,
-        }
-        impl InteractionLocation for SimPointer {
-            fn client_coordinates(&self) -> ClientPoint {
-                ClientPoint::new(self.client.x, self.client.y)
-            }
-            fn screen_coordinates(&self) -> ScreenPoint {
-                ScreenPoint::new(self.client.x, self.client.y)
-            }
-            fn page_coordinates(&self) -> PagePoint {
-                PagePoint::new(self.client.x, self.client.y)
-            }
-        }
-        impl InteractionElementOffset for SimPointer {
-            fn element_coordinates(&self) -> ElementPoint {
-                ElementPoint::new(0.0, 0.0)
-            }
-        }
-        impl ModifiersInteraction for SimPointer {
-            fn modifiers(&self) -> Modifiers {
-                Modifiers::empty()
-            }
-        }
-        impl PointerInteraction for SimPointer {
-            fn held_buttons(&self) -> MouseButtonSet {
-                self.held
-            }
-            fn trigger_button(&self) -> Option<MouseButton> {
-                self.trigger
-            }
-        }
-        impl HasPointerData for SimPointer {
-            fn pointer_id(&self) -> i32 {
-                1
-            }
-            fn width(&self) -> f64 {
-                1.0
-            }
-            fn height(&self) -> f64 {
-                1.0
-            }
-            fn pressure(&self) -> f32 {
-                0.5
-            }
-            fn tangential_pressure(&self) -> f32 {
-                0.0
-            }
-            fn tilt_x(&self) -> i32 {
-                0
-            }
-            fn tilt_y(&self) -> i32 {
-                0
-            }
-            fn twist(&self) -> i32 {
-                0
-            }
-            fn pointer_type(&self) -> String {
-                "mouse".to_string()
-            }
-            fn is_primary(&self) -> bool {
-                true
-            }
-            fn as_any(&self) -> &dyn std::any::Any {
-                self
-            }
-        }
-
-        struct SimEventConverter;
-        impl dioxus::html::HtmlEventConverter for SimEventConverter {
-            fn convert_animation_data(&self, _: &PlatformEventData) -> dioxus::html::AnimationData {
-                unimplemented!()
-            }
-            fn convert_before_input_data(
-                &self,
-                _: &PlatformEventData,
-            ) -> dioxus::html::BeforeInputData {
-                unimplemented!()
-            }
-            fn convert_cancel_data(&self, _: &PlatformEventData) -> dioxus::html::CancelData {
-                unimplemented!()
-            }
-            fn convert_clipboard_data(&self, _: &PlatformEventData) -> dioxus::html::ClipboardData {
-                unimplemented!()
-            }
-            fn convert_composition_data(
-                &self,
-                _: &PlatformEventData,
-            ) -> dioxus::html::CompositionData {
-                unimplemented!()
-            }
-            fn convert_drag_data(&self, _: &PlatformEventData) -> dioxus::html::DragData {
-                unimplemented!()
-            }
-            fn convert_focus_data(&self, _: &PlatformEventData) -> dioxus::html::FocusData {
-                unimplemented!()
-            }
-            fn convert_form_data(&self, _: &PlatformEventData) -> dioxus::html::FormData {
-                unimplemented!()
-            }
-            fn convert_image_data(&self, _: &PlatformEventData) -> dioxus::html::ImageData {
-                unimplemented!()
-            }
-            fn convert_keyboard_data(&self, _: &PlatformEventData) -> dioxus::html::KeyboardData {
-                unimplemented!()
-            }
-            fn convert_media_data(&self, _: &PlatformEventData) -> dioxus::html::MediaData {
-                unimplemented!()
-            }
-            fn convert_mounted_data(&self, _: &PlatformEventData) -> MountedData {
-                unimplemented!()
-            }
-            fn convert_mouse_data(&self, _: &PlatformEventData) -> dioxus::html::MouseData {
-                unimplemented!()
-            }
-            fn convert_pointer_data(&self, event: &PlatformEventData) -> dioxus::html::PointerData {
-                let data = event
-                    .downcast::<SimPointer>()
-                    .expect("SimPointer payload")
-                    .clone();
-                dioxus::html::PointerData::new(data)
-            }
-            fn convert_resize_data(&self, _: &PlatformEventData) -> dioxus::html::ResizeData {
-                unimplemented!()
-            }
-            fn convert_scroll_data(&self, _: &PlatformEventData) -> dioxus::html::ScrollData {
-                unimplemented!()
-            }
-            fn convert_selection_data(&self, _: &PlatformEventData) -> dioxus::html::SelectionData {
-                unimplemented!()
-            }
-            fn convert_toggle_data(&self, _: &PlatformEventData) -> dioxus::html::ToggleData {
-                unimplemented!()
-            }
-            fn convert_touch_data(&self, _: &PlatformEventData) -> dioxus::html::TouchData {
-                unimplemented!()
-            }
-            fn convert_transition_data(
-                &self,
-                _: &PlatformEventData,
-            ) -> dioxus::html::TransitionData {
-                unimplemented!()
-            }
-            fn convert_visible_data(&self, _: &PlatformEventData) -> dioxus::html::VisibleData {
-                unimplemented!()
-            }
-            fn convert_wheel_data(&self, _: &PlatformEventData) -> dioxus::html::WheelData {
-                unimplemented!()
-            }
-        }
-
-        fn fire_pointer(dom: &mut VirtualDom, id: ElementId, name: &'static str, data: SimPointer) {
-            static INIT: std::sync::Once = std::sync::Once::new();
-            INIT.call_once(|| {
-                dioxus::html::set_event_converter(Box::new(SimEventConverter));
-            });
+        fn fire_pointer(
+            dom: &mut VirtualDom,
+            id: ElementId,
+            name: &'static str,
+            data: TestSimPointer,
+        ) {
+            init_draggable_test_converter();
             let evt = CoreEvent::new(
                 Rc::new(PlatformEventData::new(Box::new(data))) as Rc<dyn std::any::Any>,
                 true,
@@ -2282,7 +2386,7 @@ mod tests {
             &mut dom,
             tr_id,
             "pointerdown",
-            SimPointer {
+            TestSimPointer {
                 client: Point::new(0.0, 0.0),
                 held: primary_held,
                 trigger: Some(MouseButton::Primary),
@@ -2292,7 +2396,7 @@ mod tests {
             &mut dom,
             tr_id,
             "pointermove",
-            SimPointer {
+            TestSimPointer {
                 client: Point::new(20.0, 0.0),
                 held: primary_held,
                 trigger: None,
@@ -2313,7 +2417,7 @@ mod tests {
             &mut dom,
             tr_id,
             "pointerup",
-            SimPointer {
+            TestSimPointer {
                 client: Point::new(500.0, 500.0),
                 held: MouseButtonSet::empty(),
                 trigger: Some(MouseButton::Primary),
@@ -2327,7 +2431,7 @@ mod tests {
             &mut dom,
             headless_id,
             "pointerdown",
-            SimPointer {
+            TestSimPointer {
                 client: Point::new(0.0, 0.0),
                 held: primary_held,
                 trigger: Some(MouseButton::Primary),
@@ -2337,7 +2441,7 @@ mod tests {
             &mut dom,
             headless_id,
             "pointermove",
-            SimPointer {
+            TestSimPointer {
                 client: Point::new(25.0, 0.0),
                 held: primary_held,
                 trigger: None,
@@ -2347,7 +2451,7 @@ mod tests {
             &mut dom,
             headless_id,
             "pointermove",
-            SimPointer {
+            TestSimPointer {
                 client: Point::new(250.0, 50.0),
                 held: primary_held,
                 trigger: None,
@@ -2363,7 +2467,7 @@ mod tests {
             &mut dom,
             headless_id,
             "pointerup",
-            SimPointer {
+            TestSimPointer {
                 client: Point::new(250.0, 50.0),
                 held: MouseButtonSet::empty(),
                 trigger: Some(MouseButton::Primary),
@@ -2476,5 +2580,175 @@ mod tests {
             .and_then(|s| s.split('>').next())
             .expect("comp-li");
         assert!(!comp_li.contains(r#"role="button""#), "{comp_li}");
+    }
+
+    #[test]
+    fn merge_with_drop_zone_chains_onmounted_and_composes_sorted_tr_attrs() {
+        use std::cell::{Cell, RefCell};
+        use std::collections::HashMap;
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::task::{Context, Waker};
+
+        use dioxus::core::{ElementId, Event as CoreEvent, WriteMutations};
+        use dioxus::html::PlatformEventData;
+
+        use crate::core::components::{use_drop_zone_attrs, DropZoneOptions};
+        use crate::core::{DndContext, DndProvider, DropOutcome, ZoneRegistry};
+        use crate::test::{drag_sim, DragSimProbe};
+
+        const TR_ZONE: ZoneId = ZoneId::new(142);
+
+        #[derive(Default)]
+        struct IdTracker {
+            by_id: HashMap<String, ElementId>,
+        }
+        impl WriteMutations for IdTracker {
+            fn append_children(&mut self, _: ElementId, _: usize) {}
+            fn assign_node_id(&mut self, _: &'static [u8], _: ElementId) {}
+            fn create_placeholder(&mut self, _: ElementId) {}
+            fn create_text_node(&mut self, _: &str, _: ElementId) {}
+            fn load_template(&mut self, _: dioxus::core::Template, _: usize, _: ElementId) {}
+            fn replace_node_with(&mut self, _: ElementId, _: usize) {}
+            fn replace_placeholder_with_nodes(&mut self, _: &'static [u8], _: usize) {}
+            fn insert_nodes_after(&mut self, _: ElementId, _: usize) {}
+            fn insert_nodes_before(&mut self, _: ElementId, _: usize) {}
+            fn set_attribute(
+                &mut self,
+                name: &'static str,
+                _: Option<&'static str>,
+                value: &AttributeValue,
+                id: ElementId,
+            ) {
+                if name == "id" {
+                    if let AttributeValue::Text(text) = value {
+                        self.by_id.insert(text.clone(), id);
+                    }
+                }
+            }
+            fn set_node_text(&mut self, _: &str, _: ElementId) {}
+            fn create_event_listener(&mut self, _: &'static str, _: ElementId) {}
+            fn remove_event_listener(&mut self, _: &'static str, _: ElementId) {}
+            fn remove_node(&mut self, _: ElementId) {}
+            fn push_root(&mut self, _: ElementId) {}
+        }
+
+        #[derive(Clone, Props)]
+        struct Props {
+            delivered: Rc<RefCell<Vec<DropOutcome<u32>>>>,
+            dnd_out: Rc<Cell<Option<DndContext<u32>>>>,
+            reg_out: Rc<Cell<Option<ZoneRegistry<u32>>>>,
+        }
+        impl PartialEq for Props {
+            fn eq(&self, other: &Self) -> bool {
+                Rc::ptr_eq(&self.delivered, &other.delivered)
+                    && Rc::ptr_eq(&self.dnd_out, &other.dnd_out)
+                    && Rc::ptr_eq(&self.reg_out, &other.reg_out)
+            }
+        }
+
+        #[component]
+        fn MergedRow(props: Props) -> Element {
+            let dnd = use_dnd::<u32>();
+            let reg = use_zone_registry::<u32>();
+            props.dnd_out.set(Some(dnd));
+            props.reg_out.set(Some(reg));
+            let delivered = props.delivered.clone();
+            let drop = use_drop_zone_attrs(
+                DropZoneOptions::new(EventHandler::new(move |o| {
+                    delivered.borrow_mut().push(o);
+                }))
+                .with_id(TR_ZONE),
+            );
+            let drag = use_draggable_attrs(DraggableOptions::new(1u32).with_as_tag(ElementTag::Tr));
+            let merged = drag.merge_with_drop_zone(&drop);
+            assert!(merged.is_sorted_by_key(|a| (a.name, a.namespace)));
+            let row_id = "merged-tr-unit";
+            rsx! {
+                tr {
+                    id: "{row_id}",
+                    class: "merged-tr",
+                    ..merged,
+                    td { "Cell" }
+                    {drag.aux()}
+                }
+            }
+        }
+
+        fn app(props: Props) -> Element {
+            rsx! {
+                DndProvider::<u32> {
+                    DragSimProbe::<u32> {}
+                    table {
+                        tbody {
+                            MergedRow {
+                                delivered: props.delivered,
+                                dnd_out: props.dnd_out,
+                                reg_out: props.reg_out,
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let delivered = Rc::new(RefCell::new(Vec::new()));
+        let dnd_out = Rc::new(Cell::new(None));
+        let reg_out = Rc::new(Cell::new(None));
+        let mut dom = VirtualDom::new_with_props(
+            app,
+            Props {
+                delivered: delivered.clone(),
+                dnd_out: dnd_out.clone(),
+                reg_out: reg_out.clone(),
+            },
+        );
+        let mut ids = IdTracker::default();
+        dom.rebuild(&mut ids);
+
+        let mut dnd = dnd_out.get().expect("dnd");
+        let reg = reg_out.get().expect("reg");
+        let mut sim = drag_sim::<u32>();
+
+        let expected_rect = Rect::new(10.0, 20.0, 200.0, 40.0);
+        dom.in_runtime(|| dnd.request_refocus(1u32));
+        init_draggable_test_converter();
+        let el = *ids.by_id.get("merged-tr-unit").expect("tr id");
+        let evt = CoreEvent::new(
+            Rc::new(PlatformEventData::new(Box::new(TestStubMounted(
+                expected_rect,
+            )))) as Rc<dyn std::any::Any>,
+            false,
+        );
+        dom.runtime().handle_event("mounted", evt, el);
+        for _ in 0..4 {
+            dom.process_events();
+            dom.render_immediate(&mut ids);
+            let mut cx = Context::from_waker(Waker::noop());
+            let mut fut = std::pin::pin!(dom.wait_for_work());
+            if Pin::as_mut(&mut fut).poll(&mut cx).is_pending() {
+                break;
+            }
+        }
+
+        assert!(dom.in_runtime(|| reg.mounted_handle(TR_ZONE).is_some()));
+        assert_eq!(
+            dom.in_runtime(|| reg.cached_rect(TR_ZONE)),
+            Some(expected_rect)
+        );
+        assert!(!sim.claim_refocus(&dom, &1u32));
+
+        sim.pick_up(&dom, 1u32);
+        sim.move_to(&dom, Point::new(100.0, 35.0));
+        dom.render_immediate(&mut ids);
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains(r#"data-active="true""#), "{html}");
+        assert!(html.contains(r#"data-dragging="true""#), "{html}");
+        assert!(html.contains(r#"data-over="true""#), "{html}");
+        assert!(html.contains("touch-action"), "{html}");
+        assert!(!html.contains(r#"role="button""#), "{html}");
+
+        assert_eq!(sim.release(&dom), Some(TR_ZONE));
+        assert_eq!(delivered.borrow().len(), 1);
     }
 }

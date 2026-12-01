@@ -32,15 +32,17 @@ fn AnimatedList() -> Element {
 
 ## `FlipItem`
 
-Wraps one keyed item in a `div` (forwards `class`, `id`, ...) and glides it on `epoch` changes via
-FLIP (First, Last, Invert, Play). Needs no `DndProvider`; works for any keyed layout change. The
-wrapper owns its inline `transform` and transition style, so style via `class` or children.
+Wraps one keyed item in a customizable wrapper element (defaults to `div`; customize via
+`as_tag: ElementTag`, forwards `class`, `id`, ...) and glides it on `epoch` changes via FLIP
+(First, Last, Invert, Play). Needs no `DndProvider`; works for any keyed layout change. The wrapper
+owns its inline `transform` and transition style, so style via `class` or children.
 
 | Prop | Type | Default | What it does |
 |---|---|---|---|
 | `epoch` | `usize` | required | Bump when surrounding order changes to trigger re-measure. |
 | `duration` | `Duration` | `Duration::from_millis(200)` | Transition duration. |
 | `easing` | `Easing` (`into`) | `Easing::Ease` | CSS easing function (also accepts string via `Into<Easing>`). |
+| `as_tag` | `ElementTag` | `Div` | Semantic HTML element rendered for the wrapper (e.g. `ElementTag::Li`, `ElementTag::Tr`, `ElementTag::Td`). |
 
 Data attributes: `data-dnd-motion` is always present, opting into the reduced-motion override.
 

@@ -393,9 +393,10 @@ fn draggable_attrs_merge_with_drop_zone_composes_sorted_tr_attrs() {
             "merge_with_drop_zone must return attributes sorted by (name, namespace)"
         );
 
+        let row_id = "merged-tr";
         rsx! {
             tr {
-                id: "merged-tr",
+                id: "{row_id}",
                 class: "merged-tr",
                 ..merged,
                 td { "Cell" }
