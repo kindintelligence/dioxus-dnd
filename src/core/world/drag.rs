@@ -1,19 +1,21 @@
 //! Drag-session anchoring: which window the in-flight drag started in,
 //! and the origin-window conversion behind the global pointer.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 
 use dioxus::prelude::*;
 
 use crate::core::session::DragCompletion;
-use crate::core::types::{DragSessionId, GlobalPoint, Point, Rect, ScaleFactor};
+use crate::core::types::{
+    next_auto_id, DragSessionId, GlobalPoint, Point, Rect, ScaleFactor, ZoneId,
+};
 
 use super::geometry::WindowKey;
 use super::state::{
     clear_if_some, set_if_changed, try_peek_copy, DndWorld, WindowRecord, ZoneLocation,
 };
 
-// Identity only (no synchronization); Relaxed suffices. Must stay u64 so it never wraps.
+// Identity only (no synchronization); Relaxed suffices and checked_add prevents wrap.
 static NEXT_WORLD_DRAG_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 /// Monotonic generation token minted per [`DndWorld::begin_from`] so even
@@ -23,7 +25,10 @@ pub(crate) struct WorldDragGeneration(u64);
 
 impl WorldDragGeneration {
     pub(crate) fn next() -> Self {
-        Self(NEXT_WORLD_DRAG_GENERATION.fetch_add(1, Ordering::Relaxed))
+        Self(next_auto_id(
+            &NEXT_WORLD_DRAG_GENERATION,
+            "world drag generation",
+        ))
     }
 
     #[cfg(all(feature = "desktop", test))]
@@ -119,7 +124,24 @@ impl<T: Clone + 'static> DndWorld<T> {
         let initial_global =
             origin.and_then(|record| record.geometry.to_global(self.ctx.pointer_peek()));
         set_if_changed(self.global_pointer, initial_global);
+        self.sync_presenting_window(initial_global);
         clear_if_some(self.over_location);
+        self.clear_rejected_locations();
+    }
+
+    /// Recompute the coarse window currently presenting the floating drag
+    /// overlay, writing only when ownership changes.
+    pub(super) fn sync_presenting_window(&self, global: Option<GlobalPoint>) {
+        let next = match self.active_phase() {
+            Some(WorldPhase::Dragging { origin, .. }) => Some(
+                global
+                    .and_then(|pt| self.window_under(pt))
+                    .map(|rec| rec.key)
+                    .unwrap_or(origin),
+            ),
+            Some(WorldPhase::Settling { .. }) | None => None,
+        };
+        set_if_changed(self.presenting_window, next);
     }
 
     /// The record of the window the in-flight drag started in.
@@ -134,6 +156,8 @@ impl<T: Clone + 'static> DndWorld<T> {
     }
 
     fn transition_to_settling(&self) {
+        self.clear_rejected_locations();
+        clear_if_some(self.presenting_window);
         if let Some(phase) = self.active_phase() {
             set_if_changed(
                 self.active,
@@ -317,9 +341,10 @@ impl<T: Clone + 'static> DndWorld<T> {
     ) -> Option<Rect> {
         let source = self.ctx.source_rect_peek()?;
         let phase = self.active_phase()?;
-        let origin_scale = phase.origin_scale().get();
-        let destination_scale = destination.geometry.scale().get();
-        let scale = origin_scale / destination_scale;
+        let scale = phase
+            .origin_scale()
+            .ratio(destination.geometry.scale())
+            .get();
         let grab = self.ctx.grab_peek();
         Some(Rect::new(
             pointer.x - grab.x * scale,
@@ -333,8 +358,36 @@ impl<T: Clone + 'static> DndWorld<T> {
         clear_if_some(self.active);
         set_if_changed(self.modifiers, Modifiers::empty());
         clear_if_some(self.global_pointer);
+        clear_if_some(self.presenting_window);
         clear_if_some(self.over_location);
         clear_if_some(self.settle_claim);
+        self.clear_rejected_locations();
+    }
+
+    pub(super) fn set_rejected_locations(&self, locations: Vec<ZoneLocation>) {
+        let locations = if self.ctx.dragging_peek() {
+            locations
+        } else {
+            Vec::new()
+        };
+        let unchanged = self
+            .rejected_locations
+            .try_peek()
+            .is_ok_and(|current| *current == locations);
+        if unchanged {
+            if locations.is_empty() {
+                let mut ctx = self.ctx;
+                ctx.set_rejected_over(Vec::new());
+            }
+            return;
+        }
+        let mut zones: Vec<ZoneId> = locations.iter().map(|loc| loc.zone).collect();
+        zones.sort_unstable();
+        zones.dedup();
+        let mut sig = self.rejected_locations;
+        let _ = sig.try_write().map(|mut w| *w = locations);
+        let mut ctx = self.ctx;
+        ctx.set_rejected_over(zones);
     }
 
     pub(super) fn enter_location(&self, location: ZoneLocation) {

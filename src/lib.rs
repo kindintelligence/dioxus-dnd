@@ -38,19 +38,20 @@ pub mod prelude {
         transition, transition_with, try_apply_clone_or_move, try_apply_list_clone_or_move,
         try_use_dnd, try_use_rect_refresh, try_use_zone_registry, use_bridge_world, use_dnd,
         use_dnd_model, use_dnd_monitor, use_dnd_provider, use_dnd_strings, use_dnd_world,
-        use_joined_window, use_rect_refresh, use_zone_id, use_zone_registry, world_delta_to_screen,
-        world_to_screen, ActivationConstraint, ActivationPolicy, ApplyDropError, Axis,
-        BridgeDropZone, BridgeGeometry, BridgeWorld, CancelReason, CanvasViewport, Collision,
-        CollisionDetector, CollisionRequest, CollisionStrategy, Direction, DndContext, DndEvent,
-        DndProvider, DndScope, DndStrings, DndWorld, DragCompletion, DragHandle, DragId, DragMode,
-        DragModifier, DragOverlay, DragSessionId, DragSnapshot, DragStart, DragState, Draggable,
-        DropEffect, DropEffects, DropOutcome, DropQuery, DropReceipt, DropZone, Easing, Edge,
-        EdgeSet, FocusStamp, GestureEffect, GestureEvent, GesturePhase, GlobalPoint,
-        HoverRetention, JoinedWindow, ModifierCtx, NoDrag, ParentZone, Point, PointerId,
-        PointerKind, Promotion, Rect, RectRefresh, ReleasePolicy, ScaleFactor, SettleConfig,
-        SettleGeneration, SettleSlot, Size, Step, TouchSense, WindowGeometry, WindowKey,
-        WindowRecord, ZoneCandidate, ZoneId, ZoneLocation, ZoneRecord, ZoneRegistration,
-        ZoneRegistry,
+        use_draggable_attrs, use_drop_zone_attrs, use_joined_window, use_rect_refresh, use_zone_id,
+        use_zone_registry, world_delta_to_screen, world_to_screen, ActivationConstraint,
+        ActivationPolicy, ApplyDropError, Axis, BridgeDropZone, BridgeGeometry, BridgeWorld,
+        CancelReason, CanvasViewport, Collision, CollisionDetector, CollisionRequest,
+        CollisionStrategy, Direction, DndContext, DndEvent, DndPayload, DndProvider, DndScope,
+        DndStrings, DndWorld, DragCompletion, DragHandle, DragId, DragMode, DragModifier,
+        DragOverlay, DragSessionId, DragSnapshot, DragStart, DragState, Draggable, DraggableAttrs,
+        DraggableOptions, DropEffect, DropEffects, DropOutcome, DropQuery, DropReceipt, DropZone,
+        DropZoneAttrs, DropZoneOptions, Easing, Edge, EdgeSet, ElementTag, FocusStamp,
+        GestureEffect, GestureEvent, GesturePhase, GlobalPoint, HoverRetention, JoinedWindow,
+        ModifierCtx, NoDrag, ParentZone, Point, PointerId, PointerKind, Promotion, Rect,
+        RectRefresh, ReleasePolicy, ScaleFactor, SettleConfig, SettleGeneration, SettleSlot, Size,
+        Step, TouchSense, WindowGeometry, WindowKey, WindowRecord, ZoneCandidate, ZoneId,
+        ZoneLocation, ZoneRecord, ZoneRegistration, ZoneRegistry,
     };
     pub use crate::debug::DndDebugOverlay;
     #[cfg(feature = "desktop")]
@@ -68,13 +69,17 @@ pub mod prelude {
         RangeSelectionOutcome, SelectableDraggable, Selection, SelectionCount, SelectionOrder,
     };
     pub use crate::sortable::{
-        apply_group_reorder, apply_group_reorder_by, apply_reorder, apply_reorder_by, apply_sort,
-        apply_swap, displacement, project_layout, DragHandleMode, DropPlacement, ItemTransform,
+        apply_group_reorder, apply_group_reorder_by, apply_multi_group_reorder,
+        apply_multi_group_reorder_by, apply_multi_reorder, apply_multi_reorder_by, apply_reorder,
+        apply_reorder_by, apply_sort, apply_swap, displacement, project_layout,
+        try_use_sortable_dnd, use_sortable_dnd, DragHandleMode, DropPlacement, ItemTransform,
         Placement, ReorderEvent, ReorderMode, ReorderOutcome, SortEvent, SortStrategy,
         SortableCollection, SortableGroup, SortableGroupId, SortableHandle, SortableItem,
-        SortableList, SortablePayload, SortableProvider,
+        SortableKey, SortableList, SortableLiveRegion, SortableOverlay, SortablePayload,
+        SortableProvider,
     };
     pub use crate::tree::{
-        intent_from_offset, would_create_cycle, DropIntent, NodeId, TreeDropEvent, TreeNodeTarget,
+        apply_tree_drop, intent_from_offset, target_depth_from_offset, would_create_cycle,
+        DropIntent, NodeId, TreeDropEvent, TreeDropOutcome, TreeNodeTarget,
     };
 }

@@ -17,17 +17,17 @@ use crate::model::{Widget, WidgetKind};
 fn GripSquares() -> Element {
     rsx! {
         svg {
-            width: "12",
-            height: "12",
+            width: "11",
+            height: "11",
             view_box: "0 0 12 12",
             fill: "currentColor",
             "aria-hidden": "true",
-            rect { x: "2.5", y: "1.5", width: "2", height: "2", rx: "0.5" }
-            rect { x: "7.5", y: "1.5", width: "2", height: "2", rx: "0.5" }
-            rect { x: "2.5", y: "5", width: "2", height: "2", rx: "0.5" }
-            rect { x: "7.5", y: "5", width: "2", height: "2", rx: "0.5" }
-            rect { x: "2.5", y: "8.5", width: "2", height: "2", rx: "0.5" }
-            rect { x: "7.5", y: "8.5", width: "2", height: "2", rx: "0.5" }
+            rect { x: "2.5", y: "1.5", width: "1.8", height: "1.8", rx: "0.5" }
+            rect { x: "7.5", y: "1.5", width: "1.8", height: "1.8", rx: "0.5" }
+            rect { x: "2.5", y: "5", width: "1.8", height: "1.8", rx: "0.5" }
+            rect { x: "7.5", y: "5", width: "1.8", height: "1.8", rx: "0.5" }
+            rect { x: "2.5", y: "8.5", width: "1.8", height: "1.8", rx: "0.5" }
+            rect { x: "7.5", y: "8.5", width: "1.8", height: "1.8", rx: "0.5" }
         }
     }
 }
@@ -40,18 +40,17 @@ pub fn WidgetCard(widget: Widget) -> Element {
     rsx! {
         div { class: "widget", "data-kind": widget.kind.name(),
             header { class: "widget-head",
-                span { class: "widget-node" }
                 span { class: "widget-title", {widget.kind.title()} }
                 span { class: "widget-grip", GripSquares {} }
             }
             div { class: "widget-body",
                 match widget.kind {
-                    WidgetKind::Sparkline => rsx! { sparkline::SparklineBody { state: widget.state } },
+                    WidgetKind::Sparkline => rsx! { sparkline::SparklineBody { id: widget.id, state: widget.state } },
                     WidgetKind::Stopwatch => rsx! { stopwatch::StopwatchBody { state: widget.state } },
                     WidgetKind::Ring => rsx! { ring::RingBody { state: widget.state } },
-                    WidgetKind::Pulse => rsx! { pulse::PulseBody { state: widget.state } },
-                    WidgetKind::Bars => rsx! { bars::BarsBody { state: widget.state } },
-                    WidgetKind::Area => rsx! { area::AreaBody { state: widget.state } },
+                    WidgetKind::Pulse => rsx! { pulse::PulseBody { id: widget.id, state: widget.state } },
+                    WidgetKind::Bars => rsx! { bars::BarsBody { id: widget.id, state: widget.state } },
+                    WidgetKind::Area => rsx! { area::AreaBody { id: widget.id, state: widget.state } },
                     WidgetKind::Radar => rsx! { radar::RadarBody { state: widget.state } },
                 }
             }

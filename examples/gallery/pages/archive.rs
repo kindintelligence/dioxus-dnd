@@ -26,7 +26,7 @@ pub fn ArchivePage() -> Element {
                 rows: vec![
                     ("AutoScroll::trigger", "AutoScrollTrigger::External(Point)", "Drives edge auto-scroll when the Draggable starts outside the scroll container."),
                     ("AutoScroll::on_scroll", "EventHandler<Point>", "Updates window scroll_top during edge auto-scrolling."),
-                    ("DropZone::id", "ZoneId(BASE + ix)", "Stable index-derived id for recycled row mounts."),
+                    ("DropZone::id", "ZoneId::new(BASE + ix)", "Stable index-derived id for recycled row mounts."),
                     ("onvisible", "VisibleEvent", "Resyncs scroll_top when rows cross the viewport clip."),
                     ("use_rect_refresh()", "-> RectRefresh", "Triggers geometry refresh for custom scroll containers."),
                 ],
@@ -63,7 +63,7 @@ const ROWS: usize = 10_000;
 const ROW_H: f64 = 40.0;
 const VIEW_H: f64 = 340.0;
 const BUFFER: usize = 6;
-const ROW_BASE: u64 = 20_000;
+const ROW_BASE: u32 = 20_000;
 
 const DEPARTMENTS: [&str; 8] = [
     "Cartography",
@@ -113,10 +113,33 @@ fn ArchiveDemo() -> Element {
         DndProvider::<ArchiveTag> {
             LiveRegion::<ArchiveTag> {}
             ArchiveWorkspace { scroll_top, tagged, status }
-            DragOverlay::<ArchiveTag> {
-                class: "pointer-events-none",
-                TagGhost {}
-            }
+            ArchiveDragOverlay {}
+        }
+    }
+}
+
+#[component]
+fn ArchiveDragOverlay() -> Element {
+    let dnd = use_dnd::<ArchiveTag>();
+    let mut last_grab = use_hook(|| CopyValue::new(Point::default()));
+    if dnd.dragging() {
+        last_grab.set(dnd.grab());
+    }
+    let grab = last_grab();
+    let offset_style = format!(
+        "margin-left: {}px; margin-top: {}px;",
+        grab.x + 14.0,
+        grab.y + 10.0
+    );
+    rsx! {
+        DragOverlay::<ArchiveTag> {
+            style: offset_style,
+            class: "pointer-events-none",
+            render: move |tag: ArchiveTag| rsx! {
+                span { class: "inline-block rounded-md px-2.5 py-1 text-[12px] font-medium shadow-lg ring-1 ring-black/10 {tag.badge_class()}",
+                    "{tag.label()}"
+                }
+            },
         }
     }
 }
@@ -213,7 +236,7 @@ fn ArchiveRowSlice(
                 for ix in first..last {
                     DropZone::<ArchiveTag> {
                         key: "{ix}",
-                        id: ZoneId(ROW_BASE + ix as u64),
+                        id: ZoneId::new(ROW_BASE + ix as u32),
                         label: format!("Record {}", ix + 1),
                         on_drop: move |o: DropOutcome<ArchiveTag>| {
                             tagged.write().insert(ix, o.payload);
@@ -253,18 +276,6 @@ fn ArchiveRowSlice(
                         }
                     }
                 }
-            }
-        }
-    }
-}
-
-#[component]
-fn TagGhost() -> Element {
-    let dnd = use_dnd::<ArchiveTag>();
-    rsx! {
-        if let Some(tag) = dnd.payload() {
-            span { class: "inline-block rounded-md px-2.5 py-1 text-[12px] font-medium shadow-lg ring-1 ring-black/10 {tag.badge_class()}",
-                "{tag.label()}"
             }
         }
     }

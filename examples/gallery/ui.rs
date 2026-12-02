@@ -157,8 +157,8 @@ html.dnd-no-theme-transition *::after {
 .dnd-tree-row[data-intent="after"]::after {
   content: "";
   position: absolute;
-  left: var(--tree-line-x, 12px);
-  right: 8px;
+  inset-inline-start: var(--tree-line-x, 12px);
+  inset-inline-end: 8px;
   height: 1.5px;
   background: var(--dnd-tree-line);
   pointer-events: none;
@@ -170,11 +170,30 @@ html.dnd-no-theme-transition *::after {
 .dnd-tree-row[data-intent="after"]::after {
   bottom: -0.75px;
 }
-.dnd-sortable-item > [data-edge] {
+.dnd-tree-row[data-intent="after"][data-target-depth="0"]::after { inset-inline-start: 20px; }
+.dnd-tree-row[data-intent="after"][data-target-depth="1"]::after { inset-inline-start: 36px; }
+.dnd-tree-row[data-intent="after"][data-target-depth="2"]::after { inset-inline-start: 52px; }
+.dnd-tree-row[data-intent="after"][data-target-depth="3"]::after { inset-inline-start: 68px; }
+.dnd-tree-row[data-intent="after"][data-target-depth="4"]::after { inset-inline-start: 84px; }
+.dnd-tree-row[data-intent="after"][data-target-depth="5"]::after { inset-inline-start: 100px; }
+.dnd-tree-row[data-rejected],
+[data-sortable-group][data-rejected],
+.dnd-rejectable[data-rejected] {
+  background: rgba(244, 63, 94, 0.08);
+  border-color: rgba(244, 63, 94, 0.65);
+  box-shadow: inset 0 0 0 1px rgba(244, 63, 94, 0.35);
+}
+.dnd-rejectable .dnd-rejected-badge {
+  display: none;
+}
+.dnd-rejectable[data-rejected] .dnd-rejected-badge {
+  display: inline;
+}
+.dnd-sortable-item[data-edge] {
   position: relative;
 }
-.dnd-sortable-item > [data-edge="top"]:not(:has([data-dragging="true"]))::before,
-.dnd-sortable-item > [data-edge="bottom"]:not(:has([data-dragging="true"]))::after {
+.dnd-sortable-item[data-edge="top"]:not([data-dragging])::before,
+.dnd-sortable-item[data-edge="bottom"]:not([data-dragging])::after {
   content: "";
   position: absolute;
   left: 4px;
@@ -185,11 +204,882 @@ html.dnd-no-theme-transition *::after {
   pointer-events: none;
   z-index: 20;
 }
-.dnd-sortable-item > [data-edge="top"]:not(:has([data-dragging="true"]))::before {
+.dnd-sortable-item[data-edge="top"]:not([data-dragging])::before {
   top: -5px;
 }
-.dnd-sortable-item > [data-edge="bottom"]:not(:has([data-dragging="true"]))::after {
+.dnd-sortable-item[data-edge="bottom"]:not([data-dragging])::after {
   bottom: -5px;
+}
+.dnd-sprint-col {
+  border-radius: 0 0 0.75rem 0.75rem;
+}
+.dnd-sprint-col > [data-sortable-item] {
+  position: relative;
+  border-radius: 0.5rem;
+}
+.dnd-sprint-col > [data-sortable-item][data-dragging],
+.dnd-sprint-board:has([data-sortable-item][data-dragging][data-selected]) .dnd-sprint-col > [data-sortable-item][data-selected] {
+  opacity: 0 !important;
+}
+.dnd-sprint-col > [data-sortable-item][data-selected] > div {
+  border-color: rgba(37, 99, 235, 0.55);
+  background: rgba(239, 246, 255, 0.9);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not(.light) .dnd-sprint-col > [data-sortable-item][data-selected] > div {
+    border-color: rgba(96, 165, 250, 0.55);
+    background: rgba(23, 37, 84, 0.55);
+  }
+}
+html.dark .dnd-sprint-col > [data-sortable-item][data-selected] > div {
+  border-color: rgba(96, 165, 250, 0.55);
+  background: rgba(23, 37, 84, 0.55);
+}
+.dnd-sprint-col-edge > [data-sortable-item][data-edge="top"]:not([data-dragging])::before,
+.dnd-sprint-col-edge > [data-sortable-item][data-edge="bottom"]:not([data-dragging])::after {
+  content: "";
+  position: absolute;
+  inset-inline: 4px;
+  height: 2px;
+  background: var(--dnd-tree-line);
+  border-radius: 1px;
+  pointer-events: none;
+  z-index: 20;
+}
+.dnd-sprint-col-edge > [data-sortable-item][data-edge="top"]:not([data-dragging])::before {
+  top: -5px;
+}
+.dnd-sprint-col-edge > [data-sortable-item][data-edge="bottom"]:not([data-dragging])::after {
+  bottom: -5px;
+}
+.dnd-itinerary-stop {
+  position: relative;
+}
+.dnd-itinerary-stop[data-dragging],
+.dnd-itinerary-idea[data-dragging],
+.dnd-reading-card[data-dragging] {
+  opacity: 0.34 !important;
+  border-style: dashed !important;
+  box-shadow: none !important;
+}
+.dnd-itinerary-stop[data-edge="top"]:not([data-dragging])::before,
+.dnd-itinerary-stop[data-edge="bottom"]:not([data-dragging])::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  height: 2.5px;
+  background: #2563EB;
+  border-radius: 9999px;
+  box-shadow: 0 0 8px rgba(37, 99, 235, 0.45);
+  pointer-events: none;
+  z-index: 20;
+}
+.dnd-itinerary-stop[data-edge="top"]:not([data-dragging])::before {
+  top: -5px;
+}
+.dnd-itinerary-stop[data-edge="bottom"]:not([data-dragging])::after {
+  bottom: -5px;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not(.light) .dnd-itinerary-stop[data-edge="top"]:not([data-dragging])::before,
+  :root:not(.light) .dnd-itinerary-stop[data-edge="bottom"]:not([data-dragging])::after {
+    background: #60A5FA;
+    box-shadow: 0 0 10px rgba(96, 165, 250, 0.55);
+  }
+}
+html.dark .dnd-itinerary-stop[data-edge="top"]:not([data-dragging])::before,
+html.dark .dnd-itinerary-stop[data-edge="bottom"]:not([data-dragging])::after {
+  background: #60A5FA;
+  box-shadow: 0 0 10px rgba(96, 165, 250, 0.55);
+}
+.dnd-reading-shelf {
+  min-height: 218px;
+}
+.dnd-mailbox-list:has(> li[data-dragging][data-selected]) > li[data-selected] {
+  opacity: 0.4;
+}
+.dnd-mail-ghost {
+  pointer-events: none;
+  position: relative;
+  width: 264px;
+  border-radius: 0.5rem;
+  border: 1px solid rgba(228, 228, 231, 0.95);
+  background: #FFFFFF;
+  color: #18181B;
+  box-shadow:
+    0 14px 32px -8px rgba(9, 9, 11, 0.2),
+    0 2px 6px rgba(9, 9, 11, 0.06);
+}
+.dnd-mail-ghost-stack::before {
+  content: "";
+  position: absolute;
+  inset: 5px -5px -5px 5px;
+  border-radius: 0.5rem;
+  border: 1px solid rgba(228, 228, 231, 0.9);
+  background: #F4F4F5;
+  z-index: -1;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not(.light) .dnd-mail-ghost {
+    border-color: rgba(63, 63, 70, 0.95);
+    background: #18181B;
+    color: #F4F4F5;
+    box-shadow:
+      0 16px 36px -8px rgba(0, 0, 0, 0.8),
+      0 2px 6px rgba(0, 0, 0, 0.45);
+  }
+  :root:not(.light) .dnd-mail-ghost-stack::before {
+    border-color: rgba(63, 63, 70, 0.75);
+    background: #111114;
+  }
+}
+html.dark .dnd-mail-ghost {
+  border-color: rgba(63, 63, 70, 0.95);
+  background: #18181B;
+  color: #F4F4F5;
+  box-shadow:
+    0 16px 36px -8px rgba(0, 0, 0, 0.8),
+    0 2px 6px rgba(0, 0, 0, 0.45);
+}
+html.dark .dnd-mail-ghost-stack::before {
+  border-color: rgba(63, 63, 70, 0.75);
+  background: #111114;
+}
+.dnd-tabs-rail > [data-dnd-motion][data-dragging] {
+  position: relative;
+  z-index: 25;
+  background: #FFFFFF;
+  box-shadow:
+    inset 0 0 0 1px rgba(24, 24, 27, 0.14),
+    0 6px 18px -4px rgba(9, 9, 11, 0.2);
+}
+.dnd-tabs-rail > [data-dnd-motion][data-dragging] .dnd-tab-item {
+  background: transparent;
+  border-color: transparent;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not(.light) .dnd-tabs-rail > [data-dnd-motion][data-dragging] {
+    background: #1F1F24;
+    box-shadow:
+      inset 0 0 0 1px rgba(255, 255, 255, 0.16),
+      0 8px 22px -4px rgba(0, 0, 0, 0.8);
+  }
+}
+html.dark .dnd-tabs-rail > [data-dnd-motion][data-dragging] {
+  background: #1F1F24;
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.16),
+    0 8px 22px -4px rgba(0, 0, 0, 0.8);
+}
+.dnd-photo-tile {
+  z-index: 1;
+}
+.dnd-photo-tile > div {
+  transition: transform 160ms ease, box-shadow 160ms ease;
+}
+.dnd-photo-tile[data-dragging] {
+  z-index: 25;
+}
+.dnd-photo-tile[data-dragging] > div {
+  transform: scale(1.03);
+  box-shadow:
+    0 0 0 2px rgba(255, 255, 255, 0.9),
+    0 18px 36px -8px rgba(0, 0, 0, 0.68);
+}
+.dnd-podcast-wrap {
+  position: relative;
+}
+.dnd-podcast-fade {
+  pointer-events: none;
+  position: absolute;
+  left: 1px;
+  right: 12px;
+  bottom: 0;
+  height: 30px;
+  border-radius: 0 0 8px 8px;
+  background: linear-gradient(to bottom, rgba(255, 255, 255, 0), rgba(250, 250, 250, 0.94));
+  z-index: 15;
+}
+.dnd-podcast-rail > [data-dnd-motion][data-dragging] {
+  position: relative;
+  z-index: 20;
+  box-shadow:
+    inset 0 0 0 1px rgba(24, 24, 27, 0.14),
+    0 8px 22px -6px rgba(9, 9, 11, 0.22);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not(.light) .dnd-podcast-fade {
+    background: linear-gradient(to bottom, rgba(9, 9, 11, 0), rgba(9, 9, 11, 0.94));
+  }
+  :root:not(.light) .dnd-podcast-rail > [data-dnd-motion][data-dragging] {
+    box-shadow:
+      inset 0 0 0 1px rgba(255, 255, 255, 0.16),
+      0 10px 26px -6px rgba(0, 0, 0, 0.8);
+  }
+}
+html.dark .dnd-podcast-fade {
+  background: linear-gradient(to bottom, rgba(9, 9, 11, 0), rgba(9, 9, 11, 0.94));
+}
+html.dark .dnd-podcast-rail > [data-dnd-motion][data-dragging] {
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.16),
+    0 10px 26px -6px rgba(0, 0, 0, 0.8);
+}
+.dnd-table {
+  --dnd-table-divider: rgba(228, 228, 231, 0.8);
+  --dnd-table-accent: #2563EB;
+  --dnd-table-accent-tint: rgba(37, 99, 235, 0.06);
+  --dnd-table-slot-bg: rgba(244, 244, 245, 0.72);
+  --dnd-table-slot-border: rgba(161, 161, 170, 0.45);
+  width: 100%;
+  min-width: 540px;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+@media (max-width: 640px) {
+  .dnd-table {
+    min-width: 440px;
+  }
+  .dnd-table th:not(:first-child),
+  .dnd-table td:not(:first-child) {
+    padding-left: 8px;
+    padding-right: 8px;
+  }
+  .dnd-tab-item {
+    padding-left: 9px;
+    padding-right: 9px;
+    font-size: 11.5px;
+  }
+}
+@media (prefers-color-scheme: dark) {
+  :root:not(.light) .dnd-table {
+    --dnd-table-divider: rgba(39, 39, 42, 0.85);
+    --dnd-table-accent: #3B82F6;
+    --dnd-table-accent-tint: rgba(59, 130, 246, 0.12);
+    --dnd-table-slot-bg: rgba(39, 39, 42, 0.42);
+    --dnd-table-slot-border: rgba(113, 113, 122, 0.45);
+  }
+}
+html.dark .dnd-table {
+  --dnd-table-divider: rgba(39, 39, 42, 0.85);
+  --dnd-table-accent: #3B82F6;
+  --dnd-table-accent-tint: rgba(59, 130, 246, 0.12);
+  --dnd-table-slot-bg: rgba(39, 39, 42, 0.42);
+  --dnd-table-slot-border: rgba(113, 113, 122, 0.45);
+}
+.dnd-table th,
+.dnd-table td {
+  vertical-align: middle;
+  white-space: nowrap;
+}
+.dnd-table thead th {
+  border-bottom: 1px solid var(--dnd-table-divider);
+}
+.dnd-table-body > tr > td {
+  border-bottom: 1px solid var(--dnd-table-divider);
+}
+.dnd-table-body > tr:last-child:not([data-dnd-motion]) > td {
+  border-bottom-color: transparent;
+}
+.dnd-table-live > tr[data-dragging],
+.dnd-table-live:has(> tr[data-dragging][data-selected]) > tr[data-selected] {
+  background: var(--dnd-table-slot-bg) !important;
+  box-shadow: inset 0 0 0 1px var(--dnd-table-slot-border);
+}
+.dnd-table-live > tr[data-dragging] > td,
+.dnd-table-live:has(> tr[data-dragging][data-selected]) > tr[data-selected] > td {
+  opacity: 0 !important;
+}
+.dnd-table-edge > tr[data-dragging],
+.dnd-table-edge:has(> tr[data-dragging][data-selected]) > tr[data-selected] {
+  opacity: 0.38 !important;
+}
+.dnd-table-edge > tr[data-edge="top"]:not([data-dragging]) > td {
+  box-shadow: inset 0 2px 0 0 var(--dnd-table-accent);
+}
+.dnd-table-edge > tr[data-edge="bottom"]:not([data-dragging]) > td {
+  box-shadow: inset 0 -2px 0 0 var(--dnd-table-accent);
+}
+.dnd-table thead th[data-sortable-item] {
+  position: relative;
+}
+.dnd-table thead th[data-over]:not([data-dragging]) {
+  background: var(--dnd-table-accent-tint);
+}
+.dnd-table thead th[data-edge="left"]:not([data-dragging])::before,
+.dnd-table thead th[data-edge="right"]:not([data-dragging])::after {
+  content: "";
+  position: absolute;
+  top: 5px;
+  bottom: 5px;
+  width: 2px;
+  background: var(--dnd-table-accent);
+  border-radius: 9999px;
+  pointer-events: none;
+  z-index: 20;
+}
+.dnd-table thead th[data-edge="left"]:not([data-dragging])::before {
+  left: -1px;
+}
+.dnd-table thead th[data-edge="right"]:not([data-dragging])::after {
+  right: -1px;
+}
+.dnd-table-row-ghost {
+  pointer-events: none;
+  position: relative;
+  overflow: hidden;
+  box-sizing: border-box;
+  border-radius: 8px;
+  border: 1px solid rgba(24, 24, 27, 0.14);
+  background: #FFFFFF;
+  box-shadow:
+    0 14px 32px -8px rgba(9, 9, 11, 0.2),
+    0 2px 6px rgba(9, 9, 11, 0.06);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not(.light) .dnd-table-row-ghost {
+    border-color: rgba(255, 255, 255, 0.15);
+    background: #18181B;
+    box-shadow:
+      0 16px 36px -8px rgba(0, 0, 0, 0.8),
+      0 2px 6px rgba(0, 0, 0, 0.45);
+  }
+}
+html.dark .dnd-table-row-ghost {
+  border-color: rgba(255, 255, 255, 0.15);
+  background: #18181B;
+  box-shadow:
+    0 16px 36px -8px rgba(0, 0, 0, 0.8),
+    0 2px 6px rgba(0, 0, 0, 0.45);
+}
+.dnd-th-start {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.dnd-th-end {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+.dnd-table-chip {
+  max-width: 320px;
+}
+.dnd-table-batch-pill {
+  position: absolute;
+  right: 40px;
+  top: 50%;
+  transform: translateY(-50%);
+  box-shadow: 0 2px 6px rgba(9, 9, 11, 0.2);
+}
+.dnd-roster-shell {
+  --roster-surface: #FFFFFF;
+  --roster-head-bg: #FAFAFA;
+  --roster-line: rgba(228, 228, 231, 0.85);
+  --roster-rail-bg: rgba(250, 250, 250, 0.72);
+  --roster-weekend: rgba(250, 250, 250, 0.65);
+  --roster-seg-empty: rgba(228, 228, 231, 0.92);
+  --roster-seg-ot-empty: rgba(228, 228, 231, 0.55);
+  --roster-over: rgba(37, 99, 235, 0.06);
+  --roster-over-ring: #2563EB;
+  --roster-ot-over: rgba(245, 158, 11, 0.09);
+  --roster-ot-over-ring: #D97706;
+  --roster-reject: rgba(244, 63, 94, 0.07);
+  --roster-reject-ring: rgba(244, 63, 94, 0.65);
+  display: flex;
+  flex-direction: column;
+  background: var(--roster-surface);
+}
+.dnd-roster-topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--roster-line);
+}
+.dnd-roster-date-title {
+  font-size: 19px;
+  line-height: 1.2;
+  letter-spacing: -0.025em;
+}
+.dnd-roster-body {
+  display: grid;
+  grid-template-columns: 212px minmax(0, 1fr);
+}
+.dnd-roster-bench {
+  display: flex;
+  flex-direction: column;
+  background: var(--roster-rail-bg);
+  border-right: 1px solid var(--roster-line);
+  transition: background-color 150ms ease, box-shadow 150ms ease;
+}
+.dnd-roster-bench[data-active] {
+  background: rgba(244, 244, 245, 0.88);
+}
+.dnd-roster-bench[data-over] {
+  background: rgba(244, 63, 94, 0.06);
+  box-shadow: inset 0 0 0 1.5px rgba(244, 63, 94, 0.55);
+}
+.dnd-roster-bench-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 49px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--roster-line);
+}
+.dnd-roster-bench-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+}
+.dnd-roster-bench-hint {
+  display: none;
+}
+.dnd-roster-bench[data-active] .dnd-roster-bench-hint {
+  display: inline-flex;
+}
+.dnd-roster-bench[data-active] .dnd-roster-bench-count {
+  display: none;
+}
+.dnd-roster-bench[data-over] .dnd-roster-bench-hint {
+  color: #E11D48;
+}
+.dnd-roster-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 10px;
+  cursor: grab;
+  user-select: none;
+  border-radius: 8px;
+  border: 1px solid rgba(228, 228, 231, 0.9);
+  background: #FFFFFF;
+  box-shadow: 0 1px 2px rgba(9, 9, 11, 0.03);
+  transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease, opacity 150ms ease;
+}
+.dnd-roster-card:hover:not([data-disabled]) {
+  border-color: transparent;
+  background: rgba(244, 244, 245, 0.95);
+  box-shadow: none;
+}
+.dnd-roster-card:active:not([data-disabled]) {
+  cursor: grabbing;
+}
+.dnd-roster-card[data-dragging] {
+  opacity: 0.3;
+}
+.dnd-roster-card[data-disabled] {
+  opacity: 0.58;
+  cursor: not-allowed;
+}
+.dnd-roster-card-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dnd-roster-avatar {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  border-radius: 6px;
+  background: #F4F4F5;
+  color: #3F3F46;
+  box-shadow: inset 0 0 0 1px rgba(228, 228, 231, 0.9);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  text-transform: uppercase;
+}
+.dnd-roster-shift-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 7px;
+  border-radius: 7px;
+  border: 1px solid rgba(228, 228, 231, 0.92);
+  background: #FFFFFF;
+  box-shadow: 0 1px 2px rgba(9, 9, 11, 0.03);
+  cursor: grab;
+  user-select: none;
+  transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease, opacity 150ms ease;
+}
+.dnd-roster-shift-card:active {
+  cursor: grabbing;
+}
+.dnd-roster-shift-card[data-dragging] {
+  opacity: 0.25;
+}
+.dnd-roster-shift-bar {
+  width: 3px;
+  height: 22px;
+  border-radius: 1.5px;
+  flex-shrink: 0;
+}
+.dnd-roster-shift-morning:hover {
+  border-color: transparent;
+  background: rgba(59, 130, 246, 0.1);
+  box-shadow: none;
+}
+.dnd-roster-shift-evening:hover {
+  border-color: transparent;
+  background: rgba(139, 92, 246, 0.1);
+  box-shadow: none;
+}
+.dnd-roster-shift-oncall:hover {
+  border-color: transparent;
+  background: rgba(16, 185, 129, 0.1);
+  box-shadow: none;
+}
+.dnd-roster-shift-ot:hover {
+  border-color: transparent;
+  background: rgba(245, 158, 11, 0.12);
+  box-shadow: none;
+}
+.dnd-roster-bar-track {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  height: 4px;
+}
+.dnd-roster-seg {
+  flex: 1;
+  height: 3px;
+  border-radius: 1.5px;
+  background: var(--roster-seg-empty);
+}
+.dnd-roster-seg-ot-empty {
+  flex: 1;
+  height: 3px;
+  border-radius: 1.5px;
+  background: var(--roster-seg-ot-empty);
+}
+.dnd-roster-seg-morning {
+  background: #3B82F6;
+}
+.dnd-roster-seg-evening {
+  background: #8B5CF6;
+}
+.dnd-roster-seg-oncall {
+  background: repeating-linear-gradient(
+    -55deg,
+    #10B981,
+    #10B981 2.5px,
+    rgba(16, 185, 129, 0.3) 2.5px,
+    rgba(16, 185, 129, 0.3) 5px
+  );
+}
+.dnd-roster-seg-ot {
+  background: #F59E0B;
+}
+.dnd-roster-seg-ot-oncall {
+  background: repeating-linear-gradient(
+    -55deg,
+    #F59E0B,
+    #F59E0B 2.5px,
+    rgba(245, 158, 11, 0.32) 2.5px,
+    rgba(245, 158, 11, 0.32) 5px
+  );
+}
+.dnd-roster-ot-tick {
+  width: 1px;
+  height: 7px;
+  margin: 0 1px;
+  background: rgba(161, 161, 170, 0.55);
+}
+.dnd-roster-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 4px;
+  border-radius: 1.5px;
+  flex-shrink: 0;
+}
+.dnd-roster-rail-bar {
+  width: 3px;
+  height: 16px;
+  border-radius: 1.5px;
+  flex-shrink: 0;
+}
+.dnd-roster-ot-text {
+  color: #D97706;
+}
+.dnd-roster-cal-wrap {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  height: 100%;
+  overflow-x: auto;
+}
+.dnd-roster-grid {
+  flex: 1;
+  display: grid;
+  height: 100%;
+  min-height: 100%;
+  grid-template-columns: 76px repeat(7, minmax(84px, 1fr));
+  grid-template-rows: 49px repeat(3, minmax(110px, 1fr));
+  min-width: 664px;
+}
+.dnd-roster-head {
+  height: 49px;
+  border-bottom: 1px solid var(--roster-line);
+}
+.dnd-roster-day-head {
+  border-left: 1px solid var(--roster-line);
+}
+.dnd-roster-day-num {
+  font-size: 14px;
+  line-height: 1.2;
+  letter-spacing: -0.015em;
+}
+.dnd-roster-today-head {
+  box-shadow: inset 0 -2px 0 0 #2563EB;
+}
+.dnd-roster-today-text {
+  color: #2563EB;
+}
+.dnd-roster-rail {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 9px 6px 9px 10px;
+  border-bottom: 1px solid var(--roster-line);
+}
+.dnd-roster-rail-last,
+.dnd-roster-cell-last {
+  border-bottom: none;
+}
+.dnd-roster-weekend {
+  background: var(--roster-weekend);
+}
+.dnd-roster-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-height: 108px;
+  padding: 5px;
+  border-left: 1px solid var(--roster-line);
+  border-bottom: 1px solid var(--roster-line);
+  transition: background-color 140ms ease, box-shadow 140ms ease;
+}
+.dnd-roster-cell[data-active] {
+  background: rgba(37, 99, 235, 0.018);
+}
+.dnd-roster-cell[data-over] {
+  background: var(--roster-over);
+  box-shadow: inset 0 0 0 1.5px var(--roster-over-ring);
+}
+.dnd-roster-cell-ot[data-over] {
+  background: var(--roster-ot-over);
+  box-shadow: inset 0 0 0 1.5px var(--roster-ot-over-ring);
+}
+.dnd-roster-cell[data-rejected] {
+  background: var(--roster-reject);
+  box-shadow: inset 0 0 0 1.5px var(--roster-reject-ring);
+}
+.dnd-roster-remove {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  opacity: 0;
+  color: #71717A;
+  transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+.dnd-roster-shift-card:hover .dnd-roster-remove,
+.dnd-roster-shift-card:focus-within .dnd-roster-remove,
+.dnd-roster-remove:focus-visible {
+  opacity: 1;
+}
+.dnd-roster-remove:hover {
+  color: #18181B;
+  background: rgba(9, 9, 11, 0.08);
+}
+@media (max-width: 760px) {
+  .dnd-roster-body {
+    grid-template-columns: 1fr;
+  }
+  .dnd-roster-bench {
+    border-right: none;
+    border-bottom: 1px solid var(--roster-line);
+  }
+  .dnd-roster-bench-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .dnd-roster-shift-head {
+    position: sticky;
+    left: 0;
+    z-index: 3;
+    background: var(--roster-head-bg);
+    box-shadow: 1px 0 0 var(--roster-line);
+  }
+  .dnd-roster-rail {
+    position: sticky;
+    left: 0;
+    z-index: 2;
+    background: var(--roster-surface);
+    box-shadow: 1px 0 0 var(--roster-line);
+  }
+}
+@media (prefers-color-scheme: dark) {
+  :root:not(.light) .dnd-roster-shell {
+    --roster-surface: #0E0E11;
+    --roster-head-bg: #141417;
+    --roster-line: rgba(39, 39, 42, 0.88);
+    --roster-rail-bg: rgba(24, 24, 27, 0.5);
+    --roster-weekend: rgba(24, 24, 27, 0.38);
+    --roster-seg-empty: rgba(63, 63, 70, 0.7);
+    --roster-seg-ot-empty: rgba(63, 63, 70, 0.35);
+    --roster-over: rgba(59, 130, 246, 0.12);
+    --roster-over-ring: #3B82F6;
+    --roster-ot-over: rgba(245, 158, 11, 0.14);
+    --roster-ot-over-ring: #F59E0B;
+    --roster-reject: rgba(244, 63, 94, 0.14);
+    --roster-reject-ring: rgba(251, 113, 133, 0.72);
+    background: var(--roster-surface);
+  }
+  :root:not(.light) .dnd-roster-bench[data-active] {
+    background: rgba(24, 24, 27, 0.85);
+  }
+  :root:not(.light) .dnd-roster-card {
+    border-color: rgba(39, 39, 42, 0.92);
+    background: #18181B;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.38);
+  }
+  :root:not(.light) .dnd-roster-card:hover:not([data-disabled]) {
+    border-color: transparent;
+    background: rgba(39, 39, 42, 0.88);
+    box-shadow: none;
+  }
+  :root:not(.light) .dnd-roster-avatar {
+    background: #27272A;
+    color: #D4D4D8;
+    box-shadow: inset 0 0 0 1px rgba(63, 63, 70, 0.85);
+  }
+  :root:not(.light) .dnd-roster-shift-card {
+    border-color: rgba(39, 39, 42, 0.92);
+    background: #18181B;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.38);
+  }
+  :root:not(.light) .dnd-roster-shift-morning:hover {
+    border-color: transparent;
+    background: rgba(59, 130, 246, 0.18);
+    box-shadow: none;
+  }
+  :root:not(.light) .dnd-roster-shift-evening:hover {
+    border-color: transparent;
+    background: rgba(139, 92, 246, 0.18);
+    box-shadow: none;
+  }
+  :root:not(.light) .dnd-roster-shift-oncall:hover {
+    border-color: transparent;
+    background: rgba(16, 185, 129, 0.18);
+    box-shadow: none;
+  }
+  :root:not(.light) .dnd-roster-shift-ot:hover {
+    border-color: transparent;
+    background: rgba(245, 158, 11, 0.2);
+    box-shadow: none;
+  }
+  :root:not(.light) .dnd-roster-ot-text {
+    color: #FBBF24;
+  }
+  :root:not(.light) .dnd-roster-today-head {
+    box-shadow: inset 0 -2px 0 0 #60A5FA;
+  }
+  :root:not(.light) .dnd-roster-today-text {
+    color: #60A5FA;
+  }
+  :root:not(.light) .dnd-roster-remove {
+    color: #A1A1AA;
+  }
+  :root:not(.light) .dnd-roster-remove:hover {
+    color: #F4F4F5;
+    background: rgba(255, 255, 255, 0.1);
+  }
+}
+html.dark .dnd-roster-shell {
+  --roster-surface: #0E0E11;
+  --roster-head-bg: #141417;
+  --roster-line: rgba(39, 39, 42, 0.88);
+  --roster-rail-bg: rgba(24, 24, 27, 0.5);
+  --roster-weekend: rgba(24, 24, 27, 0.38);
+  --roster-seg-empty: rgba(63, 63, 70, 0.7);
+  --roster-seg-ot-empty: rgba(63, 63, 70, 0.35);
+  --roster-over: rgba(59, 130, 246, 0.12);
+  --roster-over-ring: #3B82F6;
+  --roster-ot-over: rgba(245, 158, 11, 0.14);
+  --roster-ot-over-ring: #F59E0B;
+  --roster-reject: rgba(244, 63, 94, 0.14);
+  --roster-reject-ring: rgba(251, 113, 133, 0.72);
+  background: var(--roster-surface);
+}
+html.dark .dnd-roster-bench[data-active] {
+  background: rgba(24, 24, 27, 0.85);
+}
+html.dark .dnd-roster-card {
+  border-color: rgba(39, 39, 42, 0.92);
+  background: #18181B;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.38);
+}
+html.dark .dnd-roster-card:hover:not([data-disabled]) {
+  border-color: transparent;
+  background: rgba(39, 39, 42, 0.88);
+  box-shadow: none;
+}
+html.dark .dnd-roster-avatar {
+  background: #27272A;
+  color: #D4D4D8;
+  box-shadow: inset 0 0 0 1px rgba(63, 63, 70, 0.85);
+}
+html.dark .dnd-roster-shift-card {
+  border-color: rgba(39, 39, 42, 0.92);
+  background: #18181B;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.38);
+}
+html.dark .dnd-roster-shift-morning:hover {
+  border-color: transparent;
+  background: rgba(59, 130, 246, 0.18);
+  box-shadow: none;
+}
+html.dark .dnd-roster-shift-evening:hover {
+  border-color: transparent;
+  background: rgba(139, 92, 246, 0.18);
+  box-shadow: none;
+}
+html.dark .dnd-roster-shift-oncall:hover {
+  border-color: transparent;
+  background: rgba(16, 185, 129, 0.18);
+  box-shadow: none;
+}
+html.dark .dnd-roster-shift-ot:hover {
+  border-color: transparent;
+  background: rgba(245, 158, 11, 0.2);
+  box-shadow: none;
+}
+html.dark .dnd-roster-ot-text {
+  color: #FBBF24;
+}
+html.dark .dnd-roster-today-head {
+  box-shadow: inset 0 -2px 0 0 #60A5FA;
+}
+html.dark .dnd-roster-today-text {
+  color: #60A5FA;
+}
+html.dark .dnd-roster-remove {
+  color: #A1A1AA;
+}
+html.dark .dnd-roster-remove:hover {
+  color: #F4F4F5;
+  background: rgba(255, 255, 255, 0.1);
 }
 html {
   font-family: 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
@@ -531,17 +1421,6 @@ pub fn CardFace(card: Card) -> Element {
             if !card.sub.is_empty() {
                 div { class: "truncate text-[11.5px] text-zinc-500 dark:text-zinc-400", "{card.sub}" }
             }
-        }
-    }
-}
-
-/// Shared `DragOverlay` body rendering the active `Card` payload with `CardFace`.
-#[component]
-pub fn CardGhost() -> Element {
-    let dnd = use_dnd::<Card>();
-    rsx! {
-        if let Some(card) = dnd.payload() {
-            CardFace { card }
         }
     }
 }

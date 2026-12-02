@@ -8,80 +8,182 @@ use std::sync::atomic::{AtomicU64, Ordering};
 // overwrite hand-picked zones in the registry.
 pub(crate) const AUTO_ID_BASE: u64 = 1 << 32;
 
-// Monotonic identity only; Relaxed suffices and u64 must not be narrowed (assumes no wrap).
+// Monotonic identity only; Relaxed suffices and checked_add prevents wrap.
 static NEXT_ID: AtomicU64 = AtomicU64::new(AUTO_ID_BASE);
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
-/// Identifies a drop zone (a list, a column, a canvas, a tree node).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ZoneId(pub u64);
-
-impl ZoneId {
-    /// Construct an explicit zone id in the user-owned `u32` range.
-    #[must_use]
-    pub const fn new(id: u32) -> Self {
-        Self(id as u64)
-    }
-
-    /// Generate a process-unique zone id (`>= 2^32`, disjoint from `u32`-range
-    /// explicit ids). Call inside `use_hook` for a stable id across renders.
-    #[must_use]
-    pub fn auto() -> Self {
-        Self(NEXT_ID.fetch_add(1, Ordering::Relaxed))
+pub(crate) fn next_auto_id(counter: &AtomicU64, label: &str) -> u64 {
+    let mut current = counter.load(Ordering::Relaxed);
+    loop {
+        let next = current
+            .checked_add(1)
+            .unwrap_or_else(|| panic!("automatic {label} id space exhausted"));
+        match counter.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(value) => return value,
+            Err(value) => current = value,
+        }
     }
 }
 
-impl From<u32> for ZoneId {
-    fn from(v: u32) -> Self {
-        Self(v as u64)
+/// Marker trait for values that can be dragged through a [`crate::core::DndProvider`].
+///
+/// Blanket-implemented for every `T: Clone + PartialEq + 'static`.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be used as a `dioxus-dnd` payload",
+    label = "payloads must implement `Clone + PartialEq + 'static`",
+    note = "derive `#[derive(Clone, PartialEq)]` on `{Self}` (or wrap shared state in `Signal<T>`)"
+)]
+pub trait DndPayload: Clone + PartialEq + 'static {}
+
+impl<T: Clone + PartialEq + 'static> DndPayload for T {}
+
+/// Semantic HTML element tag rendered by polymorphic drag-and-drop wrappers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum ElementTag {
+    #[default]
+    Div,
+    Span,
+    Li,
+    Ul,
+    Ol,
+    Table,
+    Thead,
+    Tbody,
+    Tfoot,
+    Tr,
+    Th,
+    Td,
+    Section,
+    Article,
+    Aside,
+    Main,
+    Nav,
+    Header,
+    Footer,
+}
+
+/// Define an opaque `u64`-backed identifier with disjoint explicit (`< 2^32`)
+/// and process-unique automatic (`>= 2^32`) spaces.
+macro_rules! define_auto_id {
+    (
+        $(#[$meta:meta])*
+        $vis:vis struct $name:ident {
+            counter: $counter:expr,
+            label: $label:expr,
+            new_doc: $new_doc:expr,
+            try_new_doc: $try_new_doc:expr,
+            auto_doc: $auto_doc:expr,
+            as_u64_doc: $as_u64_doc:expr,
+            is_auto_doc: $is_auto_doc:expr $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        $vis struct $name(u64);
+
+        impl $name {
+            #[doc = $new_doc]
+            #[must_use]
+            pub const fn new(id: u32) -> Self {
+                Self(id as u64)
+            }
+
+            #[doc = $try_new_doc]
+            #[must_use]
+            pub const fn try_new(id: u64) -> Option<Self> {
+                if id < $crate::core::types::AUTO_ID_BASE {
+                    Some(Self(id))
+                } else {
+                    None
+                }
+            }
+
+            #[doc = $auto_doc]
+            #[must_use]
+            pub fn auto() -> Self {
+                Self($crate::core::types::next_auto_id(&$counter, $label))
+            }
+
+            #[doc = $as_u64_doc]
+            #[must_use]
+            pub const fn as_u64(self) -> u64 {
+                self.0
+            }
+
+            #[doc = $is_auto_doc]
+            #[must_use]
+            pub const fn is_auto(self) -> bool {
+                self.0 >= $crate::core::types::AUTO_ID_BASE
+            }
+        }
+
+        impl From<u32> for $name {
+            fn from(v: u32) -> Self {
+                Self::new(v)
+            }
+        }
+
+        impl ::std::fmt::Display for $name {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                write!(f, "{}", self.0)
+            }
+        }
+    };
+    (
+        $(#[$meta:meta])*
+        $vis:vis struct $name:ident {
+            counter: $counter:expr,
+            label: $label:expr $(,)?
+        }
+    ) => {
+        $crate::core::types::define_auto_id! {
+            $(#[$meta])*
+            $vis struct $name {
+                counter: $counter,
+                label: $label,
+                new_doc: concat!("Construct an explicit ", $label, " in the user-owned `u32` range."),
+                try_new_doc: concat!(
+                    "Construct an explicit ",
+                    $label,
+                    " from a `u64` if it lies in the user-owned range (`< 2^32`)."
+                ),
+                auto_doc: concat!(
+                    "Generate a process-unique ",
+                    $label,
+                    " (`>= 2^32`, disjoint from `u32`-range explicit ids)."
+                ),
+                as_u64_doc: concat!("Raw numeric value of this ", $label, "."),
+                is_auto_doc: "Whether this id was minted by [`Self::auto`] (`>= 2^32`).",
+            }
+        }
+    };
+}
+pub(crate) use define_auto_id;
+
+define_auto_id! {
+    /// Identifies a drop zone (a list, a column, a canvas, a tree node).
+    pub struct ZoneId {
+        counter: NEXT_ID,
+        label: "zone/drag",
+        new_doc: "Construct an explicit zone id in the user-owned `u32` range.",
+        try_new_doc: "Construct an explicit zone id from a `u64` if it lies in the user-owned range (`< 2^32`).",
+        auto_doc: "Generate a process-unique zone id (`>= 2^32`, disjoint from `u32`-range explicit ids). Call inside `use_hook` for a stable id across renders.",
+        as_u64_doc: "Raw numeric value of this zone id.",
+        is_auto_doc: "Whether this id was minted by [`Self::auto`] (`>= 2^32`).",
     }
 }
 
-impl From<u64> for ZoneId {
-    fn from(v: u64) -> Self {
-        Self(v)
-    }
-}
-
-impl fmt::Display for ZoneId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
-
-/// Identifies a draggable item.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct DragId(pub u64);
-
-impl DragId {
-    /// Construct an explicit drag id in the user-owned `u32` range.
-    #[must_use]
-    pub const fn new(id: u32) -> Self {
-        Self(id as u64)
-    }
-
-    /// Generate a process-unique drag id.
-    #[must_use]
-    pub fn auto() -> Self {
-        Self(NEXT_ID.fetch_add(1, Ordering::Relaxed))
-    }
-}
-
-impl From<u32> for DragId {
-    fn from(v: u32) -> Self {
-        Self(v as u64)
-    }
-}
-
-impl From<u64> for DragId {
-    fn from(v: u64) -> Self {
-        Self(v)
-    }
-}
-
-impl fmt::Display for DragId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)
+define_auto_id! {
+    /// Identifies a draggable item.
+    pub struct DragId {
+        counter: NEXT_ID,
+        label: "zone/drag",
+        new_doc: "Construct an explicit drag id in the user-owned `u32` range.",
+        try_new_doc: "Construct an explicit drag id from a `u64` if it lies in the user-owned range (`< 2^32`).",
+        auto_doc: "Generate a process-unique drag id (`>= 2^32`, disjoint from `u32`-range explicit ids).",
+        as_u64_doc: "Raw numeric value of this drag id.",
+        is_auto_doc: "Whether this id was minted by [`Self::auto`] (`>= 2^32`).",
     }
 }
 
@@ -92,7 +194,7 @@ pub struct DragSessionId(u64);
 
 impl DragSessionId {
     pub(crate) fn auto() -> Self {
-        Self(NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed))
+        Self(next_auto_id(&NEXT_SESSION_ID, "drag session"))
     }
 
     /// Raw numeric value for diagnostics.
@@ -108,11 +210,35 @@ impl fmt::Display for DragSessionId {
     }
 }
 
+/// Monotonic generation token minted once per drag start to distinguish
+/// successive drags even when ids or sessions are omitted or reused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct DragGeneration(u64);
+
+impl DragGeneration {
+    pub(crate) const UNTRACKED: Self = Self(0);
+
+    #[must_use]
+    pub(crate) fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(next_auto_id(&NEXT, "drag generation"))
+    }
+}
+
 /// Monotonic generation token for an active drop-settle glide.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SettleGeneration(u64);
 
 impl SettleGeneration {
+    pub(crate) const UNTRACKED: Self = Self(0);
+
+    #[must_use]
+    pub(crate) fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(next_auto_id(&NEXT, "settle generation"))
+    }
+
+    #[cfg(test)]
     pub(crate) const fn from_raw(raw: u64) -> Self {
         Self(raw)
     }
@@ -257,12 +383,12 @@ impl Size {
     }
 
     #[must_use]
-    pub fn is_finite(self) -> bool {
+    pub const fn is_finite(self) -> bool {
         self.width.is_finite() && self.height.is_finite()
     }
 
     #[must_use]
-    pub fn is_positive(self) -> bool {
+    pub const fn is_positive(self) -> bool {
         self.is_finite() && self.width > 0.0 && self.height > 0.0
     }
 }
@@ -281,7 +407,7 @@ impl Point {
     }
 
     #[must_use]
-    pub fn is_finite(self) -> bool {
+    pub const fn is_finite(self) -> bool {
         self.x.is_finite() && self.y.is_finite()
     }
 
@@ -326,7 +452,7 @@ impl GlobalPoint {
     }
 
     #[must_use]
-    pub fn is_finite(self) -> bool {
+    pub const fn is_finite(self) -> bool {
         self.x.is_finite() && self.y.is_finite()
     }
 }
@@ -356,14 +482,28 @@ impl ScaleFactor {
     /// Construct a scale factor, falling back to `1.0` if `scale` is non-finite
     /// or non-positive.
     #[must_use]
-    pub fn new(scale: f64) -> Self {
-        Self::try_new(scale).unwrap_or(Self::ONE)
+    pub const fn new(scale: f64) -> Self {
+        match Self::try_new(scale) {
+            Some(valid) => valid,
+            None => Self::ONE,
+        }
     }
 
     /// Construct a scale factor if `scale` is finite and strictly positive.
     #[must_use]
-    pub fn try_new(scale: f64) -> Option<Self> {
-        (scale.is_finite() && scale > 0.0).then_some(Self(scale))
+    pub const fn try_new(scale: f64) -> Option<Self> {
+        if scale.is_finite() && scale > 0.0 {
+            Some(Self(scale))
+        } else {
+            None
+        }
+    }
+
+    /// Relative scale ratio `self / other`, falling back to [`Self::ONE`] if
+    /// division overflows or underflows to a non-positive or non-finite value.
+    #[must_use]
+    pub const fn ratio(self, other: Self) -> Self {
+        Self::new(self.0 / other.0)
     }
 
     #[must_use]
@@ -375,6 +515,12 @@ impl ScaleFactor {
 impl Default for ScaleFactor {
     fn default() -> Self {
         Self::ONE
+    }
+}
+
+impl fmt::Display for ScaleFactor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
     }
 }
 
@@ -399,7 +545,7 @@ impl Rect {
     }
 
     #[must_use]
-    pub fn is_finite(&self) -> bool {
+    pub const fn is_finite(&self) -> bool {
         self.x.is_finite()
             && self.y.is_finite()
             && self.width.is_finite()
@@ -413,13 +559,13 @@ impl Rect {
 
     /// Is the point inside (inclusive of edges)?
     #[must_use]
-    pub fn contains(&self, p: Point) -> bool {
+    pub const fn contains(&self, p: Point) -> bool {
         p.x >= self.x && p.x <= self.x + self.width && p.y >= self.y && p.y <= self.y + self.height
     }
 
     /// Center point.
     #[must_use]
-    pub fn center(&self) -> Point {
+    pub const fn center(&self) -> Point {
         Point::new(self.x + self.width / 2.0, self.y + self.height / 2.0)
     }
 
@@ -427,6 +573,23 @@ impl Rect {
     #[must_use]
     pub const fn origin(&self) -> Point {
         Point::new(self.x, self.y)
+    }
+
+    /// Shift this rectangle's origin by `delta`, preserving its size.
+    #[must_use]
+    pub const fn translate(self, delta: Point) -> Self {
+        Self {
+            x: self.x + delta.x,
+            y: self.y + delta.y,
+            width: self.width,
+            height: self.height,
+        }
+    }
+}
+
+impl From<dioxus::html::geometry::PixelsRect> for Rect {
+    fn from(r: dioxus::html::geometry::PixelsRect) -> Self {
+        Self::new(r.origin.x, r.origin.y, r.size.width, r.size.height)
     }
 }
 
@@ -703,58 +866,58 @@ pub struct DropOutcome<T> {
 
 impl<T> DropOutcome<T> {
     #[must_use]
-    pub fn new(payload: T, to: ZoneId) -> Self {
+    pub const fn new(payload: T, to: ZoneId) -> Self {
         Self {
             payload,
             from: None,
             to,
-            effect: DropEffect::default(),
-            mode: DragMode::default(),
-            client: Point::default(),
-            element: Point::default(),
-            grab: Point::default(),
+            effect: DropEffect::Move,
+            mode: DragMode::Pointer(PointerKind::Mouse),
+            client: Point::new(0.0, 0.0),
+            element: Point::new(0.0, 0.0),
+            grab: Point::new(0.0, 0.0),
             edge: None,
         }
     }
 
     #[must_use]
-    pub fn with_from(mut self, from: Option<ZoneId>) -> Self {
+    pub const fn with_from(mut self, from: Option<ZoneId>) -> Self {
         self.from = from;
         self
     }
 
     #[must_use]
-    pub fn with_effect(mut self, effect: DropEffect) -> Self {
+    pub const fn with_effect(mut self, effect: DropEffect) -> Self {
         self.effect = effect;
         self
     }
 
     #[must_use]
-    pub fn with_mode(mut self, mode: DragMode) -> Self {
+    pub const fn with_mode(mut self, mode: DragMode) -> Self {
         self.mode = mode;
         self
     }
 
     #[must_use]
-    pub fn with_client(mut self, client: Point) -> Self {
+    pub const fn with_client(mut self, client: Point) -> Self {
         self.client = client;
         self
     }
 
     #[must_use]
-    pub fn with_element(mut self, element: Point) -> Self {
+    pub const fn with_element(mut self, element: Point) -> Self {
         self.element = element;
         self
     }
 
     #[must_use]
-    pub fn with_grab(mut self, grab: Point) -> Self {
+    pub const fn with_grab(mut self, grab: Point) -> Self {
         self.grab = grab;
         self
     }
 
     #[must_use]
-    pub fn with_edge(mut self, edge: Option<Edge>) -> Self {
+    pub const fn with_edge(mut self, edge: Option<Edge>) -> Self {
         self.edge = edge;
         self
     }
@@ -919,8 +1082,62 @@ mod tests {
     #[test]
     fn auto_ids_stay_above_the_explicit_range() {
         for _ in 0..64 {
-            assert!(ZoneId::auto().0 >= super::AUTO_ID_BASE);
-            assert!(DragId::auto().0 >= super::AUTO_ID_BASE);
+            let zone = ZoneId::auto();
+            let drag = DragId::auto();
+            assert!(zone.as_u64() >= super::AUTO_ID_BASE);
+            assert!(drag.as_u64() >= super::AUTO_ID_BASE);
+            assert!(zone.is_auto());
+            assert!(drag.is_auto());
         }
+    }
+
+    #[test]
+    fn zone_and_drag_ids_enforce_disjoint_explicit_and_auto_spaces() {
+        let z0 = ZoneId::new(0);
+        let zmax = ZoneId::new(u32::MAX);
+        assert_eq!(z0.as_u64(), 0);
+        assert_eq!(zmax.as_u64(), u32::MAX as u64);
+        assert!(!z0.is_auto());
+        assert!(!zmax.is_auto());
+        assert_eq!(ZoneId::from(42u32), ZoneId::new(42));
+        assert_eq!(ZoneId::try_new(0), Some(z0));
+        assert_eq!(ZoneId::try_new(u32::MAX as u64), Some(zmax));
+        assert_eq!(ZoneId::try_new(1u64 << 32), None);
+        assert_eq!(ZoneId::try_new(u64::MAX), None);
+        assert_eq!(format!("{}", ZoneId::new(7)), "7");
+
+        let d0 = DragId::new(0);
+        let dmax = DragId::new(u32::MAX);
+        assert_eq!(d0.as_u64(), 0);
+        assert_eq!(dmax.as_u64(), u32::MAX as u64);
+        assert!(!d0.is_auto());
+        assert!(!dmax.is_auto());
+        assert_eq!(DragId::from(42u32), DragId::new(42));
+        assert_eq!(DragId::try_new(0), Some(d0));
+        assert_eq!(DragId::try_new(u32::MAX as u64), Some(dmax));
+        assert_eq!(DragId::try_new(1u64 << 32), None);
+        assert_eq!(DragId::try_new(u64::MAX), None);
+        assert_eq!(format!("{}", DragId::new(9)), "9");
+
+        let za = ZoneId::auto();
+        let zb = ZoneId::auto();
+        let da = DragId::auto();
+        let db = DragId::auto();
+        assert!(za.is_auto());
+        assert!(da.is_auto());
+        assert_ne!(za, zb);
+        assert_ne!(da, db);
+        assert_ne!(za, zmax);
+        assert_ne!(da, dmax);
+        assert!(za.as_u64() > zmax.as_u64());
+        assert!(da.as_u64() > dmax.as_u64());
+    }
+
+    #[test]
+    fn dnd_payload_and_element_tag_basics() {
+        fn assert_payload<T: DndPayload>() {}
+        assert_payload::<u32>();
+        assert_payload::<String>();
+        assert_eq!(ElementTag::default(), ElementTag::Div);
     }
 }

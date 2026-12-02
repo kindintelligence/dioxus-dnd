@@ -3,18 +3,15 @@
 //! browser `DataTransfer` interop lives in [`crate::external`].
 
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use dioxus::prelude::*;
 
 use super::monitor::{CancelReason, DndEvent, DndMonitor, DragSnapshot, DropReceipt};
 use super::session::{SourceCompletion, StartPrep};
 use super::types::{
-    DragId, DragMode, DragSessionId, DropEffect, Point, PointerKind, Rect, SettleGeneration, ZoneId,
+    DragGeneration, DragId, DragMode, DragSessionId, DropEffect, Point, PointerKind, Rect,
+    SettleGeneration, ZoneId,
 };
-
-static NEXT_DRAG_GENERATION: AtomicU64 = AtomicU64::new(1);
-static NEXT_SETTLE_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 // Max CSS px jump to exact (0, 0) accepted as real motion; larger jumps to the
 // origin are treated as synthetic webview artifacts.
@@ -66,51 +63,51 @@ pub struct DragStart<T> {
 impl<T> DragStart<T> {
     /// Create a pointer drag at `pointer` with default grab and move effect.
     #[must_use]
-    pub fn new(payload: T, pointer: Point) -> Self {
+    pub const fn new(payload: T, pointer: Point) -> Self {
         Self {
             payload,
             source: None,
             pointer,
-            grab: Point::default(),
-            effect: DropEffect::default(),
-            mode: DragMode::default(),
+            grab: Point::new(0.0, 0.0),
+            effect: DropEffect::Move,
+            mode: DragMode::Pointer(PointerKind::Mouse),
             source_rect: None,
         }
     }
 
     #[must_use]
-    pub fn with_source(mut self, source: Option<ZoneId>) -> Self {
+    pub const fn with_source(mut self, source: Option<ZoneId>) -> Self {
         self.source = source;
         self
     }
 
     #[must_use]
-    pub fn with_grab(mut self, grab: Point) -> Self {
+    pub const fn with_grab(mut self, grab: Point) -> Self {
         self.grab = grab;
         self
     }
 
     #[must_use]
-    pub fn with_effect(mut self, effect: DropEffect) -> Self {
+    pub const fn with_effect(mut self, effect: DropEffect) -> Self {
         self.effect = effect;
         self
     }
 
     #[must_use]
-    pub fn with_mode(mut self, mode: DragMode) -> Self {
+    pub const fn with_mode(mut self, mode: DragMode) -> Self {
         self.mode = mode;
         self
     }
 
     /// Shorthand for `with_mode(DragMode::Pointer(pointer_kind))`.
     #[must_use]
-    pub fn with_pointer_kind(mut self, pointer_kind: PointerKind) -> Self {
+    pub const fn with_pointer_kind(mut self, pointer_kind: PointerKind) -> Self {
         self.mode = DragMode::Pointer(pointer_kind);
         self
     }
 
     #[must_use]
-    pub fn with_source_rect(mut self, source_rect: Option<Rect>) -> Self {
+    pub const fn with_source_rect(mut self, source_rect: Option<Rect>) -> Self {
         self.source_rect = source_rect;
         self
     }
@@ -146,18 +143,47 @@ pub(crate) enum DragPhase {
     Settling,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActiveDragIdentity {
+    Unassigned,
+    Generated(DragId),
+    Explicit(DragId),
+}
+
+impl ActiveDragIdentity {
+    const fn id(self) -> Option<DragId> {
+        match self {
+            Self::Unassigned => None,
+            Self::Generated(id) | Self::Explicit(id) => Some(id),
+        }
+    }
+
+    const fn is_explicit(self) -> bool {
+        matches!(self, Self::Explicit(_))
+    }
+}
+
+/// Composite identity token for an in-flight drag used to detect cancellation
+/// or replacement across async boundaries and reentrant user callbacks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DragToken {
+    id: Option<DragId>,
+    session: Option<DragSessionId>,
+    generation: DragGeneration,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum DragRuntimeState {
     #[default]
     Idle,
     Dragging {
-        id: Option<DragId>,
-        identity_explicit: bool,
+        identity: ActiveDragIdentity,
         session: Option<DragSessionId>,
-        generation: u64,
+        generation: DragGeneration,
     },
     Settling {
         generation: SettleGeneration,
+        drag_generation: Option<DragGeneration>,
     },
 }
 
@@ -172,16 +198,14 @@ impl DragRuntimeState {
 
     const fn drag_id(self) -> Option<DragId> {
         match self {
-            Self::Dragging { id, .. } => id,
+            Self::Dragging { identity, .. } => identity.id(),
             Self::Idle | Self::Settling { .. } => None,
         }
     }
 
     const fn identity_explicit(self) -> bool {
         match self {
-            Self::Dragging {
-                identity_explicit, ..
-            } => identity_explicit,
+            Self::Dragging { identity, .. } => identity.is_explicit(),
             Self::Idle | Self::Settling { .. } => false,
         }
     }
@@ -193,16 +217,41 @@ impl DragRuntimeState {
         }
     }
 
-    const fn drag_generation(self) -> Option<u64> {
+    const fn drag_generation(self) -> Option<DragGeneration> {
         match self {
             Self::Dragging { generation, .. } => Some(generation),
             Self::Idle | Self::Settling { .. } => None,
         }
     }
 
+    const fn active_drag_token(self) -> Option<DragToken> {
+        match self {
+            Self::Dragging {
+                identity,
+                session,
+                generation,
+            } => Some(DragToken {
+                id: identity.id(),
+                session,
+                generation,
+            }),
+            Self::Idle | Self::Settling { .. } => None,
+        }
+    }
+
+    const fn active_or_settle_drag_generation(self) -> Option<DragGeneration> {
+        match self {
+            Self::Dragging { generation, .. } => Some(generation),
+            Self::Settling {
+                drag_generation, ..
+            } => drag_generation,
+            Self::Idle => None,
+        }
+    }
+
     const fn settle_generation(self) -> Option<SettleGeneration> {
         match self {
-            Self::Settling { generation } => Some(generation),
+            Self::Settling { generation, .. } => Some(generation),
             Self::Idle | Self::Dragging { .. } => None,
         }
     }
@@ -211,7 +260,9 @@ impl DragRuntimeState {
 pub(super) struct DragRuntime<T: 'static> {
     state: Signal<DragRuntimeState>,
     proposed_effect: Signal<DropEffect>,
+    rejected_over: Signal<Vec<ZoneId>>,
     pub(super) completion: CopyValue<Option<SourceCompletion>>,
+    settle_snapshot: CopyValue<Option<DragSnapshot<T>>>,
     monitor: DndMonitor<T>,
 }
 
@@ -233,7 +284,9 @@ impl<T> PartialEq for DragRuntime<T> {
     fn eq(&self, other: &Self) -> bool {
         self.state == other.state
             && self.proposed_effect == other.proposed_effect
+            && self.rejected_over == other.rejected_over
             && self.completion == other.completion
+            && self.settle_snapshot == other.settle_snapshot
             && self.monitor == other.monitor
     }
 }
@@ -243,7 +296,9 @@ impl<T: Clone + 'static> DragRuntime<T> {
         Self {
             state: Signal::new(DragRuntimeState::Idle),
             proposed_effect: Signal::new(DropEffect::default()),
+            rejected_over: Signal::new(Vec::new()),
             completion: CopyValue::new(None),
+            settle_snapshot: CopyValue::new(None),
             monitor: DndMonitor::new(),
         }
     }
@@ -303,19 +358,17 @@ impl<T: Clone + 'static> DndContext<T> {
         let (initial, initial_effect) = if state.settle().peek().is_some() {
             (
                 DragRuntimeState::Settling {
-                    generation: SettleGeneration::from_raw(
-                        NEXT_SETTLE_GENERATION.fetch_add(1, Ordering::Relaxed),
-                    ),
+                    generation: SettleGeneration::next(),
+                    drag_generation: None,
                 },
                 DropEffect::default(),
             )
         } else if state.payload().peek().is_some() {
             (
                 DragRuntimeState::Dragging {
-                    id: None,
-                    identity_explicit: false,
+                    identity: ActiveDragIdentity::Unassigned,
                     session: None,
-                    generation: NEXT_DRAG_GENERATION.fetch_add(1, Ordering::Relaxed),
+                    generation: DragGeneration::next(),
                 },
                 *state.effect().peek(),
             )
@@ -371,18 +424,19 @@ impl<T: Clone + 'static> DndContext<T> {
         session: Option<DragSessionId>,
         start: DragStart<T>,
     ) {
-        let (id, identity_explicit) = match identity {
-            DragIdentity::Generated => (DragId::auto(), false),
-            DragIdentity::Explicit(id) => (id, true),
+        let identity = match identity {
+            DragIdentity::Generated => ActiveDragIdentity::Generated(DragId::auto()),
+            DragIdentity::Explicit(id) => ActiveDragIdentity::Explicit(id),
         };
-        let generation = NEXT_DRAG_GENERATION.fetch_add(1, Ordering::Relaxed);
+        let generation = DragGeneration::next();
+        self.clear_settle_snapshot();
         self.runtime.state.set(DragRuntimeState::Dragging {
-            id: Some(id),
-            identity_explicit,
+            identity,
             session,
             generation,
         });
         self.write_proposed_effect(start.effect);
+        self.clear_rejected_over();
         self.state.set(DragState {
             payload: Some(start.payload),
             source: start.source,
@@ -425,6 +479,17 @@ impl<T: Clone + 'static> DndContext<T> {
             refocus.set(None);
         }
         hit
+    }
+
+    /// Whether a keyboard focus-restoration request is pending (non-reactive).
+    #[must_use]
+    pub(crate) fn has_refocus_peek(&self) -> bool {
+        self.alive()
+            && self
+                .state
+                .refocus()
+                .try_peek()
+                .is_ok_and(|refocus| refocus.is_some())
     }
 
     /// Record the dragged element's client rect for custom drag sources (see
@@ -483,6 +548,51 @@ impl<T: Clone + 'static> DndContext<T> {
         }
     }
 
+    fn clear_rejected_over(&mut self) {
+        if self
+            .runtime
+            .rejected_over
+            .try_peek()
+            .is_ok_and(|current| !current.is_empty())
+        {
+            if let Ok(mut slot) = self.runtime.rejected_over.try_write() {
+                slot.clear();
+            }
+        }
+    }
+
+    fn clear_settle_snapshot(&mut self) {
+        if self
+            .runtime
+            .settle_snapshot
+            .try_read()
+            .is_ok_and(|snap| snap.is_some())
+        {
+            if let Ok(mut slot) = self.runtime.settle_snapshot.try_write() {
+                *slot = None;
+            }
+        }
+    }
+
+    /// Record zones under the pointer that rejected the active drag (equality-guarded).
+    pub(crate) fn set_rejected_over(&mut self, zones: Vec<ZoneId>) {
+        if self.phase_peek() != DragPhase::Dragging {
+            self.clear_rejected_over();
+            return;
+        }
+        if self
+            .runtime
+            .rejected_over
+            .try_peek()
+            .is_ok_and(|current| *current == zones)
+        {
+            return;
+        }
+        if let Ok(mut slot) = self.runtime.rejected_over.try_write() {
+            *slot = zones;
+        }
+    }
+
     /// Mark `zone` as hovered. Granular: only `over` subscribers rerun.
     /// A no-op unless a drag is currently in flight.
     pub fn enter(&mut self, zone: ZoneId) {
@@ -523,6 +633,13 @@ impl<T: Clone + 'static> DndContext<T> {
         }
     }
 
+    fn reset_runtime_to_idle(&mut self) {
+        self.runtime.state.set(DragRuntimeState::Idle);
+        self.clear_settle_snapshot();
+        self.write_proposed_effect(DropEffect::default());
+        self.clear_rejected_over();
+    }
+
     /// Consume the payload on a successful drop. Returns `(payload, source)`.
     /// After this, `dragging()` is false.
     #[must_use]
@@ -537,8 +654,7 @@ impl<T: Clone + 'static> DndContext<T> {
             *s = DragState::default();
             (payload, source)
         };
-        self.runtime.state.set(DragRuntimeState::Idle);
-        self.write_proposed_effect(DropEffect::default());
+        self.reset_runtime_to_idle();
         Some((payload, source))
     }
 
@@ -553,18 +669,24 @@ impl<T: Clone + 'static> DndContext<T> {
         if self.phase_peek() != DragPhase::Dragging {
             return None;
         }
+        let snapshot = self.snapshot_peek();
+        let drag_generation = self.drag_generation_peek();
         let mut s = self.state.write();
         let payload = s.payload.clone()?;
         let source = s.source;
         s.over = None;
         s.settle = Some(to);
         drop(s);
-        let generation =
-            SettleGeneration::from_raw(NEXT_SETTLE_GENERATION.fetch_add(1, Ordering::Relaxed));
-        self.runtime
-            .state
-            .set(DragRuntimeState::Settling { generation });
+        let generation = SettleGeneration::next();
+        self.runtime.state.set(DragRuntimeState::Settling {
+            generation,
+            drag_generation,
+        });
+        if let Ok(mut slot) = self.runtime.settle_snapshot.try_write() {
+            *slot = snapshot;
+        }
         self.write_proposed_effect(DropEffect::default());
+        self.clear_rejected_over();
         Some((payload, source))
     }
 
@@ -583,8 +705,7 @@ impl<T: Clone + 'static> DndContext<T> {
     pub fn finish_settle(&mut self) {
         if self.phase_peek() == DragPhase::Settling {
             self.state.set(DragState::default());
-            self.runtime.state.set(DragRuntimeState::Idle);
-            self.write_proposed_effect(DropEffect::default());
+            self.reset_runtime_to_idle();
         }
     }
 
@@ -602,7 +723,7 @@ impl<T: Clone + 'static> DndContext<T> {
                         .state
                         .read()
                         .settle_generation()
-                        .unwrap_or(SettleGeneration::from_raw(0)),
+                        .unwrap_or(SettleGeneration::UNTRACKED),
                 )
             }
             PhaseAuthority::Runtime => self.runtime.state.read().settle_generation(),
@@ -620,7 +741,7 @@ impl<T: Clone + 'static> DndContext<T> {
             .ok()
             .and_then(|runtime| runtime.settle_generation());
         match self.phase_authority {
-            PhaseAuthority::State => Some(runtime_gen.unwrap_or(SettleGeneration::from_raw(0))),
+            PhaseAuthority::State => Some(runtime_gen.unwrap_or(SettleGeneration::UNTRACKED)),
             PhaseAuthority::Runtime => runtime_gen,
         }
     }
@@ -693,8 +814,7 @@ impl<T: Clone + 'static> DndContext<T> {
         .then(|| self.snapshot_peek())
         .flatten();
         self.state.set(DragState::default());
-        self.runtime.state.set(DragRuntimeState::Idle);
-        self.write_proposed_effect(DropEffect::default());
+        self.reset_runtime_to_idle();
         if let Some(drag) = snapshot {
             self.runtime
                 .monitor
@@ -754,6 +874,28 @@ impl<T: Clone + 'static> DndContext<T> {
         self.state.payload().peek().clone()
     }
 
+    /// Inspect the active or settling payload by reference without cloning `T`
+    /// (subscribes to the `payload` field lens; `f` must not mutate drag state).
+    pub(crate) fn with_payload<R>(&self, f: impl FnOnce(Option<&T>) -> R) -> R {
+        let payload = self.state.payload();
+        let guard = payload.read();
+        f(guard.as_ref())
+    }
+
+    /// Whether a drag or settle payload is currently present (subscribes to
+    /// `payload`, without cloning `T`).
+    pub(crate) fn has_payload(&self) -> bool {
+        self.with_payload(|payload| payload.is_some())
+    }
+
+    /// Inspect the active or settling payload by reference without subscribing
+    /// or cloning `T` (`f` must not mutate drag state).
+    pub(crate) fn with_payload_peek<R>(&self, f: impl FnOnce(Option<&T>) -> R) -> R {
+        let payload = self.state.payload();
+        let guard = payload.peek();
+        f(guard.as_ref())
+    }
+
     /// Stable identity of the active draggable.
     #[must_use]
     pub fn drag_id(&self) -> Option<DragId> {
@@ -780,12 +922,51 @@ impl<T: Clone + 'static> DndContext<T> {
         self.runtime.state.try_peek().ok().and_then(|r| r.session())
     }
 
-    pub(crate) fn drag_generation_peek(&self) -> Option<u64> {
+    pub(crate) fn active_drag_token_peek(&self) -> Option<DragToken> {
+        if self.phase_peek() != DragPhase::Dragging {
+            return None;
+        }
+        let runtime_token = self
+            .runtime
+            .state
+            .try_peek()
+            .ok()
+            .and_then(|r| r.active_drag_token());
+        match self.phase_authority {
+            PhaseAuthority::State => Some(runtime_token.unwrap_or(DragToken {
+                id: None,
+                session: None,
+                generation: DragGeneration::UNTRACKED,
+            })),
+            PhaseAuthority::Runtime => runtime_token,
+        }
+    }
+
+    pub(crate) fn drag_generation_peek(&self) -> Option<DragGeneration> {
         self.runtime
             .state
             .try_peek()
             .ok()
             .and_then(|r| r.drag_generation())
+    }
+
+    pub(crate) fn active_or_settle_drag_generation_peek(&self) -> Option<DragGeneration> {
+        self.runtime
+            .state
+            .try_peek()
+            .ok()
+            .and_then(|r| r.active_or_settle_drag_generation())
+    }
+
+    pub(crate) fn settle_snapshot(&self) -> Option<DragSnapshot<T>> {
+        if !self.settling_peek() {
+            return None;
+        }
+        self.runtime
+            .settle_snapshot
+            .try_read()
+            .ok()
+            .and_then(|snap| snap.clone())
     }
 
     /// Zone currently hovered.
@@ -796,6 +977,31 @@ impl<T: Clone + 'static> DndContext<T> {
 
     pub(crate) fn over_peek(&self) -> Option<ZoneId> {
         *self.state.over().peek()
+    }
+
+    /// Zones under the pointer that rejected the active drag.
+    #[must_use]
+    pub fn rejected_over(&self) -> Vec<ZoneId> {
+        if !self.dragging() {
+            return Vec::new();
+        }
+        self.runtime
+            .rejected_over
+            .try_read()
+            .map(|zones| zones.clone())
+            .unwrap_or_default()
+    }
+
+    /// Whether `zone` is currently under the pointer and rejecting the active drag.
+    #[must_use]
+    pub fn is_rejected_over(&self, zone: ZoneId) -> bool {
+        if !self.dragging() {
+            return false;
+        }
+        self.runtime
+            .rejected_over
+            .try_read()
+            .is_ok_and(|zones| zones.contains(&zone))
     }
 
     /// Zone the drag started from.
@@ -976,13 +1182,67 @@ mod tests {
             assert_eq!(dnd.proposed_effect_peek(), DropEffect::Copy);
             assert_eq!(dnd.settling_rect_peek(), None);
 
+            dnd.set_rejected_over(vec![ZoneId::new(4)]);
+            assert_eq!(dnd.rejected_over(), vec![ZoneId::new(4)]);
+            assert!(dnd.is_rejected_over(ZoneId::new(4)));
+            assert!(!dnd.is_rejected_over(ZoneId::new(5)));
+
             let dest = Rect::new(50.0, 60.0, 40.0, 20.0);
+            assert!(dnd.settle_snapshot().is_none());
             assert!(dnd.take_settling(dest).is_some());
             assert_eq!(dnd.settling_rect_peek(), Some(dest));
+            assert_eq!(dnd.settle_snapshot().map(|s| s.payload), Some(1));
             assert_eq!(dnd.proposed_effect_peek(), DropEffect::default());
+            assert!(dnd.rejected_over().is_empty());
+            assert!(!dnd.is_rejected_over(ZoneId::new(4)));
 
             dnd.finish_settle();
             assert_eq!(dnd.settling_rect_peek(), None);
+            assert!(dnd.settle_snapshot().is_none());
+
+            // Starting a replacement drag clears any prior settle snapshot.
+            dnd.start(
+                2,
+                None,
+                Point::new(1.0, 2.0),
+                Point::default(),
+                DropEffect::Move,
+                DragMode::default(),
+            );
+            assert!(dnd.take_settling(dest).is_some());
+            assert_eq!(dnd.settle_snapshot().map(|s| s.payload), Some(2));
+            dnd.start(
+                3,
+                None,
+                Point::new(3.0, 4.0),
+                Point::default(),
+                DropEffect::Move,
+                DragMode::default(),
+            );
+            assert!(dnd.settle_snapshot().is_none());
+            dnd.cancel();
+            assert!(dnd.settle_snapshot().is_none());
+
+            // Non-reactive refocus presence probe tracks request/claim/start lifecycle.
+            assert!(!dnd.has_refocus_peek());
+            dnd.request_refocus(9);
+            assert!(dnd.has_refocus_peek());
+            assert!(!dnd.claim_refocus(&8));
+            assert!(dnd.has_refocus_peek());
+            assert!(dnd.claim_refocus(&9));
+            assert!(!dnd.has_refocus_peek());
+            dnd.request_refocus(10);
+            assert!(dnd.has_refocus_peek());
+            dnd.start(
+                4,
+                None,
+                Point::new(0.0, 0.0),
+                Point::default(),
+                DropEffect::Move,
+                DragMode::default(),
+            );
+            assert!(!dnd.has_refocus_peek());
+            dnd.cancel();
             rsx! {}
         });
         dom.rebuild_in_place();

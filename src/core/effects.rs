@@ -2,7 +2,7 @@
 
 use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, Not};
 
-use super::{DragId, DragMode, DropEffect, ZoneId};
+use super::{DragId, DragMode, DropEffect, PointerKind, ZoneId};
 
 /// A compact set of drop effects a target supports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -126,12 +126,12 @@ pub struct DropQuery<T> {
 
 impl<T> DropQuery<T> {
     #[must_use]
-    pub fn new(payload: T) -> Self {
+    pub const fn new(payload: T) -> Self {
         Self {
             payload,
             source: None,
-            proposed_effect: DropEffect::default(),
-            mode: DragMode::default(),
+            proposed_effect: DropEffect::Move,
+            mode: DragMode::Pointer(PointerKind::Mouse),
             drag_id: None,
         }
     }

@@ -2,11 +2,11 @@
 
 use dioxus::prelude::*;
 
-use crate::core::use_dnd;
+use crate::core::{use_dnd, DndPayload};
 
 /// Visually-hidden `aria-live="polite"` region voicing drag announcements.
 #[component]
-pub fn LiveRegion<T: Clone + PartialEq + 'static>(
+pub fn LiveRegion<T: DndPayload>(
     /// Internal marker; never set this.
     #[props(default)]
     phantom: std::marker::PhantomData<T>,

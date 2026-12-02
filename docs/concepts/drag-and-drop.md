@@ -35,7 +35,11 @@ fn App() -> Element {
                 on_drop: move |o: DropOutcome<Card>| tracing::info!("card {}", o.payload.id),
                 "Drop here"
             }
-            DragOverlay::<Card> { settle: SettleConfig::default(), match_source: true, GhostCard {} }
+            DragOverlay::<Card> {
+                settle: SettleConfig::default(),
+                match_source: true,
+                render: move |c: Card| rsx! { "{c.title}" },
+            }
         }
     }
 }
@@ -51,22 +55,27 @@ fn App() -> Element {
 - **Insertion edges:** Pass `edge: EdgeSet::Vertical` (or `Horizontal`) for live `data-edge` hover
   attributes and `DropOutcome::edge` (always `None` for keyboard drops; treat as append).
 - **Drag ghost:** Sources stay put with `data-dragging`. Add `DragOverlay<T>` for a floating ghost
-  (`settle: SettleConfig::default()` glides into target, `match_source: true` matches source rect;
-  automatically skipped during `DragMode::Keyboard`).
+  (`render: move |p: T| ...` or `render_snapshot` avoids a separate child component,
+  `settle: SettleConfig::default()` glides into target, `match_source: true` matches source rect,
+  `modifiers` constrains motion; automatically skipped during `DragMode::Keyboard`).
 - **Built-in defaults:** Keyboard drag (Space/Enter, arrows, Escape), scroll-friendly touch
   ([Touch and input](touch-and-input.md)), 8px click `activation` distance, 48px near-miss snap
-  with re-measure retry, and automatic nested zone hierarchy.
+  with re-measure retry, `data-rejected` feedback on refusing targets, semantic `as_tag: ElementTag`
+  wrappers, optional `DndProvider { on_event }`, and automatic nested zone hierarchy.
 
 ## Gotchas
 
-- **Keep explicit `ZoneId`s below `2^32`:** Auto-generated ids start at `2^32`.
-- **Wrapper div is real:** Forwarded `class`/`style` targets the wrapper `div`, not nested children
-  ([Styling](styling.md)).
+- **Explicit `ZoneId`s use `ZoneId::new(u32)` (or `try_new(u64)`):** The type enforces `< 2^32` so
+  explicit ids stay disjoint from auto-generated ids (`>= 2^32`).
+- **Wrapper elements are real:** Forwarded `class`/`style` targets the wrapper (default `div`; set
+  `as_tag: ElementTag` or use `use_drop_zone_attrs` / `use_draggable_attrs` for semantic HTML; see
+  [Styling](styling.md)).
 - **Set `zone` to populate `from`:** `DropOutcome::from` is `None` unless `Draggable` sets `zone`.
 - **Mount one `LiveRegion` per provider:** Without it, keyboard drags work silently
   ([Accessibility](accessibility.md)).
-- **Overlaps follow registry order, not paint order:** Later acceptable records win regardless of
-  CSS `z-index`, stacking contexts, or portals; replacing a same-id record keeps its slot.
+- **Overlaps follow `priority`, then registry order:** Higher `priority` wins first, breaking ties
+  by later acceptable registration regardless of CSS `z-index`, stacking contexts, or portals;
+  replacing a same-id record keeps its slot.
 
 ## Related
 

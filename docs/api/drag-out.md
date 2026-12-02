@@ -23,15 +23,17 @@ fn OutboundLink() -> Element {
 
 ## `ExternalDragSource`
 
-Wrapper `div` with native `draggable` and forwarded attributes (`class`, `style`, `id`, ...). On
-drag start it stops propagation, writes each `(format, data)` pair in order (best-effort; rejected
-formats do not abort the rest), and sets `effectAllowed`.
+Wrapper element (defaults to `div`; customize via `as_tag: ElementTag`) with native `draggable` and
+forwarded attributes (`class`, `style`, `id`, ...). On drag start it stops propagation, writes each
+`(format, data)` pair in order (best-effort; rejected formats do not abort the rest), and sets
+`effectAllowed`.
 
 | Prop | Type | Default | What it does |
 |---|---|---|---|
 | `content` | `OutboundContent` | required | Content written to `DataTransfer`. |
 | `effect` | `DropEffect` | `Copy` | Effect advertised via `effectAllowed`. |
 | `disabled` | `bool` | `false` | Sets `draggable: false`, `data-disabled`, and `aria-disabled`; makes drag start a no-op. |
+| `as_tag` | `ElementTag` | `Div` | Semantic HTML element rendered for the drag source (e.g. `ElementTag::Li`, `ElementTag::Article`). |
 
 ## `OutboundContent` and `OutboundEntry`
 
@@ -52,11 +54,12 @@ control chars (`\t`, `\n`, `\r`, ...) and matching case-insensitively. Other sch
 
 ## `TypedDragSource` (`serde` feature)
 
-Serializes `payload` (`T: Serialize + Clone + PartialEq + 'static`) to JSON under
-`external::typed::MIME` plus a `text/plain` fallback; received by `TypedDropZone`
+Serializes `payload` (`T: Serialize + DndPayload`) to JSON under `external::typed::MIME` plus a
+`text/plain` fallback; received by `TypedDropZone`
 ([docs/api/external-content.md](external-content.md)) or dioxus-html `retrieve`. (For windows of
-one app use `DndWorld` in [docs/api/multi-window.md](multi-window.md).) Wrapper `div` with
-forwarded attributes; stops drag-start propagation.
+one app use `DndWorld` in [docs/api/multi-window.md](multi-window.md).) Wrapper element (defaults
+to `div`; customize via `as_tag: ElementTag`) with forwarded attributes; stops drag-start
+propagation.
 
 | Prop | Type | Default | What it does |
 |---|---|---|---|
@@ -65,6 +68,7 @@ forwarded attributes; stops drag-start propagation.
 | `effect` | `DropEffect` | `Copy` | Advertised effect. |
 | `disabled` | `bool` | `false` | Disable without unmounting; sets `draggable: false`, `data-disabled`, and `aria-disabled`. |
 | `on_error` | `Option<EventHandler<TypedPayloadError>>` | `None` | Fired on serialization or `DataTransfer` write failure (degrades to explicit `fallback_text`, if any). |
+| `as_tag` | `ElementTag` | `Div` | Semantic HTML element rendered for the drag source (e.g. `ElementTag::Li`, `ElementTag::Article`). |
 
 ## Where the rest lives
 

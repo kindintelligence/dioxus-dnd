@@ -37,7 +37,7 @@ Two paired layers:
 | Testing | [concepts/testing.md](concepts/testing.md) | [api/testing.md](api/testing.md) |
 | Debugging | [concepts/debugging.md](concepts/debugging.md) | [api/debugging.md](api/debugging.md) |
 
-19 interactive demos run live in the [gallery](https://kindintelligence.github.io/dioxus-dnd/).
+20 interactive demos run live in the [gallery](https://kindintelligence.github.io/dioxus-dnd/).
 
 ## Linting & conventions
 

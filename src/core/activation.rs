@@ -2,8 +2,25 @@
 
 use std::time::Duration;
 
+use super::collision::sanitize_non_negative;
+
 /// Default pointer travel threshold in CSS pixels before a press becomes a drag.
 pub(crate) const DEFAULT_DRAG_THRESHOLD_PX: f64 = 8.0;
+
+/// Status of pointer travel relative to any configured delay constraints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DelayTolerance {
+    NoDelay,
+    WithinTolerance,
+    Exceeded,
+}
+
+/// Sanitized delay timer and movement tolerance for one delay alternative.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct DelaySpec {
+    pub(crate) duration: Duration,
+    pub(crate) tolerance: f64,
+}
 
 /// A condition that promotes a pointer press into a drag.
 #[derive(Debug, Clone, PartialEq)]
@@ -23,14 +40,6 @@ impl Default for ActivationConstraint {
     }
 }
 
-fn sanitize_tolerance(tolerance: f64) -> f64 {
-    if tolerance.is_nan() {
-        0.0
-    } else {
-        tolerance.max(0.0)
-    }
-}
-
 impl ActivationConstraint {
     #[must_use]
     pub const fn distance_px(distance: f64) -> Self {
@@ -45,24 +54,27 @@ impl ActivationConstraint {
         }
     }
 
-    fn collect_delays(&self, delays: &mut Vec<(Duration, f64)>) {
+    fn collect_delay_specs(&self, delays: &mut Vec<DelaySpec>) {
         match self {
             Self::Delay {
                 duration,
                 tolerance,
-            } => delays.push((*duration, sanitize_tolerance(*tolerance))),
+            } => delays.push(DelaySpec {
+                duration: *duration,
+                tolerance: sanitize_non_negative(*tolerance),
+            }),
             Self::Either(items) => {
                 for item in items {
-                    item.collect_delays(delays);
+                    item.collect_delay_specs(delays);
                 }
             }
             Self::Distance(_) => {}
         }
     }
 
-    pub(crate) fn delays(&self) -> Vec<(Duration, f64)> {
+    pub(crate) fn delay_specs(&self) -> Vec<DelaySpec> {
         let mut delays = Vec::new();
-        self.collect_delays(&mut delays);
+        self.collect_delay_specs(&mut delays);
         delays
     }
 
@@ -70,7 +82,9 @@ impl ActivationConstraint {
     #[must_use]
     pub fn distance(&self) -> Option<f64> {
         match self {
-            Self::Distance(distance) => distance.is_finite().then(|| distance.max(0.0)),
+            Self::Distance(distance) => distance
+                .is_finite()
+                .then(|| sanitize_non_negative(*distance)),
             Self::Either(items) => items
                 .iter()
                 .filter_map(Self::distance)
@@ -86,7 +100,7 @@ impl ActivationConstraint {
             Self::Delay {
                 duration,
                 tolerance,
-            } => Some((*duration, sanitize_tolerance(*tolerance))),
+            } => Some((*duration, sanitize_non_negative(*tolerance))),
             Self::Either(items) => items
                 .iter()
                 .filter_map(Self::delay)
@@ -105,37 +119,41 @@ impl ActivationConstraint {
         }
     }
 
-    fn delay_tolerance_status(&self, distance: f64) -> (bool, bool) {
+    pub(crate) fn delay_tolerance_status(&self, distance: f64) -> DelayTolerance {
         match self {
             Self::Delay { tolerance, .. } => {
-                let tolerance = sanitize_tolerance(*tolerance);
-                (true, !distance.is_finite() || distance > tolerance)
+                let tolerance = sanitize_non_negative(*tolerance);
+                if !distance.is_finite() || distance > tolerance {
+                    DelayTolerance::Exceeded
+                } else {
+                    DelayTolerance::WithinTolerance
+                }
             }
             Self::Either(items) => {
                 let mut has_delay = false;
-                let mut all_exceeded = true;
                 for item in items {
-                    let (item_has_delay, item_exceeded) = item.delay_tolerance_status(distance);
-                    if item_has_delay {
-                        has_delay = true;
-                        all_exceeded &= item_exceeded;
-                        if !all_exceeded {
-                            return (true, false);
+                    match item.delay_tolerance_status(distance) {
+                        DelayTolerance::NoDelay => {}
+                        DelayTolerance::WithinTolerance => {
+                            return DelayTolerance::WithinTolerance;
                         }
+                        DelayTolerance::Exceeded => has_delay = true,
                     }
                 }
-                (has_delay, has_delay && all_exceeded)
+                if has_delay {
+                    DelayTolerance::Exceeded
+                } else {
+                    DelayTolerance::NoDelay
+                }
             }
-            Self::Distance(_) => (false, false),
+            Self::Distance(_) => DelayTolerance::NoDelay,
         }
     }
 
     /// Whether a movement delta exceeded a delay constraint's tolerance.
     #[must_use]
     pub fn exceeded_delay_tolerance(&self, dx: f64, dy: f64) -> bool {
-        let distance = dx.hypot(dy);
-        let (has_delay, all_exceeded) = self.delay_tolerance_status(distance);
-        has_delay && all_exceeded
+        self.delay_tolerance_status(dx.hypot(dy)) == DelayTolerance::Exceeded
     }
 }
 
@@ -235,10 +253,16 @@ mod tests {
         assert!(!policy.exceeded_delay_tolerance(4.0, 0.0));
         assert!(policy.exceeded_delay_tolerance(6.0, 0.0));
         assert_eq!(
-            policy.delays(),
+            policy.delay_specs(),
             vec![
-                (Duration::from_millis(300), 5.0),
-                (Duration::from_millis(180), 3.0),
+                DelaySpec {
+                    duration: Duration::from_millis(300),
+                    tolerance: 5.0,
+                },
+                DelaySpec {
+                    duration: Duration::from_millis(180),
+                    tolerance: 3.0,
+                },
             ],
             "nested delay alternatives retain their independent clocks and tolerances"
         );
@@ -258,14 +282,25 @@ mod tests {
             ActivationConstraint::Distance(f64::INFINITY).distance(),
             None
         );
-        let delay = ActivationConstraint::Delay {
-            duration: Duration::from_millis(200),
-            tolerance: f64::NAN,
-        };
-        assert_eq!(delay.delay(), Some((Duration::from_millis(200), 0.0)));
-        assert!(!delay.exceeded_delay_tolerance(0.0, 0.0));
-        assert!(delay.exceeded_delay_tolerance(0.5, 0.0));
-        assert!(delay.exceeded_delay_tolerance(f64::NAN, 0.0));
+        for bad_tolerance in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -4.0] {
+            let delay = ActivationConstraint::Delay {
+                duration: Duration::from_millis(200),
+                tolerance: bad_tolerance,
+            };
+            assert_eq!(delay.delay(), Some((Duration::from_millis(200), 0.0)));
+            assert_eq!(
+                delay.delay_tolerance_status(0.0),
+                DelayTolerance::WithinTolerance
+            );
+            assert_eq!(delay.delay_tolerance_status(0.5), DelayTolerance::Exceeded);
+            assert!(!delay.exceeded_delay_tolerance(0.0, 0.0));
+            assert!(delay.exceeded_delay_tolerance(0.5, 0.0));
+            assert!(delay.exceeded_delay_tolerance(f64::NAN, 0.0));
+        }
+        assert_eq!(
+            ActivationConstraint::Distance(8.0).delay_tolerance_status(100.0),
+            DelayTolerance::NoDelay
+        );
     }
 
     #[test]

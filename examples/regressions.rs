@@ -49,6 +49,10 @@ fn App() -> Element {
         SelectionOrderFixture {}
         FlipProviderStyleFixture {}
         AutoScrollClockIsolationFixture {}
+        SemanticTableFixture {}
+        TreeSpringAndOutdentFixture {}
+        SortableGroupLiveSettleFixture {}
+        OverlayModifiersFixture {}
     }
 }
 
@@ -366,7 +370,7 @@ fn OverlapReject() -> Element {
                 id: "overlap-stack",
                 style: "position:relative; width:220px; height:120px; margin-top:20px;",
                 DropZone::<u32> {
-                    id: ZoneId(1001),
+                    id: ZoneId::new(1001),
                     accepts: move |_p: u32| true,
                     on_drop: move |_o: DropOutcome<u32>| landed.set("accept".to_string()),
                     style: "position:absolute; inset:0; background:#dff0d8; \
@@ -374,7 +378,7 @@ fn OverlapReject() -> Element {
                     "accept (under)"
                 }
                 DropZone::<u32> {
-                    id: ZoneId(1002),
+                    id: ZoneId::new(1002),
                     accepts: move |_p: u32| false,
                     on_drop: move |_o: DropOutcome<u32>| landed.set("reject".to_string()),
                     style: "position:absolute; inset:0; background:rgba(240,90,90,0.35); \
@@ -616,8 +620,8 @@ struct Block {
     name: String,
 }
 
-const PALETTE: ZoneId = ZoneId(2001);
-const STAGE: ZoneId = ZoneId(2002);
+const PALETTE: ZoneId = ZoneId::new(2001);
+const STAGE: ZoneId = ZoneId::new(2002);
 
 #[component]
 fn CopyMoveFixture() -> Element {
@@ -658,7 +662,7 @@ fn CopyMoveFixture() -> Element {
                 div { style: "display: flex; gap: 16px;",
                     for (label, zone) in [("Palette", PALETTE), ("Stage", STAGE)] {
                         DropZone::<Block> {
-                            key: "{zone.0}",
+                            key: "{zone}",
                             id: zone,
                             allowed_effects: DropEffects::MOVE | DropEffects::COPY,
                             on_drop,
@@ -751,7 +755,7 @@ fn BridgeFixture() -> Element {
                     // A ticket-world-only zone: lights for ticket drags, stays
                     // dark (and unreachable) for person drags.
                     DropZone::<&'static str> {
-                        id: ZoneId(2001),
+                        id: ZoneId::new(2001),
                         on_drop: move |o: DropOutcome<&'static str>| {
                             log.write().push(format!("shipped:{}", o.payload));
                         },
@@ -816,7 +820,7 @@ fn StaleRectsFixture() -> Element {
                     for i in 0..8u32 {
                         DropZone::<u32> {
                             key: "{i}",
-                            id: ZoneId(3000 + i as u64),
+                            id: ZoneId::new(3000 + i),
                             on_drop: move |_o: DropOutcome<u32>| landed.set(format!("zone {i}")),
                             class: "stale-zone",
                             style: "height:70px; border-bottom:1px solid #eee; \
@@ -1033,7 +1037,7 @@ fn VoiceFixture() -> Element {
 const VROWS: usize = 1000;
 const VROW_H: f64 = 30.0;
 const VVIEW_H: f64 = 210.0;
-const VBASE: u64 = 30_000;
+const VBASE: u32 = 30_000;
 
 #[component]
 fn VirtualFixture() -> Element {
@@ -1079,7 +1083,7 @@ fn VirtualFixture() -> Element {
                                 for ix in first..last {
                                     DropZone::<&'static str> {
                                         key: "{ix}",
-                                        id: ZoneId(VBASE + ix as u64),
+                                        id: ZoneId::new(VBASE + ix as u32),
                                         label: format!("Row {ix}"),
                                         on_drop: move |o: DropOutcome<&'static str>| {
                                             landed.set(format!("row:{ix}:{}", o.payload));
@@ -1280,6 +1284,299 @@ fn AutoScrollClockIsolationFixture() -> Element {
                         "Drag to scroll"
                     }
                     IsoScrollChild { renders }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn SemanticTableFixture() -> Element {
+    const COL_GROUP: SortableGroupId = SortableGroupId::new(4001);
+    const ROW_GROUP: SortableGroupId = SortableGroupId::new(4002);
+    let mut cols = use_signal(|| vec![10u32, 20u32, 30u32]);
+    let mut rows = use_signal(|| vec![1u32, 2u32, 3u32]);
+
+    let cols_csv = cols
+        .read()
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let rows_csv = rows
+        .read()
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+
+    rsx! {
+        section {
+            h2 { "Semantic table reorder" }
+            p {
+                id: "sem-table-status",
+                "data-cols": "{cols_csv}",
+                "data-rows": "{rows_csv}",
+                "cols={cols_csv} rows={rows_csv}"
+            }
+            SortableProvider::<u32> {
+                div { id: "sem-table-wrap",
+                    table {
+                        id: "sem-table",
+                        style: "border-collapse: collapse; width: 300px;",
+                        thead {
+                            SortableGroup::<u32> {
+                                id: COL_GROUP,
+                                strategy: SortStrategy::LinearHorizontal,
+                                as_tag: ElementTag::Tr,
+                                on_reorder: move |ev: ReorderEvent<u32>| {
+                                    apply_reorder(&mut cols.write(), &ev);
+                                },
+                                for (ix, col_id) in cols.read().iter().copied().enumerate() {
+                                    SortableItem::<u32> {
+                                        key: "{col_id}",
+                                        id: col_id,
+                                        position: ix,
+                                        as_tag: ElementTag::Th,
+                                        "id": "sem-th-{col_id}",
+                                        style: "width: 100px; height: 34px; border: 1px solid #333; user-select: none;",
+                                        "Col {col_id}"
+                                    }
+                                }
+                            }
+                        }
+                        SortableGroup::<u32> {
+                            id: ROW_GROUP,
+                            as_tag: ElementTag::Tbody,
+                            on_reorder: move |ev: ReorderEvent<u32>| {
+                                apply_reorder(&mut rows.write(), &ev);
+                            },
+                            for (ix, row_id) in rows.read().iter().copied().enumerate() {
+                                SortableItem::<u32> {
+                                    key: "{row_id}",
+                                    id: row_id,
+                                    position: ix,
+                                    as_tag: ElementTag::Tr,
+                                    "id": "sem-tr-{row_id}",
+                                    style: "height: 36px; user-select: none;",
+                                    for col_id in cols.read().iter().copied() {
+                                        td {
+                                            key: "{col_id}",
+                                            style: "border: 1px solid #ccc; padding: 4px;",
+                                            "R{row_id}C{col_id}"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct RegTreeNode {
+    id: u64,
+    parent: Option<u64>,
+    folder: bool,
+}
+
+fn flatten_reg_tree(
+    nodes: &[RegTreeNode],
+    collapsed: bool,
+    parent: Option<u64>,
+    depth: usize,
+    out: &mut Vec<(usize, RegTreeNode)>,
+) {
+    for n in nodes.iter().filter(|n| n.parent == parent) {
+        out.push((depth, *n));
+        if n.folder && !(collapsed && n.id == 1) {
+            flatten_reg_tree(nodes, collapsed, Some(n.id), depth + 1, out);
+        }
+    }
+}
+
+#[component]
+fn TreeSpringAndOutdentFixture() -> Element {
+    let mut nodes = use_signal(|| {
+        vec![
+            RegTreeNode {
+                id: 1,
+                parent: None,
+                folder: true,
+            },
+            RegTreeNode {
+                id: 2,
+                parent: Some(1),
+                folder: false,
+            },
+            RegTreeNode {
+                id: 3,
+                parent: None,
+                folder: false,
+            },
+        ]
+    });
+    let mut folder_collapsed = use_signal(|| true);
+    let mut last_target_depth = use_signal(|| String::from("none"));
+
+    let mut flat = Vec::new();
+    flatten_reg_tree(&nodes.read(), folder_collapsed(), None, 0, &mut flat);
+    let summary = nodes
+        .read()
+        .iter()
+        .map(|n| format!("{}:{}", n.id, n.parent.unwrap_or(0)))
+        .collect::<Vec<_>>()
+        .join(",");
+
+    rsx! {
+        section {
+            h2 { "Tree spring expand and outdent" }
+            p {
+                id: "tree-spring-status",
+                "data-tree": "{summary}",
+                "data-collapsed": if folder_collapsed() { "true" } else { "false" },
+                "data-last-depth": "{last_target_depth}",
+                "{summary}"
+            }
+            DndProvider::<u64> {
+                div { style: "width: 240px;",
+                    for (depth, n) in flat {
+                        TreeNodeTarget::<u64> {
+                            key: "{n.id}",
+                            node: NodeId::new(n.id),
+                            row_height: 36.0,
+                            depth: Some(depth),
+                            indent_width: Some(24.0),
+                            expand_after: n.folder.then_some(Duration::from_millis(100)),
+                            on_expand: move |_| folder_collapsed.set(false),
+                            "id": "tree-row-{n.id}",
+                            accepts: {
+                                let (target, folder) = (n.id, n.folder);
+                                move |(dragged, intent): (u64, DropIntent)| {
+                                    if intent == DropIntent::Into && !folder {
+                                        return false;
+                                    }
+                                    let ns = nodes.read();
+                                    !would_create_cycle(
+                                        |id: NodeId| {
+                                            ns.iter()
+                                                .find(|x| x.id == id.as_u64())
+                                                .and_then(|x| x.parent)
+                                                .map(NodeId::new)
+                                        },
+                                        NodeId::new(dragged),
+                                        NodeId::new(target),
+                                    )
+                                }
+                            },
+                            on_drop: move |ev: TreeDropEvent<u64>| {
+                                last_target_depth.set(
+                                    ev.target_depth
+                                        .map_or_else(|| "none".into(), |d| d.to_string()),
+                                );
+                                apply_tree_drop(
+                                    &mut nodes.write(),
+                                    &ev,
+                                    |&id| NodeId::new(id),
+                                    |x| NodeId::new(x.id),
+                                    |x| x.parent.map(NodeId::new),
+                                    |x, p| x.parent = p.map(NodeId::as_u64),
+                                );
+                            },
+                            Draggable::<u64> {
+                                payload: n.id,
+                                "id": "tree-drag-{n.id}",
+                                style: "height: 36px; padding-left: {depth * 24 + 8}px; border: 1px solid #555; display: flex; align-items: center; user-select: none;",
+                                "Node {n.id}"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn SortableGroupLiveSettleFixture() -> Element {
+    const GRP: SortableGroupId = SortableGroupId::new(4010);
+    let mut items = use_signal(|| vec![1u32, 2u32, 3u32]);
+    let mut settled_count = use_signal(|| 0u32);
+    let order = items
+        .read()
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+
+    rsx! {
+        section {
+            h2 { "SortableGroup live preview and settle" }
+            p {
+                id: "sg-live-status",
+                "data-order": "{order}",
+                "data-settled": "{settled_count}",
+                "order={order} settled={settled_count}"
+            }
+            SortableProvider::<u32> {
+                SortableGroup::<u32> {
+                    id: GRP,
+                    live_preview: true,
+                    transition: Duration::from_millis(120),
+                    on_reorder: move |ev: ReorderEvent<u32>| {
+                        apply_reorder(&mut items.write(), &ev);
+                    },
+                    style: "width: 200px; display: flex; flex-direction: column; gap: 6px;",
+                    for (ix, id) in items.read().iter().copied().enumerate() {
+                        SortableItem::<u32> {
+                            key: "{id}",
+                            id,
+                            position: ix,
+                            "id": "sg-live-{id}",
+                            style: "height: 38px; border: 1px solid #333; background: #fff; display: flex; align-items: center; padding: 0 8px; user-select: none;",
+                            "Card {id}"
+                        }
+                    }
+                }
+                SortableOverlay::<u32> {
+                    id: "sg-live-overlay",
+                    match_source: true,
+                    settle: SettleConfig::new(Duration::from_millis(120))
+                        .with_on_settled(EventHandler::new(move |()| settled_count += 1)),
+                    style: "background: #eef; border: 1px solid #336;",
+                    render: move |p: SortablePayload<u32>| rsx! { "Ghost {p.item}" },
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn OverlayModifiersFixture() -> Element {
+    rsx! {
+        section {
+            h2 { "DragOverlay modifiers" }
+            DndProvider::<u32> {
+                div { style: "padding: 24px 0 24px 80px;",
+                    Draggable::<u32> {
+                        payload: 1u32,
+                        id: "mod-src",
+                        style: "width: 100px; height: 36px; border: 1px solid #333; display: flex; align-items: center; justify-content: center; user-select: none;",
+                        "Axis puck"
+                    }
+                }
+                DragOverlay::<u32> {
+                    id: "mod-overlay",
+                    match_source: true,
+                    modifiers: vec![
+                        DragModifier::RestrictToAxis(Axis::Horizontal),
+                        DragModifier::KeepInsideWindow,
+                    ],
+                    style: "background: #ddeeff; border: 1px solid #2255aa;",
+                    render: move |_: u32| rsx! { "Clamped" },
                 }
             }
         }

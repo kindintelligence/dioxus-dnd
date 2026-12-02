@@ -1,6 +1,14 @@
 #![doc = include_str!("../../../docs/api/drag-and-drop.md")]
 
+use std::rc::Rc;
+use std::time::Duration;
+
+use dioxus::html::MountedData;
 use dioxus::prelude::*;
+
+use crate::core::state::DndContext;
+use crate::core::types::{ElementTag, Rect, SettleGeneration};
+use crate::core::world::JoinedWindow;
 
 mod delivery;
 mod draggable;
@@ -10,14 +18,98 @@ mod overlay;
 mod pointer;
 mod provider;
 
-pub use draggable::Draggable;
+pub use draggable::{use_draggable_attrs, Draggable, DraggableAttrs, DraggableOptions};
 pub(crate) use drop_zone::FlatDropZone;
 pub use drop_zone::{
-    use_parent_zone, BridgeDropZone, BridgeParentZoneBoundary, DropZone, ParentZone,
+    use_drop_zone_attrs, use_parent_zone, BridgeDropZone, BridgeParentZoneBoundary, DropZone,
+    DropZoneAttrs, DropZoneOptions, ParentZone,
 };
 pub use handle::{DragHandle, NoDrag};
 pub use overlay::{DragOverlay, SettleConfig, SettleSlot};
 pub use provider::DndProvider;
+
+/// Render an HTML element selected by [`crate::core::ElementTag`] with arbitrary
+/// attributes and children (unkeyed or keyed). Build attributes before invoking
+/// so closures are not duplicated across tag arms.
+macro_rules! render_element_tag {
+    (@emit $tag:expr, $($body:tt)*) => {
+        match $tag {
+            $crate::core::ElementTag::Div => ::dioxus::prelude::rsx! { div { $($body)* } },
+            $crate::core::ElementTag::Span => ::dioxus::prelude::rsx! { span { $($body)* } },
+            $crate::core::ElementTag::Li => ::dioxus::prelude::rsx! { li { $($body)* } },
+            $crate::core::ElementTag::Ul => ::dioxus::prelude::rsx! { ul { $($body)* } },
+            $crate::core::ElementTag::Ol => ::dioxus::prelude::rsx! { ol { $($body)* } },
+            $crate::core::ElementTag::Table => ::dioxus::prelude::rsx! { table { $($body)* } },
+            $crate::core::ElementTag::Thead => ::dioxus::prelude::rsx! { thead { $($body)* } },
+            $crate::core::ElementTag::Tbody => ::dioxus::prelude::rsx! { tbody { $($body)* } },
+            $crate::core::ElementTag::Tfoot => ::dioxus::prelude::rsx! { tfoot { $($body)* } },
+            $crate::core::ElementTag::Tr => ::dioxus::prelude::rsx! { tr { $($body)* } },
+            $crate::core::ElementTag::Th => ::dioxus::prelude::rsx! { th { $($body)* } },
+            $crate::core::ElementTag::Td => ::dioxus::prelude::rsx! { td { $($body)* } },
+            $crate::core::ElementTag::Section => ::dioxus::prelude::rsx! { section { $($body)* } },
+            $crate::core::ElementTag::Article => ::dioxus::prelude::rsx! { article { $($body)* } },
+            $crate::core::ElementTag::Aside => ::dioxus::prelude::rsx! { aside { $($body)* } },
+            $crate::core::ElementTag::Main => ::dioxus::prelude::rsx! { main { $($body)* } },
+            $crate::core::ElementTag::Nav => ::dioxus::prelude::rsx! { nav { $($body)* } },
+            $crate::core::ElementTag::Header => ::dioxus::prelude::rsx! { header { $($body)* } },
+            $crate::core::ElementTag::Footer => ::dioxus::prelude::rsx! { footer { $($body)* } },
+        }
+    };
+    ($tag:expr, key: $key:expr, { $($body:tt)* }) => {{
+        let dnd_key = $key;
+        match $tag {
+            $crate::core::ElementTag::Div => ::dioxus::prelude::rsx! { div { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Span => ::dioxus::prelude::rsx! { span { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Li => ::dioxus::prelude::rsx! { li { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Ul => ::dioxus::prelude::rsx! { ul { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Ol => ::dioxus::prelude::rsx! { ol { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Table => ::dioxus::prelude::rsx! { table { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Thead => ::dioxus::prelude::rsx! { thead { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Tbody => ::dioxus::prelude::rsx! { tbody { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Tfoot => ::dioxus::prelude::rsx! { tfoot { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Tr => ::dioxus::prelude::rsx! { tr { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Th => ::dioxus::prelude::rsx! { th { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Td => ::dioxus::prelude::rsx! { td { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Section => ::dioxus::prelude::rsx! { section { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Article => ::dioxus::prelude::rsx! { article { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Aside => ::dioxus::prelude::rsx! { aside { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Main => ::dioxus::prelude::rsx! { main { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Nav => ::dioxus::prelude::rsx! { nav { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Header => ::dioxus::prelude::rsx! { header { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Footer => ::dioxus::prelude::rsx! { footer { key: "{dnd_key}", $($body)* } },
+        }
+    }};
+    ($tag:expr, { $($body:tt)* }) => {
+        $crate::core::components::render_element_tag!(@emit $tag, $($body)*)
+    };
+    ($tag:expr, $($body:tt)*) => {
+        $crate::core::components::render_element_tag!(@emit $tag, $($body)*)
+    };
+}
+pub(crate) use render_element_tag;
+
+/// Construct an HTML event listener attribute using `AttributeValue::listener`
+/// so programmatic attribute builders work across both Dioxus `0.8.0-alpha.1`
+/// and newer `0.8` git snapshots where `dioxus::html::events::on*` free
+/// functions were replaced by builder trait methods.
+pub(crate) fn event_attr<Data>(
+    name: &'static str,
+    mut handler: impl FnMut(Event<Data>) + 'static,
+) -> Attribute
+where
+    Data: for<'a> From<&'a dioxus::html::PlatformEventData> + 'static,
+{
+    Attribute::new(
+        name,
+        dioxus::core::AttributeValue::listener(
+            move |evt: Event<dioxus::html::PlatformEventData>| {
+                handler(evt.map(|data| Data::from(data)));
+            },
+        ),
+        None,
+        false,
+    )
+}
 
 #[cfg(test)]
 pub(crate) use delivery::DropDelivery;
@@ -27,18 +119,143 @@ pub(crate) use delivery::{
 };
 pub(crate) use handle::ActivatorContext;
 pub(crate) use overlay::{is_transform_transition, overlay_style};
-pub(crate) use pointer::{pointer_client, primary_press, touch_style, HoldTimer};
+pub(crate) use pointer::{
+    pointer_client, primary_press, primary_press_for, touch_style, CssAnimationTimer, HoldTimer,
+};
 
 /// Z-index for full-viewport pointer-capture fallback shields (below `OVERLAY_Z_INDEX`).
 pub(crate) const CAPTURE_SHIELD_Z_INDEX: u32 = 9998;
 
-pub(crate) fn terminated(style: &str) -> Option<String> {
-    let style = style.trim();
-    match style {
-        "" => None,
-        _ if style.ends_with(';') => Some(style.to_string()),
-        _ => Some(format!("{style};")),
+/// HTML content-model category governing how auxiliary elements (capture shields,
+/// CSS timers, reduced-motion stylesheets) must be wrapped inside an element.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TagContentModel {
+    Flow,
+    Table,
+    TableRow,
+    TableBody,
+    List,
+}
+
+impl ElementTag {
+    #[must_use]
+    pub(crate) const fn content_model(self) -> TagContentModel {
+        match self {
+            Self::Table => TagContentModel::Table,
+            Self::Tr => TagContentModel::TableRow,
+            Self::Thead | Self::Tbody | Self::Tfoot => TagContentModel::TableBody,
+            Self::Ul | Self::Ol => TagContentModel::List,
+            Self::Div
+            | Self::Span
+            | Self::Li
+            | Self::Th
+            | Self::Td
+            | Self::Section
+            | Self::Article
+            | Self::Aside
+            | Self::Main
+            | Self::Nav
+            | Self::Header
+            | Self::Footer => TagContentModel::Flow,
+        }
     }
+}
+
+/// Attribute and listener names owned by [`Draggable`] and composite draggable
+/// wrappers (`SelectableDraggable`, `SortableItem`).
+pub(crate) const DRAGGABLE_PROTECTED_ATTRS: &[&str] = &[
+    "data-dragging",
+    "data-disabled",
+    "onmounted",
+    "onpointerdown",
+    "onpointermove",
+    "onpointerup",
+    "onpointercancel",
+    "onlostpointercapture",
+    "onpointerleave",
+    "onclick",
+    "onfocus",
+    "onblur",
+    "ontouchmove",
+    "oncontextmenu",
+    "aria-roledescription",
+    "onkeydown",
+    "onfocusout",
+];
+
+/// Invariant CSS property names stripped from style-namespace spreads on
+/// draggable hosts so touch/selection ergonomics stay intact.
+pub(crate) const DRAGGABLE_INVARIANT_STYLE_PROPS: &[&str] = &[
+    "touch-action",
+    "user-select",
+    "-webkit-user-select",
+    "-webkit-touch-callout",
+];
+
+/// Update an existing attribute matching `(name, namespace)` in place, or
+/// append `attr` when absent.
+pub(crate) fn set_or_push_attr(attrs: &mut Vec<Attribute>, attr: Attribute) {
+    if let Some(slot) = attrs
+        .iter_mut()
+        .find(|existing| existing.name == attr.name && existing.namespace == attr.namespace)
+    {
+        slot.value = attr.value;
+    } else {
+        attrs.push(attr);
+    }
+}
+
+/// Convert `duration` into CSS milliseconds.
+#[must_use]
+pub(crate) fn duration_ms(d: Duration) -> f64 {
+    d.as_secs_f64() * 1000.0
+}
+
+/// Subscribing read of the active settle generation owned by this window/provider.
+#[must_use]
+pub(crate) fn current_settle_token<T: Clone + 'static>(
+    dnd: &DndContext<T>,
+    membership: Option<JoinedWindow<T>>,
+) -> Option<SettleGeneration> {
+    match membership {
+        Some(joined) => joined.world.settle_token(joined.key),
+        None => dnd.settle_generation(),
+    }
+}
+
+/// Non-subscribing read of the active settle generation owned by this window/provider.
+#[must_use]
+pub(crate) fn peek_settle_token<T: Clone + 'static>(
+    dnd: &DndContext<T>,
+    membership: Option<JoinedWindow<T>>,
+) -> Option<SettleGeneration> {
+    match membership {
+        Some(joined) => joined.world.peek_settle_token(joined.key),
+        None => dnd.settle_generation_peek(),
+    }
+}
+
+/// Measure `mounted` and retarget the active settle glide if `expected` still matches.
+pub(crate) fn retarget_settle_node<T: Clone + 'static>(
+    mut dnd: DndContext<T>,
+    membership: Option<JoinedWindow<T>>,
+    expected: SettleGeneration,
+    mounted: Rc<MountedData>,
+) {
+    // Sync path on web avoids a frame-0 glide toward zone center before retargeting.
+    if let Some(rect) = crate::core::platform::client_rect(&mounted) {
+        if peek_settle_token(&dnd, membership) == Some(expected) {
+            dnd.retarget_settle(rect);
+        }
+        return;
+    }
+    spawn(async move {
+        if let Ok(r) = mounted.get_client_rect().await {
+            if peek_settle_token(&dnd, membership) == Some(expected) {
+                dnd.retarget_settle(Rect::from(r));
+            }
+        }
+    });
 }
 
 fn push_terminated_style(out: &mut String, style: &str) {

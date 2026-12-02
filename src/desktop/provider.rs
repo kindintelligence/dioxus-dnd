@@ -3,7 +3,7 @@
 use dioxus::prelude::*;
 
 use crate::core::world::WorldMembership;
-use crate::core::{Direction, DndProvider, DndWorld, ReleasePolicy};
+use crate::core::{Direction, DndEvent, DndPayload, DndProvider, DndWorld, ReleasePolicy};
 
 use super::{use_window_geometry_feed, DragBridge};
 
@@ -14,7 +14,7 @@ use super::{use_window_geometry_feed, DragBridge};
 /// in context (create with [`crate::core::use_dnd_world`] and seed siblings
 /// with [`DndWorld::vdom`]) or if nested under another `DndProvider<T>`.
 #[component]
-pub fn MultiWindowProvider<T: Clone + PartialEq + 'static>(
+pub fn MultiWindowProvider<T: DndPayload>(
     /// Layout direction forwarded to [`DndProvider`].
     #[props(default)]
     dir: Direction,
@@ -22,6 +22,9 @@ pub fn MultiWindowProvider<T: Clone + PartialEq + 'static>(
     /// to [`DndProvider`].
     #[props(default)]
     release: ReleasePolicy<T>,
+    /// Optional drag lifecycle observer forwarded to [`DndProvider`].
+    #[props(default)]
+    on_event: Option<EventHandler<DndEvent<T>>>,
     children: Element,
 ) -> Element {
     use_window_geometry_feed();
@@ -40,7 +43,7 @@ pub fn MultiWindowProvider<T: Clone + PartialEq + 'static>(
     });
 
     rsx! {
-        DndProvider::<T> { dir, release,
+        DndProvider::<T> { dir, release, on_event,
             DragBridge::<T> {}
             {children}
         }
@@ -123,6 +126,16 @@ mod tests {
             MultiWindowProvider::<String> {
                 dir: Direction::Rtl,
                 release: ReleasePolicy::default().with_recovery_radius(0.0),
+                div {}
+            }
+        }
+    }
+
+    #[allow(dead_code)]
+    fn multi_window_provider_accepts_on_event() -> Element {
+        rsx! {
+            MultiWindowProvider::<String> {
+                on_event: move |_evt: DndEvent<String>| {},
                 div {}
             }
         }

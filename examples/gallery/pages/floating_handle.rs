@@ -45,7 +45,10 @@ DndProvider::<Card> {
         span { "{card.title}" }
         NoDrag { button { onclick: move |_| toggle_pin(), "Pin" } }
     }
-    DragOverlay::<Card> { match_source: true, FloatingCard {} }
+    DragOverlay::<Card> {
+        match_source: true,
+        render: move |card: Card| rsx! { CardFace { card } },
+    }
 }
 
 // 2. Calm handle-only reorder (floats with handle, no live-preview shifting)
@@ -105,7 +108,7 @@ fn FloatingHandleDemo() -> Element {
             div { class: "{PANEL} p-3",
                 div { class: "mb-2.5 flex flex-wrap items-center justify-between gap-2",
                     p { class: "text-[11.5px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400",
-                        "ActivationPolicy"
+                        "Activation policy"
                     }
                     div { class: SEG_TRACK,
                         button {
@@ -191,17 +194,26 @@ fn FloatingHandleDemo() -> Element {
                     DragOverlay::<Card> {
                         match_source: true,
                         class: GHOST,
-                        FloatingCardGhost {}
+                        render: move |card: Card| rsx! {
+                            span { class: "grid h-6 w-6 shrink-0 place-items-center text-zinc-500 dark:text-zinc-400",
+                                GripIcon {}
+                            }
+                            span { class: "h-6 w-1 shrink-0 rounded-[2px] {swatch(card.id)}" }
+                            div { class: "min-w-0 flex-1",
+                                div { class: "truncate font-medium", "{card.title}" }
+                                div { class: "truncate text-[11px] text-zinc-500 dark:text-zinc-400", "{card.sub}" }
+                            }
+                        },
                     }
                 }
             }
 
             div { class: "{PANEL} p-3",
-                div { class: "mb-2.5 flex items-center justify-between",
+                div { class: "mb-2.5 flex flex-wrap items-center justify-between gap-2",
                     p { class: "text-[11.5px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400",
                         "Handle float · quiet drop"
                     }
-                    code { class: "text-[10.5px] text-zinc-400 dark:text-zinc-500", "live_preview: false" }
+                    code { class: "shrink-0 text-[10.5px] text-zinc-400 dark:text-zinc-500", "live_preview: false" }
                 }
                 SortableList {
                     len: calm_rows.read().len(),
@@ -226,23 +238,6 @@ fn FloatingHandleDemo() -> Element {
                         }
                     },
                 }
-            }
-        }
-    }
-}
-
-#[component]
-fn FloatingCardGhost() -> Element {
-    let dnd = use_dnd::<Card>();
-    rsx! {
-        if let Some(card) = dnd.payload() {
-            span { class: "grid h-6 w-6 shrink-0 place-items-center text-zinc-500 dark:text-zinc-400",
-                GripIcon {}
-            }
-            span { class: "h-6 w-1 shrink-0 rounded-[2px] {swatch(card.id)}" }
-            div { class: "min-w-0 flex-1",
-                div { class: "truncate font-medium", "{card.title}" }
-                div { class: "truncate text-[11px] text-zinc-500 dark:text-zinc-400", "{card.sub}" }
             }
         }
     }

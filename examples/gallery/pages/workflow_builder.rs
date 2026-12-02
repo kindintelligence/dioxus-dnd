@@ -30,6 +30,8 @@ pub fn WorkflowBuilderPage() -> Element {
                     ("CanvasKeyboardPlacement", "Center | Origin | Fixed(Point)", "Controls where keyboard drops land on the canvas."),
                     ("canvas_world_position", "fn(pointer, grab, viewport, snap, bounds)", "Drives 60fps live node positions and SVG bezier connector curves mid-drag."),
                     ("DragOverlay<T>", "component", "Renders a lifted node preview when dragging new step templates from the sidebar palette."),
+                    ("use_dnd_model", "fn(|| M) -> M", "Allocates a copyable Signal/Store model inside a process-lived DndScope and provides it in context."),
+                    ("DndScope", "DndScope::new().with(|| ...)", "Explicit lifetime owner for Dioxus signals and stores shared outside a single component or window scope."),
                 ],
             }
         }
@@ -42,7 +44,20 @@ enum WorkflowDrag {
     NewNode(NodeKind),
 }
 
-// Smooth 1:1 mid-drag tracking (pass snap: None while dragging), then snap cleanly on drop.
+// Allocate shared model signals once at the app root inside a process-lived DndScope.
+fn App() -> Element {
+    let _ = use_dnd_model(|| WorkflowState {
+        nodes: Signal::new(initial_nodes()),
+        edges: Signal::new(initial_edges()),
+        selected: Signal::new(Some(2)),
+        next_id: Signal::new(5),
+        name: Signal::new("Customer Triage".into()),
+    });
+    rsx! { WorkflowCanvas {} }
+}
+
+// Consume anywhere without remount churn; snap cleanly to 16px on drop.
+let mut state = use_context::<WorkflowState>();
 CanvasDropZone::<WorkflowDrag> {
     viewport,
     snap: snap_on().then(|| SnapGrid::new(16.0)),
@@ -54,7 +69,7 @@ CanvasDropZone::<WorkflowDrag> {
     WorkflowCanvasPlane { state, viewport, running }
 }"#;
 
-const CANVAS_ZONE: ZoneId = ZoneId(7900);
+const CANVAS_ZONE: ZoneId = ZoneId::new(7900);
 const NODE_W: f64 = 132.0;
 const NODE_H: f64 = 96.0;
 const GRID_STEP: f64 = 16.0;
@@ -178,17 +193,20 @@ struct WorkflowState {
     name: Signal<String>,
 }
 
-impl WorkflowState {
-    fn use_init() -> Self {
-        Self {
-            nodes: use_signal(initial_nodes),
-            edges: use_signal(initial_edges),
-            selected: use_signal(|| Some(2u32)),
-            next_id: use_signal(|| 5u32),
-            name: use_signal(|| "Customer Triage".to_string()),
-        }
-    }
+/// Provide the process-lived workflow graph model once at the gallery root so
+/// edits survive route changes and `Preview <-> Code` tab switches without
+/// allocating new `DndScope` owners on component remount.
+pub fn provide_workflow_model() {
+    let _ = use_dnd_model(|| WorkflowState {
+        nodes: Signal::new(initial_nodes()),
+        edges: Signal::new(initial_edges()),
+        selected: Signal::new(Some(2u32)),
+        next_id: Signal::new(5u32),
+        name: Signal::new("Customer Triage".to_string()),
+    });
+}
 
+impl WorkflowState {
     fn reset(&mut self) {
         self.nodes.set(initial_nodes());
         self.edges.set(initial_edges());
@@ -458,8 +476,9 @@ fn NodeGlyph(kind: NodeKind, #[props(default)] small: bool) -> Element {
 
 #[component]
 fn WorkflowBuilderDemo() -> Element {
-    let mut state = WorkflowState::use_init();
+    let mut state = use_context::<WorkflowState>();
     let mut zoom = use_signal(|| 1.0_f64);
+    let mut fit_zoom = use_signal(|| 1.0_f64);
     let snap_on = use_signal(|| true);
     let mut panel_tab = use_signal(|| InspectorTab::Properties);
     let mut running = use_signal(|| false);
@@ -481,12 +500,26 @@ fn WorkflowBuilderDemo() -> Element {
                         running,
                         on_reset: move |_| {
                             state.reset();
-                            zoom.set(1.0);
+                            zoom.set(fit_zoom());
                             running.set(false);
                         },
                     }
 
-                    div { class: "relative h-[416px] overflow-hidden",
+                    div {
+                        class: "relative h-[416px] overflow-hidden",
+                        onmounted: move |evt| {
+                            let data = evt.data();
+                            spawn(async move {
+                                if let Ok(r) = data.get_client_rect().await {
+                                    let w = Rect::from(r).width;
+                                    if w > 0.0 {
+                                        let next_fit = ((w - 16.0) / 620.0).clamp(0.45, 1.0);
+                                        fit_zoom.set(next_fit);
+                                        zoom.set(next_fit);
+                                    }
+                                }
+                            });
+                        },
                         CanvasDropZone::<WorkflowDrag> {
                             id: CANVAS_ZONE,
                             label: "Workflow canvas",
@@ -514,7 +547,7 @@ fn WorkflowBuilderDemo() -> Element {
                                 }
                             }
                         }
-                        WorkflowZoomDock { zoom }
+                        WorkflowZoomDock { zoom, fit_zoom }
                         div { class: "pointer-events-none absolute bottom-3 right-3.5 z-10 font-mono text-[10.5px] tabular-nums text-zinc-400/80 dark:text-zinc-600",
                             {format!("{}%", (zoom() * 100.0).round() as i32)}
                         }
@@ -566,7 +599,22 @@ fn WorkflowBuilderDemo() -> Element {
 
             DragOverlay::<WorkflowDrag> {
                 class: "pointer-events-none",
-                WorkflowPaletteGhost {}
+                render: move |drag: WorkflowDrag| match drag {
+                    WorkflowDrag::NewNode(kind) => rsx! {
+                        div {
+                            style: "width: {NODE_W}px; height: {NODE_H}px;",
+                            class: "flex flex-col items-center justify-center rounded-xl border border-zinc-900 bg-white px-3 text-center shadow-[0_16px_36px_-8px_rgba(9,9,11,0.22)] dark:border-zinc-200 dark:bg-[#151519] dark:shadow-[0_18px_40px_-8px_rgba(0,0,0,0.9)]",
+                            NodeGlyph { kind }
+                            div { class: "mt-2.5 text-[12px] font-semibold tracking-[-0.01em] text-zinc-900 dark:text-zinc-100",
+                                "{kind.default_title()}"
+                            }
+                            div { class: "mt-0.5 text-[10.5px] text-zinc-400 dark:text-zinc-500",
+                                "{kind.subtitle()}"
+                            }
+                        }
+                    },
+                    WorkflowDrag::MoveNode(_) => rsx! {},
+                },
             }
         }
     }
@@ -683,7 +731,7 @@ fn WorkflowToolbar(
 }
 
 #[component]
-fn WorkflowZoomDock(mut zoom: Signal<f64>) -> Element {
+fn WorkflowZoomDock(mut zoom: Signal<f64>, fit_zoom: Signal<f64>) -> Element {
     const BTN: &str = "grid h-7 w-7 place-items-center text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-950 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100";
     rsx! {
         div { class: "absolute bottom-3 left-3 z-20 flex flex-col overflow-hidden rounded-lg border border-zinc-200/90 bg-white/95 shadow-2xs backdrop-blur-sm divide-y divide-zinc-100 dark:border-zinc-800/90 dark:bg-[#111114]/95 dark:divide-zinc-800/80",
@@ -710,7 +758,7 @@ fn WorkflowZoomDock(mut zoom: Signal<f64>) -> Element {
                 r#type: "button",
                 aria_label: "Zoom out",
                 title: "Zoom out",
-                onclick: move |_| zoom.set((zoom() - 0.1).max(0.7)),
+                onclick: move |_| zoom.set((zoom() - 0.1).max(0.45)),
                 class: BTN,
                 svg {
                     class: "h-3.5 w-3.5",
@@ -726,9 +774,9 @@ fn WorkflowZoomDock(mut zoom: Signal<f64>) -> Element {
             }
             button {
                 r#type: "button",
-                aria_label: "Reset zoom",
-                title: "Reset zoom (100%)",
-                onclick: move |_| zoom.set(1.0),
+                aria_label: "Fit zoom",
+                title: "Fit graph to canvas",
+                onclick: move |_| zoom.set(fit_zoom()),
                 class: BTN,
                 svg {
                     class: "h-3.5 w-3.5",
@@ -1204,27 +1252,6 @@ fn WorkflowJsonPanel(state: WorkflowState) -> Element {
     rsx! {
         pre { class: "overflow-x-auto rounded-lg border border-zinc-200/80 bg-zinc-50 p-3 font-mono text-[10.5px] leading-relaxed text-zinc-700 dark:border-zinc-800 dark:bg-[#111114] dark:text-zinc-300",
             "{json}"
-        }
-    }
-}
-
-#[component]
-fn WorkflowPaletteGhost() -> Element {
-    let dnd = use_dnd::<WorkflowDrag>();
-    let Some(WorkflowDrag::NewNode(kind)) = dnd.payload() else {
-        return rsx! {};
-    };
-    rsx! {
-        div {
-            style: "width: {NODE_W}px; height: {NODE_H}px;",
-            class: "flex flex-col items-center justify-center rounded-xl border border-zinc-900 bg-white px-3 text-center shadow-[0_16px_36px_-8px_rgba(9,9,11,0.22)] dark:border-zinc-200 dark:bg-[#151519] dark:shadow-[0_18px_40px_-8px_rgba(0,0,0,0.9)]",
-            NodeGlyph { kind }
-            div { class: "mt-2.5 text-[12px] font-semibold tracking-[-0.01em] text-zinc-900 dark:text-zinc-100",
-                "{kind.default_title()}"
-            }
-            div { class: "mt-0.5 text-[10.5px] text-zinc-400 dark:text-zinc-500",
-                "{kind.subtitle()}"
-            }
         }
     }
 }

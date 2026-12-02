@@ -8,114 +8,145 @@
 - **License**: MIT
 - **One-stop import**: `use dioxus_dnd::prelude::*;` (test helpers: `use dioxus_dnd::test::*;`; lower-level desktop glue: `use dioxus_dnd::desktop::*;`)
 - **Feature flags** (all off by default):
-  - `web`: Native browser pointer capture (`web-sys`), synchronous `FlipItem`/`SettleSlot` DOM measurements, and Escape/blur pointer-drag cancellation. Recommended for web builds.
+  - `web`: Native browser pointer capture (`web-sys`), synchronous `FlipItem`/`SettleSlot`/`SortableItem` DOM measurements, and Escape/blur pointer-drag cancellation. Recommended for web builds.
   - `serde`: Typed JSON `DataTransfer` interop across separate apps (`TypedDragSource`, `TypedDropZone`, `external::typed`, `TypedPayloadError`).
   - `desktop`: Multi-window desktop glue (`MultiWindowProvider`, `use_window_geometry_feed`, `DragBridge`) via `dioxus-desktop`.
 
+## Primitive Chooser & Agent Pitfalls
+
+### Choosing a Sortable Primitive
+
+- **Pick `SortableList` / `SortableGrid`** when you have a single flat list or 2D grid, index-based state (`len`, `render: usize -> Element`, `SortEvent` with `apply_sort` / `apply_swap`), want built-in slide preview with zero provider setup, and do **not** need built-in keyboard DnD (pair with `ReorderButtons` for WCAG 2.5.7 no-drag reordering).
+- **Pick `SortableCollection` / `SortableGroup` inside `SortableProvider<K>`** when items have stable IDs (`K: SortableKey`) or you need any of: Kanban / cross-group moves (`apply_group_reorder` / `apply_group_reorder_by`), inherited WIP `accepts`, built-in keyboard DnD, multi-window desktop drags, opt-in `live_preview` (`transition`), multi-select `selection` (`apply_multi_reorder*`), or automatic drop-settle (`SortableOverlay` + single-element `SortableItem` settle with zero manual `SettleSlot` wiring).
+- **Pick `DndProvider<T>` + `Draggable<T>` + `DropZone<T>`** for arbitrary source-to-target drags, `CanvasDropZone<T>`, `TreeNodeTarget<T>`, `BridgeDropZone<A, B>`, or custom semantic markup via `as_tag: ElementTag` or headless hooks (`use_drop_zone_attrs` / `use_draggable_attrs`).
+
+### High-Frequency Agent & Developer Pitfalls
+
+1. **Do NOT call `use_dnd::<T>()` in the same component that renders `DndProvider::<T>`.** Dioxus hooks execute before RSX is returned, so context does not exist yet in the parent component. Call `use_dnd::<T>()` in a child component, or avoid a child component entirely by using `DragOverlay { render: move |p: T| ... }` / `render_snapshot` and `DndProvider { on_event: move |ev: DndEvent<T>| ... }`.
+2. **Do NOT call `use_dnd::<K>()` inside `SortableProvider::<K>`.** `SortableProvider<K>` wraps `DndProvider<SortablePayload<K>>`, not `DndProvider<K>`. Use `use_sortable_dnd::<K>()` (or `try_use_sortable_dnd::<K>()`), `SortableOverlay::<K>`, `SortableLiveRegion::<K>`, or `SortableProvider::<K> { live_region: true }`.
+3. **Include `p.group == col` in `SortableGroup::accepts` for WIP limits.** `accepts` is inherited by every nested `SortableItem` in the column; without `p.group == col`, reordering items *within* a full column stops working once the column reaches its cap.
+4. **Never match `[data-over="false"]` (or any `="false"`) in CSS/Tailwind.** Every state `data-*` attribute is presence-only: present (`="true"` or its value) while active and omitted when inactive. Style with `[data-over]` / `data-over:...` and `[data-rejected]` / `data-rejected:...`.
+
 ## Core Mental Model
 
-1. **In-memory typed context (`DndProvider<T>`)**: Payloads of any `T: Clone + PartialEq + 'static` (including live signals) stay in Rust memory via a `Store<DragState<T>>` with per-field reactive lenses. Zero JS or `DataTransfer` serialization for in-app drags.
-2. **Source -> Target -> Outcome**: `Draggable<T>` starts a gesture -> `ZoneRegistry<T>` tracks mounted `DropZone<T>` rects -> release runs `ReleasePolicy<T>` (collision detector + 48px default recovery radius + `DropEffects` negotiation) -> `DropZone::on_drop` receives `DropOutcome<T>` (`payload`, `from`, `to`, `effect`, `mode`, `client`, `element`, `grab`, `edge`) -> `Draggable::on_drag_end` fires once with `DragCompletion`.
-3. **Unified pointer, touch, and keyboard input**: Pointer events drive mouse, touch, and pen (`DragMode::Pointer(PointerKind)`). `TouchSense::Auto` (default) keeps vertical scroll (`touch-action: pan-y`) and promotes on 250ms hold or sideways pull. Every `Draggable` supports keyboard drags (`Space`/`Enter` pick up and drop, arrows navigate spatially, `Right`/`Left` descend/ascend nested `ParentZone`s mirrored under `Direction::Rtl`, `Escape` cancels, focus restores after remount). Pair with `LiveRegion<T>` and `DndStrings`.
-4. **Floating ghost and drop-settle (`DragOverlay<T>`)**: Renders pinned to the pointer during pointer drags (skipped for keyboard). Passing `settle: SettleConfig::default()` glides the ghost into the receiving zone (or a newly landed `SettleSlot<T> { active: true }`) before clearing `payload()`.
+1. **In-memory typed context (`DndProvider<T>`)**: Payloads implementing `DndPayload` (blanket-implemented for `T: Clone + PartialEq + 'static`, including live signals) stay in Rust memory via a `Store<DragState<T>>` with per-field reactive lenses. Zero JS or `DataTransfer` serialization for in-app drags.
+2. **Source -> Target -> Outcome**: `Draggable<T>` starts a gesture -> `ZoneRegistry<T>` tracks mounted `DropZone<T>` rects -> release runs `ReleasePolicy<T>` (collision detector + `priority` + 48px default recovery radius + `DropEffects` negotiation) -> `DropZone::on_drop` receives `DropOutcome<T>` (`payload`, `from`, `to`, `effect`, `mode`, `client`, `element`, `grab`, `edge`) -> `Draggable::on_drag_end` fires once with `DragCompletion`.
+3. **Unified pointer, touch, and keyboard input**: Pointer events drive mouse, touch, and pen (`DragMode::Pointer(PointerKind)`). `TouchSense::Auto` (default) keeps vertical scroll (`touch-action: pan-y`) and promotes on 250ms hold or sideways pull. Every `Draggable` supports keyboard drags (`Space`/`Enter` pick up and drop, arrows navigate spatially, `Right`/`Left` descend/ascend nested `ParentZone`s mirrored under `Direction::Rtl`, `Escape` cancels, focus restores after remount). Pair with `LiveRegion<T>` (or `SortableProvider { live_region: true }`) and `DndStrings`.
+4. **Floating ghost and drop-settle (`DragOverlay<T>` / `SortableOverlay<K>`)**: Renders pinned to the pointer during pointer drags (skipped for keyboard), optionally constrained by `modifiers: Vec<DragModifier>`. Supply content via `render`, `render_snapshot`, or `children`. Passing `settle: SettleConfig::default()` glides the ghost into the receiving zone (or a newly landed `SettleSlot<T> { active: true }` / automatic `SortableItem<K>`) before clearing `payload()`, emitting `data-settling="true"` on both ghost and landing slot.
 5. **Multi-window desktop (`DndWorld<T>` + `MultiWindowProvider<T>`)**: Create one process-lived `DndWorld<T>` with `use_dnd_world::<T>()`, create shared state with `use_dnd_model(...)`, seed sibling windows via `world.vdom(root).with_root_context(model)`, and wrap each window in `MultiWindowProvider<T>` (which installs `use_window_geometry_feed` above `DndProvider<T>` and `DragBridge<T>` inside).
-6. **Headless styling contract**: Components ship no visual CSS, forward `class`/`style`/attributes (protecting behavior-critical styles and event handlers), and expose presence-based `data-*` attributes (present as `"true"` or value when active, absent otherwise): `data-dragging`, `data-disabled`, `data-active`, `data-over`, `data-edge` (`"top" | "right" | "bottom" | "left"`), `data-drop-target`, `data-intent` (`"before" | "after" | "into"`), `data-selected`, `data-settling`, `data-no-drag`, `data-dnd-motion`.
+6. **Headless styling & semantic HTML contract**: Components ship no visual CSS, support semantic elements via `as_tag: ElementTag` / `item_tag: ElementTag` (or zero-wrapper headless hooks `use_drop_zone_attrs` / `use_draggable_attrs`), forward `class`/`style`/attributes (protecting behavior-critical styles and event handlers), and expose presence-based `data-*` attributes (present as `"true"` or value when active, absent otherwise): `data-dragging`, `data-disabled`, `data-active`, `data-over`, `data-rejected`, `data-edge` (`"top" | "right" | "bottom" | "left"`), `data-drop-target`, `data-intent` (`"before" | "after" | "into"`), `data-target-depth` (`"<n>"`), `data-selected`, `data-settling`, `data-no-drag`, `data-sortable-group`, `data-sortable-item`, `data-reorder` (`"up" | "down"`), `data-dnd-handle`, `data-sort-handle`, `data-sort-content`, `data-sort-overlay`, `data-mode` (`"insert" | "swap"`), `data-dnd-motion`.
 
 ## Module & Type Reference
 
 ### `core` (`dioxus_dnd::core`)
 
 - **Components**:
-  - `DndProvider<T> { dir: Direction, release: ReleasePolicy<T>, children }`
-  - `Draggable<T> { payload: T, drag_id: Option<DragId>, zone: Option<ZoneId>, effect: DropEffect, disabled: bool, activation: ActivationPolicy, touch: TouchSense, label: Option<String>, on_drag_start: Option<EventHandler<()>>, on_drag_end: Option<EventHandler<DragCompletion>>, ..div }`
-  - `DropZone<T> { id: Option<ZoneId>, label: Option<String>, accepts: Option<Callback<T, bool>>, accepts_query: Option<Callback<DropQuery<T>, bool>>, allowed_effects: DropEffects, edge: Option<EdgeSet>, on_drop: EventHandler<DropOutcome<T>>, ..div }`
-  - `DragOverlay<T> { settle: Option<SettleConfig> (into), match_source: bool, ..div }`
-  - `SettleSlot<T> { active: bool, ..div }`
-  - `DragHandle { label: String ("Drag"), disabled: bool, ..button }` / `NoDrag { ..span }`
-  - `BridgeDropZone<A, B> { id, label, accepts_a, accepts_b, on_drop_a, on_drop_b, ..div }` and `bridge_drop_zone!(pub Name { (Ty, accepts_ty, on_drop_ty), ... })`
+  - `DndProvider<T: DndPayload> { dir: Direction, release: ReleasePolicy<T>, on_event: Option<EventHandler<DndEvent<T>>>, children }` (`on_event` has zero monitor overhead when `None`)
+  - `Draggable<T: DndPayload> { payload: T, drag_id: Option<DragId>, zone: Option<ZoneId>, effect: DropEffect, disabled: bool, activation: ActivationPolicy, touch: TouchSense, label: Option<String>, as_tag: ElementTag (Div), on_drag_start: Option<EventHandler<()>>, on_drag_end: Option<EventHandler<DragCompletion>>, ..div }` (only `Div` and `Span` default to `role="button"`; landmark, sectioning, list, and table tags preserve their native ARIA roles)
+  - `DropZone<T: DndPayload> { id: Option<ZoneId>, label: Option<String>, accepts: Option<Callback<T, bool>>, accepts_query: Option<Callback<DropQuery<T>, bool>>, allowed_effects: DropEffects, edge: Option<EdgeSet>, priority: i32 (0), as_tag: ElementTag (Div), on_drop: EventHandler<DropOutcome<T>>, ..div }` (emits `data-active`, `data-over`, `data-rejected`, `data-edge`)
+  - `DragOverlay<T: DndPayload> { settle: Option<SettleConfig> (into), match_source: bool, render: Option<Callback<T, Element>>, render_snapshot: Option<Callback<DragSnapshot<T>, Element>>, modifiers: Vec<DragModifier>, ..div, children (default) }` (precedence: `render_snapshot` -> `render` -> `children`; auto-populates `ModifierCtx` `origin`, `element`, `container`, and `viewport` in DPI-scaled CSS px with `origin`/`container` gated to the origin window; emits `data-settling="true"` while settling)
+  - `SettleSlot<T: DndPayload> { active: bool, as_tag: ElementTag (Div), ..div }` (emits `data-settling="true"` while hidden/settling)
+  - `DragHandle { label: String ("Drag"), disabled: bool, ..button }` / `NoDrag { ..span }` (emits `data-no-drag="true"`)
+  - `BridgeDropZone<A, B> { id, label, priority: i32 (0), as_tag: ElementTag (Div), accepts_a, accepts_b, on_drop_a, on_drop_b, ..div }` (emits `data-active`, `data-over`, `data-rejected`), `bridge_drop_zone!(pub Name { (Ty, accepts_ty, on_drop_ty), ... })` (same `id`, `label`, `priority`, `as_tag`, and `data-rejected`), `BridgeGeometry` (`default()`, `mount_and_measure(Rc<MountedData>)`, `set_mounted`, `set_rect_if_present`), `BridgeWorld { active: bool, over: bool, rejected: bool }`
+- **Headless attribute hooks** (zero wrapper element; spread `..zone.attrs()` or `..drag.attrs()` onto any element):
+  - `use_drop_zone_attrs::<T>(DropZoneOptions<T>) -> DropZoneAttrs`
+  - `DropZoneOptions<T>` (`#[non_exhaustive]`): `DropZoneOptions::new(on_drop)` + `.with_id()`, `.with_label()`, `.with_accepts()`, `.with_accepts_query()`, `.with_allowed_effects()`, `.with_edge()`, `.with_priority()`
+  - `DropZoneAttrs`: fields `zone_id: ZoneId`, `active: bool`, `over: bool`, `rejected: bool`, `edge: Option<Edge>`; methods `attrs() -> Vec<Attribute>`, `data_attrs() -> Vec<Attribute>`, `on_mounted(Rc<MountedData>)`
+  - `use_draggable_attrs::<T>(DraggableOptions<T>) -> DraggableAttrs`
+  - `DraggableOptions<T>` (`#[non_exhaustive]`): `DraggableOptions::new(payload)` + `.with_drag_id()`, `.with_zone()`, `.with_effect()`, `.with_disabled()`, `.with_activation()`, `.with_touch()`, `.with_label()`, `.with_as_tag(ElementTag)`, `.with_tabindex(i64)`, `.with_role(impl Into<Option<&'static str>>)` (`None` suppresses default `role="button"`), `.with_on_click(impl Into<Option<Callback<MouseEvent>>>)`, `.with_on_drag_start()`, `.with_on_drag_end()`
+  - `DraggableAttrs`: fields `drag_id: DragId`, `dragging: bool`, `disabled: bool`; methods `attrs() -> Vec<Attribute>`, `merge_with_drop_zone(&DropZoneAttrs) -> Vec<Attribute>` (returns sorted combined attributes + chained `onmounted`), `base_style() -> &'static str`, `attrs_without_mounted_or_style() -> Vec<Attribute>`, `aux() -> Element`, `aux_for_tag(ElementTag) -> Element` (capture shield + hold timers safe for `<tr>`/`<li>`), `on_mounted(Rc<MountedData>)` (note: when manually composing attribute spreads for Dioxus, sort the final `Vec<Attribute>` by `(a.name, a.namespace)`)
 - **Hooks & helpers**: `use_dnd_provider::<T>()`, `use_dnd::<T>()`, `try_use_dnd::<T>()`, `use_zone_registry::<T>()`, `try_use_zone_registry::<T>()`, `use_zone_id()`, `use_rect_refresh()`, `try_use_rect_refresh()`, `use_dnd_monitor::<T>(handler)`, `use_dnd_strings()`, `use_dnd_world::<T>()`, `use_joined_window::<T>()`, `use_dnd_model(init)`, `use_bridge_world::<T>(...)`, `client_point(&DragEvent)`, `element_point(&DragEvent)`.
 - **State & context**:
-  - `DndContext<T>` (`Copy`): reads `dragging()`, `payload()`, `drag_id()`, `has_explicit_drag_id()`, `drag_session_id() -> Option<DragSessionId>`, `over()`, `source()`, `pointer()`, `grab()`, `source_rect()`, `effect()`, `mode()`, `pointer_kind() -> Option<PointerKind>`, `settling() -> Option<Rect>`, `settle_generation() -> Option<SettleGeneration>`, `announcement()`, `snapshot() -> Option<DragSnapshot<T>>`; mutations `start(...)`, `start_with_id(DragId, DragStart<T>)`, `update_pointer(Point)`, `enter(ZoneId)`, `leave(ZoneId)`, `take()`, `take_settling(Rect)`, `retarget_settle(Rect)`, `finish_settle()`, `finish_settle_generation(SettleGeneration) -> bool`, `cancel()`, `cancel_with_reason(CancelReason)`, `set_pointer_kind(PointerKind)`, `set_source_rect(Option<Rect>)`, `request_refocus(T)`, `claim_refocus(&T) -> bool`, `announce(impl Into<String>)`.
+  - `DndContext<T>` (`Copy`): reads `dragging()`, `payload()`, `drag_id()`, `has_explicit_drag_id()`, `drag_session_id() -> Option<DragSessionId>`, `over()`, `rejected_over() -> Vec<ZoneId>`, `is_rejected_over(ZoneId) -> bool`, `source()`, `pointer()`, `grab()`, `source_rect()`, `effect()`, `mode()`, `pointer_kind() -> Option<PointerKind>`, `settling() -> Option<Rect>`, `settle_generation() -> Option<SettleGeneration>`, `announcement()`, `snapshot() -> Option<DragSnapshot<T>>`; mutations `start(...)`, `start_with_id(DragId, DragStart<T>)`, `update_pointer(Point)`, `enter(ZoneId)`, `leave(ZoneId)`, `take()`, `take_settling(Rect)`, `retarget_settle(Rect)`, `finish_settle()`, `finish_settle_generation(SettleGeneration) -> bool`, `cancel()`, `cancel_with_reason(CancelReason)`, `set_pointer_kind(PointerKind)`, `set_source_rect(Option<Rect>)`, `request_refocus(T)`, `claim_refocus(&T) -> bool`, `announce(impl Into<String>)`.
   - `DragStart<T>` (`#[non_exhaustive]`): `DragStart::new(payload, pointer)` + `.with_source()`, `.with_grab()`, `.with_effect()`, `.with_mode()`, `.with_pointer_kind()`, `.with_source_rect()`.
   - `DragState<T>` (`#[non_exhaustive]`, `Store`, `Default`): fields `payload`, `source`, `over`, `pointer`, `grab`, `effect`, `mode`, `source_rect`, `refocus`, `settle`.
 - **Registry (`ZoneRegistry<T>`, `ZoneRecord<T>`, `ZoneRegistration`, `RectRefresh`)**:
-  - `ZoneRecord::new(id, on_drop)` (`#[non_exhaustive]`).
+  - `ZoneRecord::new(id, on_drop)` (`#[non_exhaustive]`): fields `id`, `parent`, `label`, `on_drop`, `accepts`, `priority: i32` (default `0`, higher wins), `mounted`, `rect`; `ZoneRegistration::zone_id() -> ZoneId` (`const fn`).
   - `register(record) -> ZoneRegistration`, `unregister(id)`, `unregister_registration(reg)`, `set_mounted(reg, mounted)`, `set_rect_if_present(reg, rect)`, `set_rect(id, rect)`, `sync_label(id, label)`, `release_policy()`, `set_release_policy(policy)`, `direction()`, `set_direction(dir)`, `get(id)`, `cached_rect(id)`, `mounted_handle(id)`, `records()`, `contains(id)`, `parent_of(id)`, `ascend(id)`, `acceptable_query(&query)`, `step_zone_query(current, &query, step: Step)`, `children_of_query(parent, &query)`, `step_sibling_query(current, &query, step: Step)`, `first_child_query(id, &query)`, `hit_test(point)`, `resolve(&query, point, active_rect, max_distance) -> Option<(ZoneId, DropEffect)>`, `resolve_hover(&query, point, active_rect, current) -> Option<(ZoneId, DropEffect)>`, `refresh_rects()`, `measure_all().await`.
 - **Activation, collision, effects, modifiers, viewport, monitor**:
   - `ActivationPolicy` (`Surface(ActivationConstraint)`, `Handle(ActivationConstraint)`, `Manual`; shorthands `distance(f64)`, `delay(Duration, f64)`). `ActivationConstraint` (`Distance(f64)`, `Delay { duration: Duration, tolerance: f64 }`, `Either(Vec<ActivationConstraint>)`).
-  - `ReleasePolicy<T>` (`strategy(CollisionStrategy)`, `with_recovery_radius(f64)`, `with_collision(CollisionDetector<T>)`, `with_retention(HoverRetention)`). `CollisionStrategy` (`PointerWithin`, `ClosestCenter`, `ClosestCorners`, `RectIntersection`). `CollisionDetector<T>` (`BuiltIn(CollisionStrategy)`, `Fn(fn(CollisionRequest<T>) -> Vec<Collision>)`, `Custom(Callback<CollisionRequest<T>, Vec<Collision>>)`). `HoverRetention` (`Exact`, `Sticky`).
-  - `DropEffect` (`Move`, `Copy`, `Link`, `None`), `DropEffects` (`EMPTY`, `MOVE`, `COPY`, `LINK`, `STANDARD`, `ALL`; `|`, `&`, `!`, `From<DropEffect>`, `FromIterator<DropEffect>`, `negotiate(DropEffect)`), `DropQuery<T>` (`DropQuery::new(payload)`), `effective_effect(base, modifiers)`.
+  - `ReleasePolicy<T>` (`const fn` `strategy(CollisionStrategy)`, `with_recovery_radius(f64)`, `with_retention(HoverRetention)`; `first_match(impl Into<Vec<CollisionStrategy>>)`, `with_collision(CollisionDetector<T>)`). `CollisionStrategy` (`PointerWithin`, `ClosestCenter`, `ClosestCorners`, `RectIntersection`). `CollisionDetector<T>` (`BuiltIn(CollisionStrategy)`, `FirstMatch(Vec<CollisionStrategy>)` (exact hits in listed order beat recovery snaps; recovery then tries proximity strategies `ClosestCenter`/`ClosestCorners` before containment/intersection edge fallbacks), `Fn(fn(CollisionRequest<T>) -> Vec<Collision>)`, `Custom(Callback<CollisionRequest<T>, Vec<Collision>>)`). `ZoneCandidate::new(id, rect, order).with_priority(i32)` (`const fn`; `priority: i32`, higher wins before score and registration order). `CollisionRequest<T>` (`const fn` `new`, `with_active_rect`, `with_max_distance`), `Collision::new(zone, score)` (`const fn`), `rank_collisions(detector, request) -> Vec<Collision>`. `HoverRetention` (`Exact`, `Sticky`).
+  - `DropEffect` (`Move`, `Copy`, `Link`, `None`), `DropEffects` (`EMPTY`, `MOVE`, `COPY`, `LINK`, `STANDARD`, `ALL`; `|`, `&`, `!`, `From<DropEffect>`, `FromIterator<DropEffect>`, `negotiate(DropEffect)`), `DropQuery<T>` (`const fn` `DropQuery::new(payload)`), `effective_effect(base, modifiers)`.
   - `apply_clone_or_move` / `try_apply_clone_or_move` (`HashMap<ZoneId, Vec<T>, S>`), `apply_list_clone_or_move` / `try_apply_list_clone_or_move` (`Option<&mut Vec<T>>`, `&mut Vec<T>`), `ApplyDropError::UnsupportedEffect(DropEffect)`, `DndScope` (`new()`, `with(init)`).
-  - `DragModifier` (`RestrictToAxis(Axis)`, `Snap { x, y }`, `KeepInside`), `ModifierCtx::new().with_container(Rect).with_element(Rect)`, `apply_modifiers(&[DragModifier], Point, &ModifierCtx)`.
+  - `DragModifier` (`RestrictToAxis(Axis)` locking the orthogonal axis to `ctx.origin` or `0.0`, `Snap { x, y }`, `KeepInside`, `KeepInsideWindow`, `Custom(fn(Point, &ModifierCtx) -> Point)`), `ModifierCtx` (`new()`, `with_container(Rect)`, `with_element(Rect)`, `with_origin(Point)`, `with_viewport(Size)`), `apply_modifiers(&[DragModifier], Point, &ModifierCtx)`.
   - `CanvasViewport::new(pan: Point, zoom: f64)` (`zoom_at`, `clamped_zoom`), `screen_to_world`, `world_to_screen`, `screen_delta_to_world`, `world_delta_to_screen`.
   - `DndEvent<T>` (`Started`, `Moved`, `TargetChanged`, `Dropped(DropReceipt<T>)`, `Cancelled { drag, reason }`), `CancelReason` (`User`, `PointerCancelled`, `NoTarget`, `SourceUnmounted`, `Replaced`), `DragCompletion` (`Dropped`, `Cancelled(CancelReason)`).
   - `GesturePhase`, `GestureEvent` (uses `PointerId`), `Promotion` (`Distance`, `HoldOrSideways`), `GestureEffect`, `transition`, `transition_with`.
-  - `SettleConfig` (`default()` = 200ms `Easing::Ease`, `new(Duration)`, `with_duration(Duration)`, `with_easing(impl Into<Easing>)`, `with_on_settled(EventHandler<()>)`).
+  - `SettleConfig` (`default()` = 200ms `Easing::Ease`, `const fn` `new(Duration)` / `with_duration(Duration)`, `with_easing(impl Into<Easing>)`, `with_on_settled(EventHandler<()>)`).
   - `DndStrings` (`zone: Rc<dyn Fn(ZoneId) -> String>` and 12 other phrase closures; `..Default::default()`).
-  - Shared primitives: `ZoneId(pub u64)`, `DragId(pub u64)`, `DragSessionId`, `SettleGeneration`, `PointerId(pub i32)`, `Point`, `GlobalPoint`, `Size`, `Rect`, `ScaleFactor`, `Axis` (`Horizontal`, `Vertical`), `Step` (`Next`, `Prev`), `Direction` (`Ltr`, `Rtl`), `Easing` (`Ease`, `Linear`, `EaseIn`, `EaseOut`, `EaseInOut`, `CubicBezier`, `Custom`), `Edge` (`Top`, `Right`, `Bottom`, `Left`), `EdgeSet` (`All`, `Vertical`, `Horizontal`), `edge_of`, `DragMode` (`Pointer(PointerKind)`, `Keyboard`), `PointerKind` (`Mouse`, `Touch`, `Pen`), `TouchSense` (`Auto`, `Immediate`).
+  - Shared primitives (`const fn` constructors/builders/geometry helpers across `ZoneId`, `DragId`, `DropOutcome`, `DragStart`, `DropQuery`, `CollisionRequest`, `ReleasePolicy`, `SettleConfig`, `Point`, `GlobalPoint`, `Size`, `Rect`, `ScaleFactor`, `SortablePayload`, `Selection`, `grid::{cell_of, index_of}`): `DndPayload` (blanket trait for `Clone + PartialEq + 'static`), `ElementTag` (`Div`, `Span`, `Li`, `Ul`, `Ol`, `Table`, `Thead`, `Tbody`, `Tfoot`, `Tr`, `Th`, `Td`, `Section`, `Article`, `Aside`, `Main`, `Nav`, `Header`, `Footer`), `ZoneId` (private inner `u64`: `new(u32)`, `try_new(u64)`, `auto()`, `as_u64()`, `is_auto()`, `From<u32>`), `DragId` (private inner `u64`: `new(u32)`, `try_new(u64)`, `auto()`, `as_u64()`, `is_auto()`, `From<u32>`), `DragSessionId`, `SettleGeneration`, `PointerId(pub i32)`, `ParentZone(pub ZoneId)`, `Point`, `GlobalPoint`, `Size`, `Rect` (`const fn` `new`, `size`, `is_finite`, `contains`, `center`, `origin`, `Rect::translate(Point)`; `From<dioxus::html::geometry::PixelsRect> for Rect`), `ScaleFactor` (`const fn` `ONE`, `new`, `try_new`, `ScaleFactor::ratio(ScaleFactor)`, `get`; `Display for ScaleFactor`), `Axis` (`Horizontal`, `Vertical`), `Step` (`Next`, `Prev`), `Direction` (`Ltr`, `Rtl`), `Easing` (`Ease`, `Linear`, `EaseIn`, `EaseOut`, `EaseInOut`, `CubicBezier`, `Custom`), `Edge` (`Top`, `Right`, `Bottom`, `Left`), `EdgeSet` (`All`, `Vertical`, `Horizontal`), `edge_of`, `DragMode` (`Pointer(PointerKind)`, `Keyboard`), `PointerKind` (`Mouse`, `Touch`, `Pen`), `TouchSense` (`Auto`, `Immediate`).
 - **World (`core::world`)**:
-  - `DndWorld<T>` (`Copy`): `new()`, `vdom(fn() -> Element) -> VirtualDom`, `context()`, `record(WindowKey)`, `windows()`, `window_under(GlobalPoint)`, `resolve_global(GlobalPoint) -> Option<(WindowRecord<T>, Point)>`, `refresh_all_rects()`, `begin_from(WindowKey)`, `track_global(GlobalPoint)`, `drop_at_global(GlobalPoint) -> Option<ZoneLocation>`, `cancel_drag()`, `modifiers()`, `update_modifiers(Modifiers)`, `origin_window()`, `active_record()`, `global_pointer() -> Option<GlobalPoint>`, `source_location()`, `over_location()`, `drag_session() -> Option<DragSessionId>`, `claim_settle(WindowKey)`, `finish_settle_from(WindowKey) -> bool`, `settling_in()`, `set_bridging(bool)`, `bridging_enabled()`.
-  - `WindowKey` (`new(u32)`, `auto()`, `as_u64()`), `FocusStamp` (`as_u64()`), `ZoneLocation { window: WindowKey, zone: ZoneId }`, `WindowRecord<T> { key, geometry, registry }`, `JoinedWindow<T> { world, key, geometry }`.
+  - `DndWorld<T>` (`Copy`): `new()`, `vdom(fn() -> Element) -> VirtualDom`, `context()`, `record(WindowKey)`, `windows()`, `window_under(GlobalPoint)`, `resolve_global(GlobalPoint) -> Option<(WindowRecord<T>, Point)>`, `refresh_all_rects()`, `begin_from(WindowKey)`, `track_global(GlobalPoint)`, `drop_at_global(GlobalPoint) -> Option<ZoneLocation>`, `cancel_drag()`, `modifiers()`, `update_modifiers(Modifiers)`, `origin_window()`, `active_record()`, `global_pointer() -> Option<GlobalPoint>`, `source_location()`, `over_location()`, `rejected_locations(&self) -> Vec<ZoneLocation>`, `drag_session() -> Option<DragSessionId>`, `claim_settle(WindowKey)`, `finish_settle_from(WindowKey) -> bool`, `settling_in()`, `set_bridging(bool)`, `bridging_enabled()`.
+  - `WindowKey` (`new(u32)`, `try_new(u64)`, `auto()`, `as_u64()`, `is_auto()`, `From<u32>`), `FocusStamp` (`as_u64()`), `ZoneLocation { window: WindowKey, zone: ZoneId }`, `WindowRecord<T> { key, geometry, registry }`, `JoinedWindow<T> { world, key, geometry }` (`location(ZoneId)`, `enter(ZoneLocation)`, `clear_hover()`, `is_over(ZoneId) -> bool`, `is_rejected(&self, zone: ZoneId) -> bool`, `local_pointer() -> Option<Point>`).
   - `WindowGeometry` (`new()`, `inert()`, `set(GlobalPoint, Size, ScaleFactor)`, `clear()`, `set_eligible(bool)`, `eligible()`, `mark_focused()`, `focus_stamp() -> Option<FocusStamp>`, `live()`, `to_global(Point) -> Option<GlobalPoint>`, `to_client(GlobalPoint) -> Option<Point>`, `contains_global(GlobalPoint) -> bool`, `origin() -> Option<GlobalPoint>`, `size() -> Option<Size>`, `scale() -> ScaleFactor`).
 
 ### `desktop` (`dioxus_dnd::desktop`, requires `feature = "desktop"`)
 
-- `MultiWindowProvider<T> { dir: Direction, release: ReleasePolicy<T>, children }`: runs `use_window_geometry_feed()` above `DndProvider<T>` and mounts `DragBridge<T>` inside.
+- `MultiWindowProvider<T: DndPayload> { dir: Direction, release: ReleasePolicy<T>, on_event: Option<EventHandler<DndEvent<T>>>, children }`: runs `use_window_geometry_feed()` above `DndProvider<T>` and mounts `DragBridge<T>` inside.
 - `use_window_geometry_feed() -> WindowGeometry` and `DragBridge<T> {}` for manual host wiring.
 
 ### `sortable` & `grid` (`dioxus_dnd::sortable`, `dioxus_dnd::grid`)
 
-- **Stable-ID kernel (core-backed, keyboard + cross-group + multi-window)**:
-  - `SortableProvider<K> { dir: Direction (Ltr), release: ReleasePolicy<SortablePayload<K>>, children }`
-  - `SortableGroup<K> { id: Option<SortableGroupId>, label: Option<String>, strategy: SortStrategy, activation: Option<ActivationPolicy>, accepts: Option<Callback<SortablePayload<K>, bool>>, on_reorder: EventHandler<ReorderEvent<K>>, ..div }` (inherited `accepts` gates both group appends and nested `SortableItem`s, enabling WIP limits and column rules).
-  - `SortableCollection<K> { items: Vec<K>, render: Callback<K, Element>, item_key: Callback<K, String>, on_reorder: EventHandler<ReorderEvent<K>>, id, label, strategy, activation, accepts, ..div }`
-  - `SortableItem<K> { id: K, position: usize, label: Option<String>, disabled: bool (false), touch: TouchSense (Auto), ..div }`, `SortableHandle` (alias of `DragHandle`).
-  - `SortableGroupId` (`new(u32)`, `try_new(u64)`, `auto()`, `get()`), `SortablePayload<K> { group, item, position }`, `SortStrategy` (`LinearVertical`, `LinearHorizontal`, `GridInsert`, `GridSwap`), `Placement` (`Before`, `After`, `On`), `DropPlacement<K>` (`Before(K)`, `After(K)`, `On(K)`, `Append`), `ReorderEvent<K> { active, from_group, to_group, target: DropPlacement<K> }`, `ReorderOutcome` (`Applied`, `NoOp`, `CrossGroup`, `MissingActive`, `MissingTarget`).
-  - `apply_reorder(&mut Vec<K>, &ReorderEvent<K>) -> ReorderOutcome`, `apply_reorder_by(&mut Vec<T>, &ReorderEvent<K>, key) -> ReorderOutcome`, `apply_group_reorder(&mut HashMap<SortableGroupId, Vec<K>, S>, &ReorderEvent<K>) -> ReorderOutcome`, `apply_group_reorder_by(&mut HashMap<SortableGroupId, Vec<T>, S>, &ReorderEvent<K>, key) -> ReorderOutcome`, `project_layout(items, rects, active, target) -> Vec<ItemTransform<K>>` (`ItemTransform { id, offset: Point }`).
+- **Stable-ID kernel (core-backed, keyboard + cross-group + multi-select + settle + multi-window)**:
+  - `SortableKey`: blanket marker trait for `K: Clone + Eq + Hash + 'static`.
+  - `SortableProvider<K: SortableKey> { dir: Direction (Ltr), release: ReleasePolicy<SortablePayload<K>>, on_event: Option<EventHandler<DndEvent<SortablePayload<K>>>>, live_region: bool (false), children }`
+  - `SortableOverlay<K: SortableKey> { settle: Option<SettleConfig> (into), match_source: bool, modifiers: Vec<DragModifier>, render: Option<Callback<SortablePayload<K>, Element>>, render_snapshot: Option<Callback<DragSnapshot<SortablePayload<K>>, Element>>, ..div, children (default) }`
+  - `SortableLiveRegion<K: SortableKey> {}` (shorthand for `LiveRegion::<SortablePayload<K>> {}`)
+  - `use_sortable_dnd::<K>() -> DndContext<SortablePayload<K>>` / `try_use_sortable_dnd::<K>() -> Option<DndContext<SortablePayload<K>>>`
+  - `SortableGroup<K: SortableKey> { id: Option<SortableGroupId>, label: Option<String>, strategy: SortStrategy, activation: Option<ActivationPolicy>, accepts: Option<Callback<SortablePayload<K>, bool>>, priority: i32 (0), selection: Option<Selection<K>>, live_preview: bool (false), transition: Duration (200ms), as_tag: ElementTag (Div), on_reorder: EventHandler<ReorderEvent<K>>, ..div }` (emits `data-sortable-group`; inherited `accepts` and `priority` apply to both group appends and nested `SortableItem`s)
+  - `SortableCollection<K: SortableKey> { items: Vec<K>, render: Callback<K, Element>, item_key: Callback<K, String>, on_reorder: EventHandler<ReorderEvent<K>>, id, label, item_label: Option<Callback<K, String>>, strategy, activation, accepts, priority: i32 (0), selection, live_preview, transition, as_tag: ElementTag (Div), item_tag: ElementTag (Div), ..div }`
+  - `SortableItem<K: SortableKey> { id: K, position: usize, label: Option<String>, disabled: bool (false), touch: TouchSense (Auto), as_tag: ElementTag (Div), ..div }` (single DOM element combining drop-zone + draggable attrs, `data-sortable-item`, automatic drop-settle with `data-settling`, optional `data-selected`, and `live_preview` displacement with `data-dnd-motion`; preserves caller `onclick` and explicit `role`, keeping native roles on semantic/landmark/list/table tags), `SortableHandle` (alias of `DragHandle`).
+  - `SortableGroupId` (`new(u32)`, `try_new(u64)`, `auto()`, `as_u64()`, `get()`, `is_auto()`), `SortablePayload<K> { group, item, position, selected }` (`const fn` `new`, `count() -> usize`; `with_selected`, `dragged_items() -> Vec<K>`), `SortStrategy` (`LinearVertical`, `LinearHorizontal`, `GridInsert`, `GridSwap`), `Placement` (`Before`, `After`, `On`), `DropPlacement<K>` (`Before(K)`, `After(K)`, `On(K)`, `Append`), `ReorderEvent<K> { active, from_group, to_group, target: DropPlacement<K>, selected }` (`new`, `with_selected`, `moved_items() -> Vec<K>`), `ReorderOutcome` (`Applied`, `NoOp`, `CrossGroup`, `MissingActive`, `MissingTarget`).
+  - `apply_reorder(&mut Vec<K>, &ReorderEvent<K>) -> ReorderOutcome`, `apply_reorder_by(&mut Vec<T>, &ReorderEvent<K>, key) -> ReorderOutcome`, `apply_group_reorder(&mut HashMap<SortableGroupId, Vec<K>, S>, &ReorderEvent<K>) -> ReorderOutcome`, `apply_group_reorder_by(&mut HashMap<SortableGroupId, Vec<T>, S>, &ReorderEvent<K>, key) -> ReorderOutcome`, `apply_multi_reorder`, `apply_multi_reorder_by`, `apply_multi_group_reorder`, `apply_multi_group_reorder_by` (require `K: Eq + Hash` for `O(N + S)` single-pass indexing; batch multi-select reorder helpers delegating to single-item helpers when `selected.len() <= 1`), `project_layout(items, rects, active, target) -> Vec<ItemTransform<K>>` (`ItemTransform { id, offset: Point }`).
 - **Index-based components**:
-  - `SortableList { len: usize, render: Callback<usize, Element>, on_sort: EventHandler<SortEvent>, axis: Axis (Vertical), live_preview: bool (true), transition: Duration (200ms), overlay: Option<Callback<usize, Element>>, handle: DragHandleMode (WholeRow(TouchSense::Auto)), item_key: Option<Callback<usize, String>>, ..div }`
+  - `SortableList { len: usize, render: Callback<usize, Element>, on_sort: EventHandler<SortEvent>, axis: Axis (Vertical), live_preview: bool (true), transition: Duration (200ms), overlay: Option<Callback<usize, Element>>, handle: DragHandleMode (WholeRow(TouchSense::Auto)), item_key: Option<Callback<usize, String>>, as_tag: ElementTag (Div), item_tag: ElementTag (Div), ..div }`
   - `DragHandleMode` (`WholeRow(TouchSense)`, `Grip(Option<Callback<usize, Element>>)`; helpers `DragHandleMode::grip()`, `DragHandleMode::grip_with(cb)`).
-  - `SortableGrid { len: usize, cols: usize, render: Callback<usize, Element>, on_sort: EventHandler<SortEvent>, mode: ReorderMode (Insert), live_preview: bool (true), transition: Duration (200ms), item_class: Option<String>, item_key: Option<Callback<usize, String>>, ..div }`
+  - `SortableGrid { len: usize, cols: usize, render: Callback<usize, Element>, on_sort: EventHandler<SortEvent>, mode: ReorderMode (Insert), live_preview: bool (true), transition: Duration (200ms), item_class: Option<String>, item_key: Option<Callback<usize, String>>, as_tag: ElementTag (Div), item_tag: ElementTag (Div), ..div }`
   - `SortEvent::new(from, to)`, `ReorderMode` (`Insert`, `Swap`), `apply_sort(&mut [T], SortEvent)`, `apply_swap(&mut [T], SortEvent)`, `displacement(ix, from, over, step)`, `GridCell { row, col }`, `cell_of(index, cols) -> GridCell`, `index_of(GridCell, cols, len) -> Option<usize>`.
 
 ### `tree` (`dioxus_dnd::tree`)
 
-- `TreeNodeTarget<T> { node: NodeId, row_height: f64 (28.0), accepts: Option<Callback<(T, DropIntent), bool>>, on_drop: EventHandler<TreeDropEvent<T>>, label: Option<String>, ..div }`
-- `NodeId(pub u64)`, `DropIntent` (`Before`, `After`, `Into`), `TreeDropEvent::new(payload, target, intent)`, `intent_from_offset(y, row_height) -> DropIntent`, `would_create_cycle(parent_of, dragged, target) -> bool`.
+- `TreeNodeTarget<T: DndPayload> { node: NodeId, row_height: f64 (28.0), depth: Option<usize>, indent_width: Option<f64>, expand_after: Option<Duration>, on_expand: Option<EventHandler<NodeId>>, accepts: Option<Callback<(T, DropIntent), bool>>, priority: i32 (0), on_drop: EventHandler<TreeDropEvent<T>>, label: Option<String>, as_tag: ElementTag (Div), ..div }` (emits `data-intent`, `data-target-depth="<n>"` when `depth` + `indent_width > 0` are set with X-offset mirrored under `Direction::Rtl`, and `data-rejected="true"`).
+- `NodeId(pub u64)` (`NodeId::new(u64)`, `as_u64() -> u64`, `From<u64>`), `DropIntent` (`Before`, `After`, `Into`), `TreeDropEvent<T> { payload, target, intent, target_depth: Option<usize> }` (`TreeDropEvent::new(payload, target, intent).with_target_depth(Option<usize>)`), `TreeDropOutcome` (`Applied`, `NoOp`, `Cycle`, `MissingDragged`, `MissingTarget`; `is_applied()`).
+- `intent_from_offset(y, row_height) -> DropIntent`, `target_depth_from_offset(x, row_depth, indent_width, intent) -> Option<usize>`, `would_create_cycle(parent_of, dragged, target) -> bool`, `apply_tree_drop(&mut Vec<N>, &TreeDropEvent<T>, dragged_id, id_of, parent_of, set_parent) -> TreeDropOutcome` (moves contiguous DFS pre-order subtrees and detects sibling no-ops).
 
 ### `canvas` (`dioxus_dnd::canvas`)
 
-- `CanvasDropZone<T> { id: Option<ZoneId>, snap: Option<SnapGrid>, bounds: Option<Bounds>, viewport: Option<CanvasViewport>, keyboard: CanvasKeyboardPlacement (Center), label: Option<String>, accepts: Option<Callback<T, bool>>, accepts_query: Option<Callback<DropQuery<T>, bool>>, allowed_effects: DropEffects (ALL), on_drop: EventHandler<CanvasDrop<T>>, ..div }`
+- `CanvasDropZone<T: DndPayload> { id: Option<ZoneId>, snap: Option<SnapGrid>, bounds: Option<Bounds>, viewport: Option<CanvasViewport>, keyboard: CanvasKeyboardPlacement (Center), label: Option<String>, accepts: Option<Callback<T, bool>>, accepts_query: Option<Callback<DropQuery<T>, bool>>, allowed_effects: DropEffects (ALL), priority: i32 (0), as_tag: ElementTag (Div), on_drop: EventHandler<CanvasDrop<T>>, ..div }` (emits `data-active`, `data-over`, `data-rejected`).
 - `CanvasDrop<T> { payload, position: Point, pointer: Point }`, `CanvasPlacement { pointer: Point, position: Point }`, `SnapGrid` (`new(step)` square, `xy(x, y)` rectangular, `snap(Point)`), `Bounds` (`new(w, h)`, `clamp(Point)`, `clamp_item(Point, Size)`, `clamp_rect(Rect)`), `CanvasKeyboardPlacement` (`Center`, `Origin`, `Fixed(Point)`), `client_to_canvas`, `canvas_to_client`, `canvas_position`, `canvas_world_position(...) -> CanvasPlacement`, `canvas_keyboard_pointer`.
 
 ### `multiselect` (`dioxus_dnd::multiselect`)
 
-- Wrap in `DndProvider::<Vec<K>>`.
-- `use_selection::<K>() -> Selection<K>`, `use_selection_from_signal(Signal<Vec<K>>) -> Selection<K>`, `Selection::from_signal`, `Selection::from_signals`.
-- `Selection<K>` methods: `is_selected`, `select_only`, `toggle` (re-anchors), `clear`, `items`, `len`, `is_empty`, `click(key, modifiers)`, `select_range(ordered, &to, mode: RangeMode) -> RangeSelectionOutcome`, `click_in_order(key, modifiers, ordered)`, `keyboard_range(ordered, current, step, mode: KeyboardSelection) -> Option<usize>`.
+- Standalone multi-select drags wrap in `DndProvider::<Vec<K>>` (or pass `selection: Selection<K>` directly to `SortableGroup<K>` / `SortableCollection<K>`).
+- `use_selection::<K>() -> Selection<K>`, `use_selection_from_signal(Signal<Vec<K>>) -> Selection<K>`, `const fn` `Selection::from_signal` / `Selection::from_signals`.
+- `Selection<K>` (`Copy + Clone + PartialEq + Eq`) methods: `is_selected`, `select_only`, `toggle` (re-anchors), `clear`, `items`, `len`, `is_empty`, `click(key, modifiers)`, `select_range(ordered, &to, mode: RangeMode) -> RangeSelectionOutcome`, `click_in_order(key, modifiers, ordered)`, `keyboard_range(ordered, current, step, mode: KeyboardSelection) -> Option<usize>`.
 - `RangeMode` (`Replace`, `Additive`), `KeyboardSelection` (`Move`, `Extend`), `RangeSelectionOutcome` (`Updated`, `MissingAnchor`, `MissingTarget`; `.is_updated()`).
-- `SelectableDraggable<K> { item: K, selection: Selection<K>, ordered: Option<SelectionOrder<K>> (into), zone: Option<ZoneId>, effect: DropEffect, disabled: bool, touch: TouchSense (Auto), activation: ActivationPolicy, label: Option<String>, on_drag_end: Option<EventHandler<DragCompletion>>, ..div }` (`SelectionOrder::from(vec)` shares order in `O(1)` across rows).
-- `SelectionCount<K> {}` (render inside `DragOverlay::<Vec<K>>`).
+- `SelectableDraggable<K: DndPayload> { item: K, selection: Selection<K>, ordered: Option<SelectionOrder<K>> (into), zone: Option<ZoneId>, effect: DropEffect, disabled: bool, touch: TouchSense (Auto), activation: ActivationPolicy, label: Option<String>, as_tag: ElementTag (Div), on_drag_end: Option<EventHandler<DragCompletion>>, ..div }` (single element carrying both `data-selected` and `data-dragging`; `SelectionOrder<K>: Default + Clone + PartialEq + Eq + Deref<Target = [K]> + AsRef<[K]> + FromIterator<K>` shares order in `O(1)` across rows).
+- `SelectionCount<K: DndPayload> {}` (works inside both `DragOverlay::<Vec<K>>` under `DndProvider<Vec<K>>` and `SortableOverlay::<K>` under `SortableProvider<K>`).
 
 ### `autoscroll`, `animate`, `a11y`, `debug`, `test`
 
-- `AutoScroll { threshold: f64 (48.0), speed: ScrollSpeed (900 px/s), axis: ScrollAxis (Y), trigger: AutoScrollTrigger (Auto), on_scroll: Option<EventHandler<Point>>, ..div }`; `ScrollSpeed::px_per_second(f64)`, `ScrollAxis` (`Y`, `X`, `Both`), `AutoScrollTrigger` (`Auto`, `Disabled`, `Active`, `External(Point)`), `edge_delta(...) -> Point`, `frame_delta(Point, Duration) -> Point`.
-- `FlipItem { epoch: usize, duration: Duration (200ms), easing: Easing (Ease, into), ..div }`.
-- `LiveRegion<T> {}`, `ReorderButtons { index: usize, total: usize, label: Option<String>, on_sort: EventHandler<SortEvent>, ..span }`.
+- `AutoScroll { threshold: f64 (48.0), speed: ScrollSpeed (900 px/s), axis: ScrollAxis (Y), trigger: AutoScrollTrigger (Auto), on_scroll: Option<EventHandler<Point>>, as_tag: ElementTag (Div), ..div }`; `ScrollSpeed::px_per_second(f64)`, `ScrollAxis` (`Y`, `X`, `Both`), `AutoScrollTrigger` (`Auto`, `Disabled`, `Active`, `External(Point)`), `edge_delta(...) -> Point`, `frame_delta(Point, Duration) -> Point`.
+- `FlipItem { epoch: usize, duration: Duration (200ms), easing: Easing (Ease, into), as_tag: ElementTag (Div), ..div }`.
+- `LiveRegion<T> {}`, `ReorderButtons { index: usize, total: usize, label: Option<String>, on_sort: EventHandler<SortEvent>, ..span }` (renders buttons with `data-reorder="up" | "down"`).
 - `DndDebugOverlay<T> {}` (dev-only zone/hover inspector; gate with `if cfg!(debug_assertions)`).
-- `dioxus_dnd::test`: `DragSimProbe<T> {}`, `drag_sim::<T>() -> DragSim<T>`, `rerender(&mut VirtualDom)`, `simulate_drag(&mut VirtualDom, payload, from, path)`. `DragSim` methods: `place`, `place_in`, `window_key`, `pick_up`, `pick_up_from`, `move_to`, `release`, `release_as`, `cancel`, `completions(&dom) -> Vec<DragCompletion>`, `over`, `dragging`, `payload`, `announcement`.
+- `dioxus_dnd::test`:
+  - Core driver: `DragSimProbe<T> {}`, `drag_sim::<T>() -> DragSim<T>`, `rerender(&mut VirtualDom)`, `simulate_drag(&mut VirtualDom, payload: T, from: Option<ZoneId>, path: &[Point]) -> Option<ZoneId>`.
+  - `DragSim<T>` layout & inspection: `place(&dom, zone: ZoneId, rect: Rect)`, `place_in(&dom, window: WindowKey, zone: ZoneId, rect: Rect)`, `zone_by_label(&dom, label: &str) -> Option<ZoneId>`, `place_by_label(&dom, label: &str, rect: Rect) -> ZoneId`, `auto_layout_vertical(&dom, item_size: Size, gap: f64) -> Vec<(ZoneId, Rect)>`, `auto_layout_horizontal(&dom, item_size: Size, gap: f64) -> Vec<(ZoneId, Rect)>` (flat-stacks all zones in registration order), `window_key() -> Option<WindowKey>`, `completions(&dom) -> Vec<DragCompletion>`, `over(&dom) -> Option<ZoneId>`, `dragging(&dom) -> bool`, `payload(&dom) -> Option<T>`, `announcement(&dom) -> String`, `claim_refocus(&dom, payload: &T) -> bool`.
+  - `DragSim<T>` pointer & keyboard gestures: `pick_up(&dom, payload: T)`, `pick_up_from(&dom, payload: T, from: Option<ZoneId>)`, `move_to(&dom, point: Point)`, `release(&dom) -> Option<ZoneId>`, `release_as(&dom, effect: DropEffect) -> Option<ZoneId>`, `cancel(&dom)`, `pick_up_keyboard(&dom, payload: T, from: Option<ZoneId>)`, `pick_up_keyboard_labeled(&dom, payload: T, from: Option<ZoneId>, label: Option<&str>)`, `pick_up_keyboard_as(&dom, payload: T, from: Option<ZoneId>, effect: DropEffect, label: Option<&str>)`, `key_next(&dom) -> Option<ZoneId>`, `key_prev(&dom) -> Option<ZoneId>`, `key_descend(&dom) -> Option<ZoneId>`, `key_ascend(&dom) -> Option<ZoneId>`, `drop_keyboard(&dom) -> Option<ZoneId>`, `cancel_keyboard(&dom)`.
+  - Index-based sortable driver: `SortSimProbe { children }`, `SortSim` (`sort(&mut dom, from: usize, to: usize) -> bool`, `sort_at(&mut dom, index: usize, from: usize, to: usize) -> bool`, `count(&dom) -> usize`), `sort_sim() -> SortSim`, `simulate_sort(&mut dom, from: usize, to: usize) -> bool` (validates indices and invokes `on_sort` directly + `rerender`).
 
 ### `files`, `external`, `dragout` (Native OS / `DataTransfer`, no `DndProvider` needed)
 
-- `FileDropZone { filter: Option<FileFilter>, on_files: EventHandler<FileDrop>, on_rejected: Option<EventHandler<Vec<(FileData, FileRejection)>>>, on_hover: Option<EventHandler<bool>>, multiple: bool (true), disabled: bool, label: String ("Choose or drop files"), ..div }`.
+- `FileDropZone { filter: Option<FileFilter>, on_files: EventHandler<FileDrop>, on_rejected: Option<EventHandler<Vec<(FileData, FileRejection)>>>, on_hover: Option<EventHandler<bool>>, multiple: bool (true), disabled: bool, label: String ("Choose or drop files"), as_tag: ElementTag (Div), ..div }`.
 - `FileDrop { files: Vec<FileData>, origin: FileDropOrigin }` (`FileDrop::new`, `client() -> Option<Point>`, `element() -> Option<Point>`), `FileDropOrigin` (`Drop { client, element }`, `Picker`), `FileFilter` (`new()`, `extensions(...)`, `content_types(...)`, `max_size(u64)`, `max_files(usize)`, `check`, `partition`), `FileRejection` (`Extension`, `ContentType`, `TooLarge`, `TooMany`).
-- `ExternalDropZone { on_drop: EventHandler<ExternalDrop>, on_hover: Option<EventHandler<bool>>, ..div }`, `ExternalDrop { payloads, files, client, element }` (`ExternalDrop::new`, `best()`, `url()`, `html()`, `text()`), `ExternalPayload` (`Url`, `Html`, `Text`), `classify(&DragEvent)`.
-- `ExternalDragSource { content: OutboundContent, effect: DropEffect (Copy), disabled: bool, ..div }`, `OutboundContent` (`Text`, `Url { url, title }`, `Html { html, fallback_text }`, `Custom(Vec<OutboundEntry>)`; `OutboundContent::url(...)`, `entries() -> Vec<OutboundEntry>`), `OutboundEntry::new(format, data)`.
-- With `feature = "serde"`: `TypedDragSource<T> { payload: T, fallback_text: Option<String>, effect: DropEffect (Copy), disabled: bool, on_error: Option<EventHandler<TypedPayloadError>>, ..div }`, `TypedDropZone<T> { on_drop: EventHandler<TypedDrop<T>>, on_invalid: Option<EventHandler<TypedPayloadError>>, on_hover: Option<EventHandler<bool>>, ..div }`, `TypedDrop<T> { payload, client, element }` (`TypedDrop::new`), `TypedPayloadError` (`Serialize`, `Deserialize`, `DataTransfer`), `external::typed::{MIME, store, retrieve, store_in, retrieve_from}`.
+- `ExternalDropZone { on_drop: EventHandler<ExternalDrop>, on_hover: Option<EventHandler<bool>>, as_tag: ElementTag (Div), ..div }`, `ExternalDrop { payloads, files, client, element }` (`ExternalDrop::new`, `best()`, `url()`, `html()`, `text()`), `ExternalPayload` (`Url`, `Html`, `Text`), `classify(&DragEvent)`.
+- `ExternalDragSource { content: OutboundContent, effect: DropEffect (Copy), disabled: bool, as_tag: ElementTag (Div), ..div }`, `OutboundContent` (`Text`, `Url { url, title }`, `Html { html, fallback_text }`, `Custom(Vec<OutboundEntry>)`; `OutboundContent::url(...)`, `entries() -> Vec<OutboundEntry>`), `OutboundEntry::new(format, data)`.
+- With `feature = "serde"`: `TypedDragSource<T> { payload: T, fallback_text: Option<String>, effect: DropEffect (Copy), disabled: bool, on_error: Option<EventHandler<TypedPayloadError>>, as_tag: ElementTag (Div), ..div }`, `TypedDropZone<T> { on_drop: EventHandler<TypedDrop<T>>, on_invalid: Option<EventHandler<TypedPayloadError>>, on_hover: Option<EventHandler<bool>>, as_tag: ElementTag (Div), ..div }`, `TypedDrop<T> { payload, client, element }` (`TypedDrop::new`), `TypedPayloadError` (`Serialize`, `Deserialize`, `DataTransfer`), `external::typed::{MIME, store, retrieve, store_in, retrieve_from}`.
 
 ## Canonical RSX Recipes
 
-### 1. Basic Drag-and-Drop with `SettleConfig` and `SettleSlot`
+### 1. Basic Drag-and-Drop with `DragOverlay { render }`, `SettleConfig`, and `SettleSlot`
 
 ```rust
 use std::time::Duration;
@@ -131,6 +162,7 @@ fn BasicDnd() -> Element {
     let mut landed = use_signal(|| None::<u32>);
     rsx! {
         DndProvider::<Card> {
+            on_event: move |ev: DndEvent<Card>| tracing::debug!("{ev:?}"),
             LiveRegion::<Card> {}
             Draggable::<Card> {
                 payload: Card { id: 1, title: "Ship it".into() },
@@ -140,13 +172,14 @@ fn BasicDnd() -> Element {
                 "Ship it"
             }
             DropZone::<Card> {
+                id: ZoneId::new(1),
                 label: "Done",
                 allowed_effects: DropEffects::MOVE | DropEffects::COPY,
                 on_drop: move |o: DropOutcome<Card>| {
                     landed.set(Some(o.payload.id));
                     done.write().push(o.payload);
                 },
-                class: "rounded border-2 border-dashed p-4 data-over:border-blue-500",
+                class: "rounded border-2 border-dashed p-4 data-over:border-blue-500 data-rejected:border-red-400",
                 for card in done.read().clone() {
                     SettleSlot::<Card> { key: "{card.id}", active: landed() == Some(card.id), div { "{card.title}" } }
                 }
@@ -156,15 +189,16 @@ fn BasicDnd() -> Element {
                     .with_easing(Easing::EaseOut)
                     .with_on_settled(EventHandler::new(move |_| landed.set(None))),
                 match_source: true,
-                class: "rounded border bg-white p-3 shadow-lg",
-                "Dragging..."
+                modifiers: vec![DragModifier::KeepInsideWindow],
+                class: "rounded border bg-white p-3 shadow-lg data-settling:shadow-none",
+                render: move |card: Card| rsx! { "{card.title}" },
             }
         }
     }
 }
 ```
 
-### 2. `SortableList` with `DragHandleMode` and `Duration`
+### 2. `SortableList` with `DragHandleMode` and Semantic Tags
 
 ```rust
 use std::time::Duration;
@@ -178,10 +212,12 @@ fn TaskList() -> Element {
         SortableList {
             len: items.read().len(),
             axis: Axis::Vertical,
+            as_tag: ElementTag::Ul,
+            item_tag: ElementTag::Li,
             transition: Duration::from_millis(180),
             handle: DragHandleMode::grip(),
             item_key: move |ix| items.read()[ix].clone(),
-            render: move |ix| rsx! { div { class: "p-2", "{items.read()[ix]}" } },
+            render: move |ix| rsx! { span { class: "p-2", "{items.read()[ix]}" } },
             on_sort: move |ev: SortEvent| apply_sort(&mut items.write(), ev),
         }
     }
@@ -208,7 +244,7 @@ fn TileGrid() -> Element {
 }
 ```
 
-### 4. Kanban Board (`SortableProvider`, `SortableGroup`, `SortableItem`, `apply_group_reorder_by`)
+### 4. Kanban Board (`SortableProvider`, `SortableGroup`, `SortableItem`, `SortableOverlay`, WIP `accepts`)
 
 ```rust
 use std::collections::HashMap;
@@ -226,42 +262,64 @@ fn Kanban() -> Element {
     let on_reorder = move |ev: ReorderEvent<u32>| {
         apply_group_reorder_by(&mut board.write(), &ev, |t| t.id);
     };
+    let count = move |col: SortableGroupId| board.read().get(&col).map_or(0, Vec::len);
     rsx! {
         SortableProvider::<u32> {
+            live_region: true,
             for (name, col) in [("Todo", todo), ("Done", done)] {
                 SortableGroup::<u32> {
-                    key: "{col}", id: col, label: name, on_reorder,
+                    key: "{col}", id: col, label: name, live_preview: true, on_reorder,
+                    // Include `p.group == col` so full columns still allow internal reordering.
+                    accepts: move |p: SortablePayload<u32>| col != done || p.group == col || count(done) < 3,
                     {
                         let cards = board.read().get(&col).cloned().unwrap_or_default();
                         rsx! {
                             for (pos, card) in cards.into_iter().enumerate() {
                                 SortableItem::<u32> {
                                     key: "{card.id}", id: card.id, position: pos, label: card.title.clone(),
-                                    div { "{card.title}" }
+                                    class: "rounded border p-2 data-dragging:opacity-40 data-rejected:border-red-400",
+                                    "{card.title}"
                                 }
                             }
                         }
                     }
                 }
             }
+            SortableOverlay::<u32> {
+                settle: SettleConfig::default(),
+                match_source: true,
+                class: "rounded border bg-white p-2 shadow-lg",
+                render: move |p: SortablePayload<u32>| rsx! { "Task #{p.item}" },
+            }
         }
     }
 }
 ```
 
-### 5. `TreeNodeTarget` with Cycle Guard
+### 5. `TreeNodeTarget` with Cycle Guard, Spring-Loaded Expand, and `apply_tree_drop`
 
 ```rust
+use std::time::Duration;
+
 #[component]
-fn TreeRow(node: NodeId, is_folder: bool, label: String, on_reparent: EventHandler<TreeDropEvent<NodeId>>) -> Element {
+fn TreeRow(
+    node: NodeId,
+    depth: usize,
+    is_folder: bool,
+    label: String,
+    on_expand: EventHandler<NodeId>,
+    on_reparent: EventHandler<TreeDropEvent<NodeId>>,
+) -> Element {
     rsx! {
         TreeNodeTarget::<NodeId> {
-            node, label: label.clone(),
+            node, depth, indent_width: 16.0, label: label.clone(),
+            expand_after: is_folder.then_some(Duration::from_millis(500)),
+            on_expand,
             accepts: move |(dragged, intent): (NodeId, DropIntent)| {
                 !(intent == DropIntent::Into && !is_folder) && !would_create_cycle(|_id| None, dragged, node)
             },
             on_drop: on_reparent,
-            class: "data-[intent=into]:bg-blue-50 data-[intent=before]:border-t-2 data-[intent=after]:border-b-2",
+            class: "data-[intent=into]:bg-blue-50 data-[intent=before]:border-t-2 data-[intent=after]:border-b-2 data-rejected:bg-red-50",
             Draggable::<NodeId> { payload: node, label, "{node}" }
         }
     }
@@ -359,7 +417,7 @@ fn main_window() -> Element {
         MultiWindowProvider::<Card> {
             button { onclick: open_tray, "Open tray" }
             LiveRegion::<Card> {}
-            DragOverlay::<Card> { settle: SettleConfig::default(), "Card" }
+            DragOverlay::<Card> { settle: SettleConfig::default(), render: move |c: Card| rsx! { "{c.title}" } }
         }
     }
 }
@@ -369,7 +427,47 @@ fn tray_window() -> Element {
     rsx! {
         MultiWindowProvider::<Card> {
             LiveRegion::<Card> {}
-            DragOverlay::<Card> { settle: SettleConfig::default(), "Card" }
+            DragOverlay::<Card> { settle: SettleConfig::default(), render: move |c: Card| rsx! { "{c.title}" } }
+        }
+    }
+}
+```
+
+### 10. Virtualized Lists (`10k+` Rows with `AutoScroll` and Explicit Index `ZoneId`s)
+
+```rust
+const ROW_BASE: u32 = 20_000;
+const ROW_H: f64 = 40.0;
+
+#[component]
+fn VirtualSlice(first: usize, last: usize, total: usize, mut scroll_top: Signal<f64>) -> Element {
+    let dnd = use_dnd::<Tag>();
+    // Drive edge auto-scroll via External(dnd.pointer()) when sources start outside the scroll box.
+    let trigger = if dnd.dragging() && dnd.mode().is_pointer() {
+        AutoScrollTrigger::External(dnd.pointer())
+    } else {
+        AutoScrollTrigger::Auto
+    };
+    rsx! {
+        AutoScroll {
+            trigger,
+            style: "height: 360px; overflow-y: auto;",
+            on_scroll: move |offset: Point| scroll_top.set(offset.y),
+            div { style: "position: relative; height: {total as f64 * ROW_H}px;",
+                div { style: "position: absolute; top: 0; width: 100%; transform: translateY({first as f64 * ROW_H}px);",
+                    for ix in first..last {
+                        DropZone::<Tag> {
+                            key: "{ix}",
+                            id: ZoneId::new(ROW_BASE + ix as u32),
+                            label: format!("Row {}", ix + 1),
+                            on_drop: move |o: DropOutcome<Tag>| apply_tag(ix, o.payload),
+                            "aria-setsize": "{total}",
+                            "aria-posinset": "{ix + 1}",
+                            div { onvisible: move |evt| sync_scroll_from_sentinel(ix, evt), "Row {ix + 1}" }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -387,19 +485,21 @@ fn tray_window() -> Element {
 
 | Old API | New Replacement | Notes |
 |---|---|---|
+| `ZoneId(1)`, `DragId(1)`, `zone.0`, `From<u64>` | `ZoneId::new(1)`, `DragId::new(1)`, `try_new(u64)`, `.as_u64()`, `.is_auto()` | Inner `u64` is now private; explicit `u32` IDs stay compile-time disjoint from `auto()` (`>= 2^32`). |
 | `DragMode::Pointer` (unit variant) | `DragMode::Pointer(PointerKind)` | `DragMode::default()` is `Pointer(PointerKind::Mouse)`. Helpers: `is_pointer()`, `is_keyboard()`, `pointer_kind()`. |
 | `DropQuery::pointer_kind`, `DragState::pointer_kind`, `DragStart::pointer_kind`, `DragSnapshot::pointer_kind` | `mode: DragMode` (`mode.pointer_kind()`) | Pointer kind is embedded in `DragMode::Pointer(kind)`. Use `DragStart::with_pointer_kind(kind)`. |
 | `Draggable { threshold: Some(px), handle_only: true }` | `Draggable { activation: ActivationPolicy }` | Use `ActivationPolicy::distance(px)`, `ActivationPolicy::handle(constraint)`, or `ActivationPolicy::Manual`. |
 | `Draggable { on_drag_end: EventHandler<bool> }` | `Draggable { on_drag_end: EventHandler<DragCompletion> }` | `DragCompletion::Dropped` or `DragCompletion::Cancelled(CancelReason)`. |
-| `DragOverlay { settle: bool, settle_ms: u32, settle_easing: String, on_settled }` | `DragOverlay { settle: Option<SettleConfig> }` | `SettleConfig::default()` (200ms `Easing::Ease`), `.with_duration(Duration)`, `.with_easing(Easing)`, `.with_on_settled(handler)`. |
+| `DragOverlay { settle: bool, settle_ms: u32, settle_easing: String, on_settled }` | `DragOverlay { settle: Option<SettleConfig>, render, render_snapshot, modifiers }` | `SettleConfig::default()` (200ms `Easing::Ease`), `.with_duration(Duration)`, `.with_easing(Easing)`, `.with_on_settled(handler)`. Inline `render` avoids helper child components. |
 | `DndContext::drag_session_id() -> Option<u64>`, `DragSnapshot::session: Option<u64>` | `Option<DragSessionId>` | Typed session id (`as_u64()` for diagnostics). |
 | `DndContext::settle_generation() -> Option<u64>`, `finish_settle_generation(u64)` | `Option<SettleGeneration>`, `finish_settle_generation(SettleGeneration)` | Typed generation token (`as_u64()` for diagnostics). |
 | `ZoneRegistry::{acceptable, step_zone, step_sibling, children_of, first_child, hit_test_closest}` | `acceptable_query`, `step_zone_query`, `step_sibling_query`, `children_of_query`, `first_child_query`, `resolve`, `resolve_hover` | Deprecated payload-only helpers removed; construct queries via `DropQuery::new(payload)`. |
 | `ZoneRegistry::{step_zone_query, step_sibling_query}(..., forward: bool)` | `step: Step` (`Step::Next` / `Step::Prev`) | Replaces boolean direction parameter. |
 | `ZoneRegistry::register(rec) -> ()`; `set_mounted(ZoneId, ..)`, `set_rect_if_present(ZoneId, ..)` | `register(rec) -> ZoneRegistration`; `set_mounted(reg, ..)`, `set_rect_if_present(reg, ..)`, `unregister_registration(reg)` | Prevents stale async writes/unmounts from colliding with same-id replacements. `set_rect(ZoneId, Rect)` still takes `ZoneId`. |
-| `ReleasePolicy::sticky_hover: bool`, `.with_sticky_hover(bool)` | `ReleasePolicy::retention: HoverRetention`, `.with_retention(HoverRetention)` | `HoverRetention::Exact` (default) or `HoverRetention::Sticky`. |
+| `ReleasePolicy::sticky_hover: bool`, `.with_sticky_hover(bool)` | `ReleasePolicy::retention: HoverRetention`, `.with_retention(HoverRetention)` | `HoverRetention::Exact` (default) or `HoverRetention::Sticky`. Use `ReleasePolicy::first_match(...)` for fallback strategy chains. |
+| `ReleasePolicy<T>: Copy`, `CollisionDetector<T>: Copy` | `Clone` (call `.clone()` when reusing) | `CollisionDetector::FirstMatch(Vec<CollisionStrategy>)` owns its strategy list. |
 | `GesturePhase` / `GestureEvent` `pointer_id: i32` | `pointer_id: PointerId` | Construct with `PointerId::new(i32)` or `PointerId(i32)`. |
-| `DragModifier::LockAxis { horizontal, vertical }` | `DragModifier::RestrictToAxis(Axis)` | `Axis::Horizontal` or `Axis::Vertical`. |
+| `DragModifier::LockAxis { horizontal, vertical }` | `DragModifier::RestrictToAxis(Axis)` | Locks orthogonal axis to `ModifierCtx::origin` (or `0.0`); also adds `KeepInsideWindow` and `Custom(fn)`. |
 | `DndStrings::zone: Rc<dyn Fn(u64) -> String>` | `DndStrings::zone: Rc<dyn Fn(ZoneId) -> String>` | Receives typed `ZoneId` instead of raw `u64`. |
 | Direct struct literals on `DropOutcome`, `DragState`, `DragStart`, `ZoneRecord`, `ModifierCtx`, `DropQuery`, `CollisionRequest`, `ZoneCandidate`, `Collision` | `::new(...)` / `::default()` + builder methods | Structs are now `#[non_exhaustive]`; enums are also `#[non_exhaustive]` (add wildcard arm in matches). |
 
@@ -407,7 +507,7 @@ fn tray_window() -> Element {
 
 | Old API | New Replacement | Notes |
 |---|---|---|
-| `WindowKey(pub u64)` | `WindowKey::new(u32)`, `WindowKey::auto()`, `.as_u64()` | Inner `u64` is now private; explicit `u32` keys stay disjoint from auto keys (`>= 2^32`). |
+| `WindowKey(pub u64)` | `WindowKey::new(u32)`, `try_new(u64)`, `auto()`, `.as_u64()`, `.is_auto()` | Inner `u64` is now private; explicit `u32` keys stay disjoint from auto keys (`>= 2^32`). |
 | `WindowGeometry::set(Point, (f64, f64), f64)` | `WindowGeometry::set(GlobalPoint, Size, ScaleFactor)` | Distinct `GlobalPoint` prevents mixing client CSS px and desktop global coordinates. |
 | `WindowGeometry::{to_global, to_client, contains_global, origin, size, scale, focus_stamp}` | Typed `GlobalPoint`, `Size`, `ScaleFactor`, `Option<FocusStamp>` | Replaces raw `Point`, `(f64, f64)`, `f64`, and `u64` (`0` sentinel). |
 | `DndWorld::{window_under, resolve_global, global_pointer, track_global, drop_at_global}` | Takes/returns `GlobalPoint`; `drop_at_global` returns `Option<ZoneLocation>` | `drop_at_global` now returns window-qualified `ZoneLocation` instead of bare `ZoneId`. `drag_session()` returns `Option<DragSessionId>`. |
@@ -418,13 +518,15 @@ fn tray_window() -> Element {
 |---|---|---|
 | `SortableList { transition_ms: u32 }` | `SortableList { transition: Duration }` | Default `Duration::from_millis(200)`. |
 | `SortableList { touch_handle: bool, touch: TouchSense, handle: Option<Callback<..>> }` | `SortableList { handle: DragHandleMode }` | `DragHandleMode::WholeRow(TouchSense)` (default), `DragHandleMode::grip()`, or `DragHandleMode::grip_with(cb)`. |
-| `ReorderEvent<K> { over: Option<K>, placement: Placement, .. }` | `ReorderEvent<K> { target: DropPlacement<K>, .. }` | `DropPlacement::{Before(K), After(K), On(K), Append}`. |
+| `DragOverlay::<SortablePayload<K>>`, `LiveRegion::<SortablePayload<K>>`, `use_dnd::<SortablePayload<K>>()` | `SortableOverlay::<K>`, `SortableLiveRegion::<K>` (or `SortableProvider { live_region: true }`), `use_sortable_dnd::<K>()` | Ergonomic shorthands avoiding `SortablePayload<K>` boilerplate; single-element `SortableItem` also auto-settles without manual `SettleSlot`. |
+| `SortableProvider<K>` / `SortableGroup<K>` / `SortableItem<K>` (`K: Clone + PartialEq + 'static`) | `K: SortableKey` (`Clone + Eq + Hash + 'static`) | Aligns all stable-ID sortable primitives with `SortableCollection<K>` and `O(1)` key indexing; `apply_multi_reorder*` also takes `K: Eq + Hash`. |
+| `ReorderEvent<K> { over: Option<K>, placement: Placement, .. }` | `ReorderEvent<K> { target: DropPlacement<K>, selected, .. }` | `DropPlacement::{Before(K), After(K), On(K), Append}`; batch helpers `apply_multi_reorder*`. |
 | `apply_reorder(&mut Vec<K>, &ReorderEvent<K>) -> bool` | `apply_reorder(..) -> ReorderOutcome` | `Applied`, `NoOp`, `CrossGroup`, `MissingActive`, `MissingTarget` (`.is_applied()`). |
 | `ItemTransform<K> { id, x, y }` | `ItemTransform<K> { id, offset: Point }` | Construct via `ItemTransform::new(id, offset)`. |
-| `SortableGroupId(pub u64)` | `SortableGroupId::new(u32)`, `try_new(u64)`, `auto()`, `.get()` | Inner field is private. |
+| `SortableGroupId(pub u64)` | `SortableGroupId::new(u32)`, `try_new(u64)`, `auto()`, `.as_u64()`, `.get()`, `.is_auto()` | Inner field is private. |
 | `apply_sort(&mut Vec<T>, SortEvent)` | `apply_sort(&mut [T], SortEvent)` | Broadened to accept any mutable slice. |
 | `grid::cell_of(ix, cols) -> (usize, usize)`, `grid::index_of(r, c, cols, len)` | `cell_of(ix, cols) -> GridCell`, `index_of(GridCell, cols, len) -> Option<usize>` | Uses `GridCell::new(row, col)`. |
-| `board` (`BoardColumn`, `BoardItem`, `BoardSlot`, `MoveEvent`, `apply_move`, `try_apply_move`) | `SortableProvider`, `SortableGroup` (`accepts`, `label`), `SortableItem`, `apply_group_reorder` / `apply_group_reorder_by` | Unified multi-group and Kanban API using keyed `SortableGroupId` and edge targeting. |
+| `board` (`BoardColumn`, `BoardItem`, `BoardSlot`, `MoveEvent`, `apply_move`, `try_apply_move`) | `SortableProvider`, `SortableGroup` (`accepts`, `label`, `live_preview`, `selection`), `SortableItem`, `apply_group_reorder*` | Unified multi-group and Kanban API using keyed `SortableGroupId` and edge targeting. |
 | `SnapGrid(pub f64)` | `SnapGrid { pub x: f64, pub y: f64 }` | Use `SnapGrid::new(step)` (square) or `SnapGrid::xy(x, y)` (rectangular). |
 | `Bounds::clamp_item(p, w, h)` | `Bounds::clamp_item(p: Point, size: Size)` | Takes typed `Size`. |
 | `canvas_world_position(..) -> (Point, Point)` | `canvas_world_position(..) -> CanvasPlacement` | Named fields `{ pointer, position }`. |
@@ -448,10 +550,10 @@ fn tray_window() -> Element {
 ### API References (`docs/api/`)
 
 - [docs/api/core.md](docs/api/core.md): `DndContext`, `DragState`, `ZoneRegistry`, `ReleasePolicy`, gesture machine, shared types
-- [docs/api/drag-and-drop.md](docs/api/drag-and-drop.md): `DndProvider`, `Draggable`, `DropZone`, `DragOverlay`, `SettleConfig`, `SettleSlot`, `DragHandle`, `NoDrag`
+- [docs/api/drag-and-drop.md](docs/api/drag-and-drop.md): `DndProvider`, `Draggable`, `DropZone`, `DragOverlay`, `SettleConfig`, `SettleSlot`, `DragHandle`, `NoDrag`, headless hooks
 - [docs/api/drop-effects.md](docs/api/drop-effects.md): `DropEffect`, `DropEffects`, `DropQuery`, `effective_effect`, clone/move helpers
-- [docs/api/sortable-lists.md](docs/api/sortable-lists.md): `SortableProvider`, `SortableCollection`, `SortableGroup`, `SortableItem`, `apply_group_reorder`, `SortableList`, `SortableGrid`
-- [docs/api/trees.md](docs/api/trees.md): `TreeNodeTarget`, `DropIntent`, `TreeDropEvent`, `would_create_cycle`
+- [docs/api/sortable-lists.md](docs/api/sortable-lists.md): `SortableProvider`, `SortableOverlay`, `SortableLiveRegion`, `SortableCollection`, `SortableGroup`, `SortableItem`, `apply_group_reorder*`, `apply_multi_*`, `SortableList`, `SortableGrid`
+- [docs/api/trees.md](docs/api/trees.md): `TreeNodeTarget`, `DropIntent`, `TreeDropEvent`, `TreeDropOutcome`, `apply_tree_drop`, `target_depth_from_offset`, `would_create_cycle`
 - [docs/api/canvas.md](docs/api/canvas.md): `CanvasDropZone`, `SnapGrid`, `Bounds`, `CanvasViewport`, `DragModifier`
 - [docs/api/multiselect.md](docs/api/multiselect.md): `use_selection`, `Selection`, `SelectableDraggable`, `SelectionCount`
 - [docs/api/autoscroll.md](docs/api/autoscroll.md): `AutoScroll`, `ScrollSpeed`, `AutoScrollTrigger`, `ScrollAxis`
@@ -459,11 +561,11 @@ fn tray_window() -> Element {
 - [docs/api/file-drops.md](docs/api/file-drops.md): `FileDropZone`, `FileFilter`, `FileDrop`, `FileDropOrigin`, `FileRejection`
 - [docs/api/external-content.md](docs/api/external-content.md): `ExternalDropZone`, `ExternalDrop`, `TypedDropZone`, `external::typed`
 - [docs/api/drag-out.md](docs/api/drag-out.md): `ExternalDragSource`, `OutboundContent`, `OutboundEntry`, `TypedDragSource`
-- [docs/api/mixing-payload-types.md](docs/api/mixing-payload-types.md): `BridgeDropZone`, `bridge_drop_zone!`, `use_bridge_world`
+- [docs/api/mixing-payload-types.md](docs/api/mixing-payload-types.md): `BridgeDropZone`, `bridge_drop_zone!`, `use_bridge_world`, `BridgeGeometry`, `BridgeWorld`
 - [docs/api/multi-window.md](docs/api/multi-window.md): `DndWorld`, `MultiWindowProvider`, `use_dnd_world`, `use_dnd_model`, `DndScope`, `WindowGeometry`
 - [docs/api/accessibility.md](docs/api/accessibility.md): `LiveRegion`, `ReorderButtons`, reduced motion
 - [docs/api/localization.md](docs/api/localization.md): `DndStrings`, `use_dnd_strings`
-- [docs/api/testing.md](docs/api/testing.md): `DragSimProbe`, `DragSim`, `drag_sim`, `rerender`, `simulate_drag`
+- [docs/api/testing.md](docs/api/testing.md): `DragSimProbe`, `DragSim`, `drag_sim`, `rerender`, `simulate_drag`, `SortSimProbe`, `SortSim`, `sort_sim`, `simulate_sort`
 - [docs/api/debugging.md](docs/api/debugging.md): `DndDebugOverlay`
 
 ### Concept Guides (`docs/concepts/`)

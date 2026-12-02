@@ -3,7 +3,9 @@
 
 use std::fmt;
 
-use crate::core::types::{GlobalPoint, Point, ZoneId};
+use dioxus::prelude::ReadableExt;
+
+use crate::core::types::{DropEffect, GlobalPoint, Point, ScaleFactor, ZoneId};
 use crate::core::DropQuery;
 
 use super::geometry::{WindowGeometry, WindowKey};
@@ -51,9 +53,12 @@ impl<T: Clone + 'static> fmt::Debug for JoinedWindow<T> {
 
 /// Result of resolving a client-px point across the world.
 pub(crate) enum WorldHit {
-    Zone(ZoneLocation),
-    /// Inside a joined window, but over no zone.
-    Window,
+    Zone {
+        location: ZoneLocation,
+        rejected: Vec<ZoneLocation>,
+    },
+    /// Inside a joined window, but over no accepting zone.
+    Window { rejected: Vec<ZoneLocation> },
     /// Missing geometry or outside all windows; callers fall back to window-local hit-testing.
     Unresolved,
 }
@@ -77,7 +82,7 @@ pub(crate) enum OverlayScaling {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct OverlayPresentation {
     pub(crate) top_left: Point,
-    pub(crate) scale: f64,
+    pub(crate) scale: ScaleFactor,
 }
 
 impl<T: Clone + 'static> JoinedWindow<T> {
@@ -86,15 +91,23 @@ impl<T: Clone + 'static> JoinedWindow<T> {
     pub(crate) fn sync_global_pointer(&self, client: Point) {
         if let Some(global) = self.geometry.to_global(client) {
             set_if_changed(self.world.global_pointer, Some(global));
+            self.world.sync_presenting_window(Some(global));
         }
     }
 
-    /// Acceptance-aware, policy-driven variant used by built-in drags.
-    pub(crate) fn zone_under_query(&self, client: Point, query: &DropQuery<T>) -> WorldHit {
+    /// Acceptance-aware, policy-driven variant with lazy `DropQuery`
+    /// construction so unconditional zones never clone `T`.
+    pub(crate) fn zone_under_query_lazy(
+        &self,
+        client: Point,
+        proposed: DropEffect,
+        make_query: impl FnMut() -> Option<DropQuery<T>>,
+    ) -> WorldHit {
         let Some(global) = self.geometry.to_global(client) else {
             return WorldHit::Unresolved;
         };
         set_if_changed(self.world.global_pointer, Some(global));
+        self.world.sync_presenting_window(Some(global));
         let Some((rec, local)) = self.world.resolve_global(global) else {
             return WorldHit::Unresolved;
         };
@@ -103,17 +116,30 @@ impl<T: Clone + 'static> JoinedWindow<T> {
             .over_location_peek()
             .filter(|location| location.window == rec.key)
             .map(|location| location.zone);
-        match rec.registry.resolve_hover(
-            query,
+        let resolution = rec.registry.resolve_hover_and_rejected_lazy(
             local,
             self.world.active_rect_in(rec, local),
             current,
-        ) {
-            Some((zone, _)) => WorldHit::Zone(ZoneLocation {
+            proposed,
+            make_query,
+        );
+        let rejected = resolution
+            .rejected
+            .into_iter()
+            .map(|zone| ZoneLocation {
                 window: rec.key,
                 zone,
-            }),
-            None => WorldHit::Window,
+            })
+            .collect();
+        match resolution.hit {
+            Some(hit) => WorldHit::Zone {
+                location: ZoneLocation {
+                    window: rec.key,
+                    zone: hit.zone,
+                },
+                rejected,
+            },
+            None => WorldHit::Window { rejected },
         }
     }
 
@@ -140,6 +166,26 @@ impl<T: Clone + 'static> JoinedWindow<T> {
     #[must_use]
     pub fn is_over(&self, zone: ZoneId) -> bool {
         self.world.over_location() == Some(self.location(zone))
+    }
+
+    /// Record window-qualified zones currently rejecting a hovered drag.
+    pub(crate) fn set_rejected_locations(&self, locations: Vec<ZoneLocation>) {
+        self.world.set_rejected_locations(locations);
+    }
+
+    /// Whether this exact window/zone pair is currently rejecting a hovered drag.
+    #[must_use]
+    pub fn is_rejected(&self, zone: ZoneId) -> bool {
+        if !self.world.ctx.dragging() {
+            return false;
+        }
+        if !self.world.ctx.is_rejected_over(zone) {
+            return false;
+        }
+        self.world
+            .rejected_locations
+            .try_read()
+            .is_ok_and(|locations| locations.contains(&self.location(zone)))
     }
 
     /// Active pointer in this window's client CSS px. Falls back to the
@@ -173,11 +219,35 @@ impl<T: Clone + 'static> JoinedWindow<T> {
         (rec.key != self.key).then_some((rec, local))
     }
 
+    /// Whether this window is currently elected to present the floating overlay.
+    /// Subscribes only to coarse presenter ownership so intra-window pointer
+    /// moves and settle rect retargets never wake non-presenting sibling windows.
+    pub(crate) fn is_presenting_overlay(&self, phase: OverlayPhase) -> bool {
+        match phase {
+            OverlayPhase::Settling => self.world.settle_token(self.key).is_some(),
+            OverlayPhase::Dragging => {
+                if let Some(presenter) = self
+                    .world
+                    .presenting_window
+                    .try_read()
+                    .ok()
+                    .and_then(|value| *value)
+                {
+                    return presenter == self.key;
+                }
+                match self.world.active.try_read().ok().and_then(|phase| *phase) {
+                    Some(phase) => phase.origin() == self.key,
+                    None => true,
+                }
+            }
+        }
+    }
+
     /// Compute overlay placement if this window presents the ghost this frame,
     /// or `None` if another window presents it.
     /// When `scaling` is [`OverlayScaling::MatchSource`], both size and grab
-    /// offset scale by `origin_scale / own_scale`; otherwise ratio is `1.0` and
-    /// `grab` is unscaled.
+    /// offset scale by `origin_scale.ratio(own_scale)`; otherwise scale is
+    /// [`ScaleFactor::ONE`] and `grab` is unscaled.
     pub(crate) fn present_overlay(
         &self,
         pointer: Point,
@@ -190,7 +260,7 @@ impl<T: Clone + 'static> JoinedWindow<T> {
             // Unregistered custom source: fall back to raw anchoring.
             return Some(OverlayPresentation {
                 top_left: raw,
-                scale: 1.0,
+                scale: ScaleFactor::ONE,
             });
         };
         let origin_key = active.origin();
@@ -205,7 +275,7 @@ impl<T: Clone + 'static> JoinedWindow<T> {
             // Origin geometry unknown: only the origin window can place it.
             return (self.key == origin_key).then_some(OverlayPresentation {
                 top_left: raw,
-                scale: 1.0,
+                scale: ScaleFactor::ONE,
             });
         };
         let presenting = match phase {
@@ -239,22 +309,22 @@ impl<T: Clone + 'static> JoinedWindow<T> {
                 match self.geometry.to_client(global_anchor) {
                     Some(local) => Some(OverlayPresentation {
                         top_left: local,
-                        scale: origin_scale.get() / own_scale.get(),
+                        scale: origin_scale.ratio(own_scale),
                     }),
                     None => (self.key == origin_key).then_some(OverlayPresentation {
                         top_left: raw,
-                        scale: 1.0,
+                        scale: ScaleFactor::ONE,
                     }),
                 }
             }
             OverlayScaling::Unscaled => match self.geometry.to_client(pointer_global) {
                 Some(local_pointer) => Some(OverlayPresentation {
                     top_left: local_pointer - grab,
-                    scale: 1.0,
+                    scale: ScaleFactor::ONE,
                 }),
                 None => (self.key == origin_key).then_some(OverlayPresentation {
                     top_left: raw,
-                    scale: 1.0,
+                    scale: ScaleFactor::ONE,
                 }),
             },
         }
@@ -320,6 +390,8 @@ mod tests {
             world.begin_from(key_a);
 
             // Global (1200, 200) -> B-local pointer (100, 100), scale ratio 0.5.
+            assert!(!joined_a.is_presenting_overlay(OverlayPhase::Dragging));
+            assert!(joined_b.is_presenting_overlay(OverlayPhase::Dragging));
             assert_eq!(
                 joined_a.present_overlay(
                     Point::new(1200.0, 200.0),
@@ -339,7 +411,7 @@ mod tests {
                 ),
                 Some(OverlayPresentation {
                     top_left: Point::new(90.0, 95.0),
-                    scale: 0.5,
+                    scale: ScaleFactor::new(0.5),
                 })
             );
             // Unscaled: ghost anchors at local_pointer - grab = (80, 90).
@@ -352,7 +424,7 @@ mod tests {
                 ),
                 Some(OverlayPresentation {
                     top_left: Point::new(80.0, 90.0),
-                    scale: 1.0,
+                    scale: ScaleFactor::ONE,
                 })
             );
 
@@ -378,7 +450,7 @@ mod tests {
                 ),
                 Some(OverlayPresentation {
                     top_left: Point::new(160.0, 180.0),
-                    scale: 2.0,
+                    scale: ScaleFactor::new(2.0),
                 })
             );
             assert_eq!(
@@ -390,7 +462,7 @@ mod tests {
                 ),
                 Some(OverlayPresentation {
                     top_left: Point::new(180.0, 190.0),
-                    scale: 1.0,
+                    scale: ScaleFactor::ONE,
                 })
             );
 
@@ -400,6 +472,8 @@ mod tests {
             assert!(ctx
                 .take_settling(Rect::new(50.0, 50.0, 100.0, 100.0))
                 .is_some());
+            assert!(!joined_a.is_presenting_overlay(OverlayPhase::Settling));
+            assert!(joined_b.is_presenting_overlay(OverlayPhase::Settling));
             world.leave(key_a);
             assert_eq!(
                 joined_b.present_overlay(
@@ -410,7 +484,7 @@ mod tests {
                 ),
                 Some(OverlayPresentation {
                     top_left: Point::new(160.0, 180.0),
-                    scale: 2.0,
+                    scale: ScaleFactor::new(2.0),
                 })
             );
             assert_eq!(
@@ -422,7 +496,7 @@ mod tests {
                 ),
                 Some(OverlayPresentation {
                     top_left: Point::new(180.0, 190.0),
-                    scale: 1.0,
+                    scale: ScaleFactor::ONE,
                 })
             );
             assert!(world.finish_settle_from(key_b));

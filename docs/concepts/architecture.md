@@ -61,7 +61,7 @@ fn TrashZone(on_trash: EventHandler<DropOutcome<Card>>) -> Element {
                 registry.set_mounted(reg, m.clone());
                 spawn(async move {
                     if let Ok(r) = m.get_client_rect().await {
-                        let rect = Rect::new(r.origin.x, r.origin.y, r.size.width, r.size.height);
+                        let rect = Rect::from(r);
                         registry.set_rect_if_present(reg, rect);
                     }
                 });
@@ -81,7 +81,11 @@ fn TrashZone(on_trash: EventHandler<DropOutcome<Card>>) -> Element {
   for the ghost, while zones unlight; check `settling()` if you need both.
 - **Match `non_exhaustive` enums openly.** `DragMode`, `PointerKind`, and `GestureEvent` can gain
   variants.
-- **Keep explicit `ZoneId`s below `2^32`.** Auto-generated ids start at `2^32` to avoid collisions.
+- **Explicit IDs are type-enforced below `2^32`.** `ZoneId::new(u32)` and `DragId::new(u32)` (or
+  `try_new(u64)`) keep user-owned ids strictly below `2^32`, while `::auto()` ids start at `2^32`
+  (`is_auto()` / `as_u64()`), so explicit and automatic ids can never collide.
+- **Prefer headless hooks over manual registry wiring.** For custom elements without a wrapper, use
+  `use_drop_zone_attrs` / `use_draggable_attrs` rather than hand-registering `ZoneRecord`s.
 - **Large jumps to `(0, 0)` are ignored.** `update_pointer` drops exact `(0, 0)` jumps exceeding
   256 CSS px from the previous sample to filter synthetic webview artifacts.
 

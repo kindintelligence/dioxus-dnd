@@ -24,8 +24,10 @@ pub use collision::{
     HoverRetention, ReleasePolicy, ZoneCandidate,
 };
 pub use components::{
-    use_parent_zone, BridgeDropZone, BridgeParentZoneBoundary, DndProvider, DragHandle,
-    DragOverlay, Draggable, DropZone, NoDrag, ParentZone, SettleConfig, SettleSlot,
+    use_draggable_attrs, use_drop_zone_attrs, use_parent_zone, BridgeDropZone,
+    BridgeParentZoneBoundary, DndProvider, DragHandle, DragOverlay, Draggable, DraggableAttrs,
+    DraggableOptions, DropZone, DropZoneAttrs, DropZoneOptions, NoDrag, ParentZone, SettleConfig,
+    SettleSlot,
 };
 pub use effects::{DropEffects, DropQuery};
 pub use hooks::{
@@ -47,9 +49,9 @@ pub use session::DragCompletion;
 pub use state::{DndContext, DragStart, DragState};
 pub use strings::{use_dnd_strings, DndStrings};
 pub use types::{
-    edge_of, effective_effect, Axis, Direction, DragId, DragMode, DragSessionId, DropEffect,
-    DropOutcome, Easing, Edge, EdgeSet, GlobalPoint, Point, PointerId, PointerKind, Rect,
-    ScaleFactor, SettleGeneration, Size, Step, TouchSense, ZoneId,
+    edge_of, effective_effect, Axis, Direction, DndPayload, DragId, DragMode, DragSessionId,
+    DropEffect, DropOutcome, Easing, Edge, EdgeSet, ElementTag, GlobalPoint, Point, PointerId,
+    PointerKind, Rect, ScaleFactor, SettleGeneration, Size, Step, TouchSense, ZoneId,
 };
 pub use viewport::{
     screen_delta_to_world, screen_to_world, world_delta_to_screen, world_to_screen, CanvasViewport,

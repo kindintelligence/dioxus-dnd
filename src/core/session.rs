@@ -5,7 +5,9 @@ use dioxus::prelude::*;
 
 use super::monitor::CancelReason;
 use super::state::{DndContext, DragIdentity, DragPhase, DragStart};
-use super::types::{DragId, DragSessionId, DropEffect, Point, ZoneId};
+use super::types::{DragId, DragSessionId};
+#[cfg(test)]
+use super::types::{DropEffect, Point, ZoneId};
 
 /// Terminal outcome reported to a drag source when its gesture ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -53,6 +55,7 @@ pub(super) struct SourceCompletion {
 
 impl<T: Clone + 'static> DndContext<T> {
     /// Begin a pointer drag whose source must be completed exactly once.
+    #[cfg(test)]
     pub(crate) fn start_tracked(
         &mut self,
         payload: T,
@@ -80,6 +83,25 @@ impl<T: Clone + 'static> DndContext<T> {
         start: DragStart<T>,
         callback: Callback<DragCompletion>,
     ) -> DragSessionId {
+        self.start_tracked_inner(DragIdentity::Explicit(drag_id), start, callback)
+    }
+
+    /// Begin a tracked drag with a generated identity so mounted sources match
+    /// by payload rather than explicit `DragId`.
+    pub(crate) fn start_tracked_generated(
+        &mut self,
+        start: DragStart<T>,
+        callback: Callback<DragCompletion>,
+    ) -> DragSessionId {
+        self.start_tracked_inner(DragIdentity::Generated, start, callback)
+    }
+
+    fn start_tracked_inner(
+        &mut self,
+        identity: DragIdentity,
+        start: DragStart<T>,
+        callback: Callback<DragCompletion>,
+    ) -> DragSessionId {
         let id = DragSessionId::auto();
         if self.prepare_start() == StartPrep::Preempted {
             // Cancellation synchronously started a replacement; retire this source locally.
@@ -92,7 +114,7 @@ impl<T: Clone + 'static> DndContext<T> {
             callback,
             status: CompletionStatus::Pending,
         }));
-        self.start_with_metadata(DragIdentity::Explicit(drag_id), Some(id), start);
+        self.start_with_metadata(identity, Some(id), start);
         // Retire this session if a `Started` monitor synchronously replaced the drag.
         if self.drag_session_id_peek() != Some(id) && self.active_session() == Some(id) {
             self.cancel_session(id, CancelReason::Replaced);
@@ -148,14 +170,10 @@ impl<T: Clone + 'static> DndContext<T> {
     /// Commit outcome before receiver callbacks run so a synchronous unmount
     /// finalizes this result instead of cancelling it.
     pub(crate) fn commit_source(&mut self, id: DragSessionId, result: DragCompletion) -> bool {
-        if self.active_session() != Some(id) {
-            return false;
-        }
-        let mut slot = self.runtime.completion;
-        let Ok(mut completion) = slot.try_write() else {
+        let Ok(mut slot) = self.runtime.completion.try_write() else {
             return false;
         };
-        let Some(completion) = completion.as_mut() else {
+        let Some(completion) = slot.as_mut().filter(|c| c.id == id) else {
             return false;
         };
         if matches!(completion.status, CompletionStatus::Pending) {
@@ -166,19 +184,22 @@ impl<T: Clone + 'static> DndContext<T> {
 
     /// Fire a previously committed result exactly once.
     pub(crate) fn finalize_source(&mut self, id: DragSessionId) -> bool {
-        let Some(result) = self.session_result(id) else {
+        let completion = {
+            let Ok(mut slot) = self.runtime.completion.try_write() else {
+                return false;
+            };
+            let Some(entry) = slot.as_ref().filter(|c| c.id == id) else {
+                return false;
+            };
+            let CompletionStatus::Committed(result) = entry.status else {
+                return false;
+            };
+            slot.take().map(|entry| (entry.callback, result))
+        };
+        let Some((callback, result)) = completion else {
             return false;
         };
-        let completion = self
-            .runtime
-            .completion
-            .try_write()
-            .ok()
-            .and_then(|mut slot| slot.take());
-        let Some(completion) = completion else {
-            return false;
-        };
-        completion.callback.call(result);
+        callback.call(result);
         true
     }
 
@@ -204,17 +225,21 @@ impl<T: Clone + 'static> DndContext<T> {
     /// Cancel a session during teardown without invoking its source callback
     /// (safety net when a source did not cancel itself).
     pub(crate) fn abandon_session(&mut self, id: DragSessionId, reason: CancelReason) -> bool {
-        if !self.is_session(id) {
-            return false;
-        }
-        let should_cancel = self.session_result(id).is_none();
         // Detach before `cancel_state` emits so a reentrant replacement drag
         // neither invokes this dead callback nor gets its own completion cleared.
-        if let Ok(mut slot) = self.runtime.completion.try_write() {
-            if slot.as_ref().is_some_and(|c| c.id == id) {
-                *slot = None;
-            }
-        }
+        let Some(should_cancel) = (match self.runtime.completion.try_write() {
+            Ok(mut slot) => match slot.as_ref().filter(|c| c.id == id) {
+                Some(entry) => {
+                    let pending = matches!(entry.status, CompletionStatus::Pending);
+                    *slot = None;
+                    Some(pending)
+                }
+                None => None,
+            },
+            Err(_) => None,
+        }) else {
+            return false;
+        };
         if should_cancel {
             self.cancel_state(reason);
         }
@@ -247,7 +272,7 @@ mod tests {
             assert!(!result.is_dropped());
             CONTEXT.with_borrow_mut(|slot| {
                 slot.as_mut().expect("probe context").start_with_id(
-                    DragId(777),
+                    DragId::new(777),
                     DragStart::new("callback replacement".to_string(), Point::default()),
                 );
             });
@@ -369,11 +394,11 @@ mod tests {
                 replacement_callback(),
             );
             dnd.start_with_id(
-                DragId(999),
+                DragId::new(999),
                 DragStart::new("outer start".to_string(), Point::default()),
             );
 
-            assert_eq!(dnd.drag_id(), Some(DragId(777)));
+            assert_eq!(dnd.drag_id(), Some(DragId::new(777)));
             assert_eq!(dnd.payload().as_deref(), Some("callback replacement"));
             assert!(dnd.dragging());
             dnd.cancel();
@@ -456,6 +481,31 @@ mod tests {
             assert!(dnd.take().is_some());
             assert!(dnd.finish_source(replacement, DragCompletion::Dropped));
             dnd.monitor_mut().unsubscribe(monitor_id);
+        });
+        COMPLETIONS.with_borrow(|calls| assert_eq!(calls.as_slice(), &[DragCompletion::Dropped]));
+    }
+
+    #[test]
+    fn start_tracked_generated_uses_generated_identity_and_tracks_completion() {
+        COMPLETIONS.with_borrow_mut(|calls| calls.clear());
+        let mut dom = VirtualDom::new(probe);
+        dom.rebuild_in_place();
+        let mut dnd = context();
+
+        let session = dom.in_runtime(|| {
+            dnd.start_tracked_generated(
+                DragStart::new("sim".into(), Point::new(15.0, 25.0)),
+                completion_callback(),
+            )
+        });
+        dom.in_runtime(|| {
+            assert!(dnd.dragging());
+            assert!(!dnd.has_explicit_drag_id());
+            assert!(dnd.drag_id().is_some_and(DragId::is_auto));
+            assert_eq!(dnd.drag_session_id(), Some(session));
+            assert!(dnd.take().is_some());
+            assert!(dnd.finish_source(session, DragCompletion::Dropped));
+            assert!(!dnd.finish_source(session, DragCompletion::Dropped));
         });
         COMPLETIONS.with_borrow(|calls| assert_eq!(calls.as_slice(), &[DragCompletion::Dropped]));
     }

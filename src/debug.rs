@@ -3,14 +3,14 @@
 use dioxus::prelude::*;
 
 use crate::core::components::{drop_query, CAPTURE_SHIELD_Z_INDEX};
-use crate::core::{use_dnd, use_joined_window, use_zone_registry};
+use crate::core::{use_dnd, use_joined_window, use_zone_registry, DndPayload};
 
 /// Dev-only click-through (`pointer-events: none`) overlay drawing registered
 /// zone outlines, labels, and live hover/acceptance state for one payload world.
 /// Render anywhere inside its `DndProvider`; unmeasured zones are counted in the
 /// status chip.
 #[component]
-pub fn DndDebugOverlay<T: Clone + PartialEq + 'static>(
+pub fn DndDebugOverlay<T: DndPayload>(
     /// Internal marker; never set this.
     #[props(default)]
     phantom: std::marker::PhantomData<T>,
@@ -52,7 +52,7 @@ pub fn DndDebugOverlay<T: Clone + PartialEq + 'static>(
     let unmeasured = records.iter().filter(|z| z.rect.is_none()).count();
     let status = match (dragging, over) {
         (false, _) => format!("{total} zones ({unmeasured} unmeasured) - idle"),
-        (true, Some(z)) => format!("dragging - over zone {}", z.0),
+        (true, Some(z)) => format!("dragging - over zone {z}"),
         (true, None) => "dragging - over nothing".to_string(),
     };
     let measured_zones: Vec<_> = records
@@ -61,7 +61,7 @@ pub fn DndDebugOverlay<T: Clone + PartialEq + 'static>(
             let r = record.cached_rect()?;
             let id = record.id;
             // Multiplier scatters adjacent zone IDs around the hue wheel.
-            let hue = (id.0.wrapping_mul(47)) % 360;
+            let hue = (id.as_u64().wrapping_mul(47)) % 360;
             let accepts = query
                 .as_ref()
                 .map(|q| registry.negotiate_zone(id, q).is_some());
@@ -80,8 +80,8 @@ pub fn DndDebugOverlay<T: Clone + PartialEq + 'static>(
             ),
             for (id, r, hue, accepts, is_over, name) in measured_zones {
                 div {
-                    key: "{id.0}",
-                    "data-debug-zone": "{id.0}",
+                    key: "{id}",
+                    "data-debug-zone": "{id}",
                     "data-over": if is_over { "true" },
                     "data-accepts": accepts.map(|a| if a { "true" } else { "false" }),
                     style: format!(
@@ -97,7 +97,7 @@ pub fn DndDebugOverlay<T: Clone + PartialEq + 'static>(
                         style: "position: absolute; top: 0; left: 0; transform: translateY(-100%); \
                                 background: hsl({hue} 70% 42%); color: #fff; font-size: 10px; \
                                 line-height: 1.6; padding: 0 4px; white-space: nowrap;",
-                        "{name} #{id.0}"
+                        "{name} #{id}"
                         if accepts == Some(false) { " - rejects" }
                         if is_over { " - over" }
                     }
@@ -139,7 +139,7 @@ mod tests {
             let mut reg = use_zone_registry::<u32>();
             let mut dnd = use_dnd::<u32>();
             use_hook(move || {
-                reg.set_rect(ZoneId(71), Rect::new(0.0, 0.0, 100.0, 40.0));
+                reg.set_rect(ZoneId::new(71), Rect::new(0.0, 0.0, 100.0, 40.0));
                 dnd.start(
                     9,
                     None,
@@ -148,7 +148,7 @@ mod tests {
                     DropEffect::Move,
                     DragMode::default(),
                 );
-                dnd.enter(ZoneId(71));
+                dnd.enter(ZoneId::new(71));
                 // Enter settling phase: payload stays Some for DragOverlay, but
                 // dragging() is now false.
                 let _ = dnd.take_settling(Rect::new(0.0, 0.0, 100.0, 40.0));
@@ -160,7 +160,7 @@ mod tests {
             rsx! {
                 DndProvider::<u32> {
                     DropZone::<u32> {
-                        id: ZoneId(71),
+                        id: ZoneId::new(71),
                         label: "Rejector",
                         accepts: move |_: u32| false,
                         on_drop: move |_: DropOutcome<u32>| {},
@@ -200,7 +200,7 @@ mod tests {
                 DndProvider::<DebugWorldPayload> {
                     DragSimProbe::<DebugWorldPayload> {}
                     DropZone::<DebugWorldPayload> {
-                        id: ZoneId(1),
+                        id: ZoneId::new(1),
                         label: "SharedId",
                         on_drop: move |_: DropOutcome<DebugWorldPayload>| {},
                         "zone-a"
@@ -214,7 +214,7 @@ mod tests {
             rsx! {
                 DndProvider::<DebugWorldPayload> {
                     DropZone::<DebugWorldPayload> {
-                        id: ZoneId(1),
+                        id: ZoneId::new(1),
                         label: "SharedId",
                         on_drop: move |_: DropOutcome<DebugWorldPayload>| {},
                         "zone-b"
@@ -251,11 +251,11 @@ mod tests {
         });
 
         let mut sim = drag_sim::<DebugWorldPayload>();
-        sim.place(&dom_a, ZoneId(1), Rect::new(10.0, 10.0, 100.0, 40.0));
+        sim.place(&dom_a, ZoneId::new(1), Rect::new(10.0, 10.0, 100.0, 40.0));
         sim.place_in(
             &dom_a,
             rec_b.key,
-            ZoneId(1),
+            ZoneId::new(1),
             Rect::new(10.0, 10.0, 100.0, 40.0),
         );
         sim.pick_up(&dom_a, DebugWorldPayload(1));

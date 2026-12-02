@@ -1,4 +1,5 @@
-//! Itinerary: closest-edge insertion indicators via DropZone::edge.
+//! Itinerary: closest-edge insertion indicators combined with zero-wrapper
+//! headless `use_drop_zone_attrs` + `use_draggable_attrs` hooks.
 
 use dioxus::prelude::*;
 use dioxus_dnd::prelude::*;
@@ -10,12 +11,12 @@ pub fn ItineraryPage() -> Element {
     rsx! {
         ComponentHeader {
             title: "Itinerary",
-            primitive: "EdgeSet · data-edge",
-            summary: "Detect nearest top/bottom or left/right edges on any DropZone for insertion lines.",
+            primitive: "EdgeSet · use_draggable_attrs · use_drop_zone_attrs",
+            summary: "Detect nearest top/bottom edges on a single zero-wrapper <li> combining headless drop-zone and draggable hooks.",
         }
         DemoFrame {
             code: SNIPPET,
-            hint: "Drag ideas onto the top or bottom edge of any stop, or reorder stops",
+            hint: "Drag ideas onto the top or bottom edge of any stop, or reorder stops directly",
             ItineraryDemo {}
         }
         ApiSection {
@@ -28,31 +29,100 @@ pub fn ItineraryPage() -> Element {
                     ("edge_of(point, rect, edges)", "-> Edge", "Pure edge classifier for custom zones."),
                 ],
             }
+            PropsTable {
+                title: "Headless Hooks",
+                rows: vec![
+                    ("use_draggable_attrs(DraggableOptions<T>)", "-> DraggableAttrs", "Headless drag hook returning live state, spreadable attributes, and auxiliary elements with no wrapper node."),
+                    ("use_drop_zone_attrs(DropZoneOptions<T>)", "-> DropZoneAttrs", "Headless drop-zone hook exposing data-active, data-over, data-rejected, data-edge, and onmounted."),
+                    ("DraggableOptions<T> / DropZoneOptions<T>", "builder structs", "Configure payload, zone, id, label, edge, accepts, activation, and semantic as_tag."),
+                    ("drag.merge_with_drop_zone(&zone)", "-> Vec<Attribute>", "Merges draggable and drop-zone attributes plus chained onmounted onto one composite element (e.g. <li> or <tr>)."),
+                    ("drag.aux()", "-> Element", "Renders the active capture shield and touch-hold timer adapted for as_tag (empty when idle)."),
+                ],
+            }
         }
     }
 }
 
-const SNIPPET: &str = r#"for (ix, stop) in plan.read().clone().into_iter().enumerate() {
-    DropZone::<Card> {
-        key: "{stop.id}",
-        id: ZoneId(BASE + stop.id as u64),
-        label: stop.title.clone(),
-        edge: EdgeSet::Vertical,
-        class: "data-[edge=top]:shadow-[0_-3px_0_0_#2563EB]
-                data-[edge=bottom]:shadow-[0_3px_0_0_#2563EB]",
-        on_drop: move |o: DropOutcome<Card>| {
+const SNIPPET: &str = r#"#[component]
+fn StopItem(stop: Card, index: usize, on_land: EventHandler<(Card, usize)>) -> Element {
+    let zone_id = ZoneId::new(BASE + stop.id);
+    let self_id = stop.id;
+    let zone = use_drop_zone_attrs(
+        DropZoneOptions::new(use_callback(move |o: DropOutcome<Card>| {
             let at = match o.edge {
-                Some(Edge::Top) => ix,
-                _ => ix + 1,
+                Some(Edge::Top) => index,
+                _ => index + 1,
             };
-            insert_stop(o.payload, at);
-        },
-        StopRow { stop }
+            on_land.call((o.payload, at));
+        }))
+        .with_id(zone_id)
+        .with_label(stop.title.clone())
+        .with_edge(EdgeSet::Vertical)
+        .with_accepts(use_callback(move |c: Card| c.id != self_id)),
+    );
+    let drag = use_draggable_attrs(
+        DraggableOptions::new(stop.clone())
+            .with_zone(zone_id)
+            .with_label(stop.title.clone())
+            .with_as_tag(ElementTag::Li),
+    );
+    let merged = drag.merge_with_drop_zone(&zone);
+
+    rsx! {
+        li {
+            class: "dnd-itinerary-stop",
+            ..merged,
+            StopFace { stop, index }
+            {drag.aux()}
+        }
     }
 }"#;
 
-const EDGE_BASE: u64 = 9200;
-const WRAP_UP: ZoneId = ZoneId(9299);
+const EDGE_BASE: u32 = 9200;
+const WRAP_UP: ZoneId = ZoneId::new(9299);
+
+#[component]
+fn StopItem(stop: Card, index: usize, on_land: EventHandler<(Card, usize)>) -> Element {
+    let zone_id = ZoneId::new(EDGE_BASE + stop.id);
+    let self_id = stop.id;
+    let on_drop = use_callback(move |o: DropOutcome<Card>| {
+        let at = match o.edge {
+            Some(Edge::Top) => index,
+            _ => index + 1,
+        };
+        on_land.call((o.payload, at));
+    });
+    let accepts = use_callback(move |c: Card| c.id != self_id);
+
+    let zone = use_drop_zone_attrs(
+        DropZoneOptions::new(on_drop)
+            .with_id(zone_id)
+            .with_label(stop.title.clone())
+            .with_edge(EdgeSet::Vertical)
+            .with_accepts(accepts),
+    );
+    let drag = use_draggable_attrs(
+        DraggableOptions::new(stop.clone())
+            .with_zone(zone_id)
+            .with_label(stop.title.clone())
+            .with_as_tag(ElementTag::Li),
+    );
+    let merged = drag.merge_with_drop_zone(&zone);
+
+    rsx! {
+        li {
+            class: "dnd-itinerary-stop {ITEM} transition-shadow",
+            ..merged,
+            div { class: ROW,
+                span { class: "w-5 text-right font-mono text-[11px] tabular-nums text-zinc-400 dark:text-zinc-500",
+                    {format!("{:02}", index + 1)}
+                }
+                CardFace { card: stop }
+            }
+            {drag.aux()}
+        }
+    }
+}
 
 #[component]
 fn ItineraryDemo() -> Element {
@@ -72,9 +142,7 @@ fn ItineraryDemo() -> Element {
         ]
     });
 
-    let mut landing = use_signal(|| None::<u32>);
-    let on_settled = use_callback(move |()| landing.set(None));
-    let mut land = move |payload: Card, mut at: usize, mode: DragMode| {
+    let mut land = move |payload: Card, mut at: usize| {
         let id = payload.id;
         ideas.write().retain(|c| c.id != id);
         let mut p = plan.write();
@@ -86,57 +154,23 @@ fn ItineraryDemo() -> Element {
         }
         let at = at.min(p.len());
         p.insert(at, payload);
-        drop(p);
-        if mode != DragMode::Keyboard {
-            landing.set(Some(id));
-        }
     };
-
-    let landing_id = landing();
 
     rsx! {
         DndProvider::<Card> {
             LiveRegion::<Card> {}
             div { class: "grid grid-cols-1 gap-4 sm:grid-cols-2",
-                div {
+                div { class: "{PANEL} p-3",
                     p { class: "mb-2 text-[11.5px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400",
                         "The plan"
                     }
                     ol { class: "space-y-2",
                         for (ix, stop) in plan.read().clone().into_iter().enumerate() {
-                            li { key: "{stop.id}",
-                                DropZone::<Card> {
-                                    id: ZoneId(EDGE_BASE + stop.id as u64),
-                                    label: stop.title.clone(),
-                                    edge: EdgeSet::Vertical,
-                                    accepts: {
-                                        let self_id = stop.id;
-                                        move |c: Card| c.id != self_id
-                                    },
-                                    on_drop: move |o: DropOutcome<Card>| {
-                                        let at = match o.edge {
-                                            Some(Edge::Top) => ix,
-                                            _ => ix + 1,
-                                        };
-                                        land(o.payload, at, o.mode);
-                                    },
-                                    class: "block rounded-lg transition-shadow data-[edge=top]:shadow-[0_-3px_0_0_#2563EB] data-[edge=bottom]:shadow-[0_3px_0_0_#2563EB]",
-                                    SettleSlot::<Card> {
-                                        active: landing_id == Some(stop.id),
-                                        Draggable::<Card> {
-                                            payload: stop.clone(),
-                                            zone: ZoneId(EDGE_BASE + stop.id as u64),
-                                            label: stop.title.clone(),
-                                            class: format!("{ITEM} data-dragging:!opacity-0"),
-                                            div { class: ROW,
-                                                span { class: "w-5 text-right font-mono text-[11px] tabular-nums text-zinc-400 dark:text-zinc-500",
-                                                    {format!("{:02}", ix + 1)}
-                                                }
-                                                CardFace { card: stop.clone() }
-                                            }
-                                        }
-                                    }
-                                }
+                            StopItem {
+                                key: "{stop.id}",
+                                stop,
+                                index: ix,
+                                on_land: move |(payload, at)| land(payload, at),
                             }
                         }
                     }
@@ -145,7 +179,7 @@ fn ItineraryDemo() -> Element {
                         label: "End of the day",
                         on_drop: move |o: DropOutcome<Card>| {
                             let at = plan.read().len();
-                            land(o.payload, at, o.mode);
+                            land(o.payload, at);
                         },
                         class: "mt-2 grid min-h-10 place-items-center rounded-lg border border-dashed border-zinc-300 bg-white/80 text-[12px] font-medium text-zinc-400 transition data-active:border-blue-400 data-active:text-zinc-600 data-over:border-solid data-over:border-blue-600 data-over:bg-blue-50 data-over:text-blue-700 dark:border-zinc-700 dark:bg-zinc-900/60 dark:text-zinc-500 dark:data-active:border-blue-500/70 dark:data-active:text-zinc-300 dark:data-over:border-blue-500 dark:data-over:bg-blue-950/60 dark:data-over:text-blue-300",
                         "End of the day"
@@ -161,7 +195,7 @@ fn ItineraryDemo() -> Element {
                                 key: "{idea.id}",
                                 payload: idea.clone(),
                                 label: idea.title.clone(),
-                                class: format!("{ITEM} data-dragging:!opacity-0"),
+                                class: format!("dnd-itinerary-idea {ITEM}"),
                                 div { class: ROW,
                                     CardFace { card: idea.clone() }
                                 }
@@ -177,9 +211,8 @@ fn ItineraryDemo() -> Element {
             }
             DragOverlay::<Card> {
                 match_source: true,
-                settle: gallery_settle().with_on_settled(on_settled),
                 class: GHOST,
-                CardGhost {}
+                render: move |card: Card| rsx! { CardFace { card } },
             }
         }
     }

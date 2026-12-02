@@ -1,5 +1,5 @@
-//! Sprint board: multi-column kanban using SortableProvider, SortableGroup,
-//! SortableItem, and inherited WIP acceptance limits.
+//! Sprint board: multi-column kanban using SortableProvider, SortableCollection,
+//! SortableLiveRegion, and inherited WIP acceptance limits.
 
 use std::collections::HashMap;
 
@@ -13,46 +13,60 @@ pub fn SprintBoardPage() -> Element {
     rsx! {
         ComponentHeader {
             title: "Sprint board",
-            primitive: "SortableGroup · accepts",
-            summary: "Multi-column kanban built with SortableGroup, inherited WIP limits, and gap insertion indicators.",
+            primitive: "SortableCollection · SortableLiveRegion · selection",
+            summary: "Multi-column kanban built with SortableCollection, explicit SortableLiveRegion announcements, inherited WIP limits, live preview toggle, and multi-select batch moves.",
         }
         DemoFrame {
             code: SNIPPET,
-            hint: "Drag cards between columns or reorder within a column · In progress caps at 2",
+            hint: "Drag or Cmd/Ctrl-click cards to batch-move across columns · In progress caps at 2",
             SprintDemo {}
         }
         ApiSection {
             PropsTable {
                 title: "Keyed Groups & Kanban",
                 rows: vec![
-                    ("SortableProvider<K>", "component", "Shared drag context spanning one or more SortableGroup instances."),
-                    ("SortableGroup<K>", "id, label, accepts, on_reorder", "Named group boundary; accepts is inherited by every nested SortableItem."),
-                    ("SortableItem<K>", "id, position, label", "Keyed item wrapper exposing data-edge=\"top\" | \"bottom\" for gap insertion lines."),
+                    ("SortableProvider<K>", "dir, live_region, on_event", "Shared drag context spanning one or more SortableCollection / SortableGroup instances."),
+                    ("SortableLiveRegion<K>", "component", "Explicit aria-live=\"polite\" announcement region wired to the enclosing SortableProvider<K> (alternative to live_region: true)."),
+                    ("SortableCollection<K>", "items, item_key, item_label, render, accepts, live_preview, selection, on_reorder", "Batteries-included keyed list that renders SortableGroup + SortableItem wrappers automatically."),
+                    ("SortableGroup<K> / SortableItem<K>", "id, position, label", "Lower-level group and single-element item primitives for custom layouts (see Data table)."),
+                    ("SortableOverlay<K>", "settle, match_source, render", "Floating drag ghost scoped to SortableProvider with automatic SortableItem settle retargeting."),
                     ("SortableHandle", "label", "Accessible drag handle paired with ActivationPolicy::handle(...)."),
                     ("DropPlacement<K>", "Before(K) | After(K) | On(K) | Append", "Typed placement target carried on every ReorderEvent<K>."),
-                    ("apply_group_reorder / _by", "fn(&mut HashMap, &ReorderEvent)", "Applies same-group and cross-group moves atomically to id or struct Vecs."),
-                    ("SettleSlot<SortablePayload<K>>", "active", "Hides the landing card until DragOverlay finishes its settle glide."),
+                    ("apply_multi_group_reorder / _by", "fn(&mut HashMap, &ReorderEvent)", "Applies single-card and multi-select batch moves atomically across columns."),
                 ],
             }
         }
     }
 }
 
-const SNIPPET: &str = r#"SortableProvider::<u32> {
-    SortableGroup::<u32> {
+const SNIPPET: &str = r#"let selection = use_selection::<u32>();
+
+SortableProvider::<u32> {
+    SortableLiveRegion::<u32> {}
+    SortableCollection::<u32> {
         id: DOING,
         label: "In progress",
+        items: card_ids(DOING),
+        item_key: |id| id.to_string(),
+        item_label: move |id| card_title(id),
+        live_preview: true,
+        selection,
         accepts: move |p: SortablePayload<u32>| {
-            p.group == DOING || count(DOING) < WIP
+            let incoming = p.dragged_items().into_iter().filter(|id| !in_col(DOING, *id)).count();
+            count(DOING) + incoming <= WIP
         },
         on_reorder: move |ev: ReorderEvent<u32>| {
-            apply_group_reorder_by(&mut board.write(), &ev, |c| c.id);
+            apply_multi_group_reorder_by(&mut board.write(), &ev, |c| c.id);
         },
-        for (pos, card) in cards.iter().enumerate() {
-            SortableItem::<u32> { key: "{card.id}", id: card.id, position: pos,
-                TaskCard { card: card.clone() }
-            }
-        }
+        render: move |id| rsx! { TaskCard { card: find_card(id) } },
+    }
+    SortableOverlay::<u32> {
+        match_source: true,
+        settle: SettleConfig::default(),
+        render: move |p| rsx! {
+            TaskCard { card: find_card(p.item) }
+            if p.count() > 1 { SelectionCount::<u32> {} }
+        },
     }
 }"#;
 
@@ -92,17 +106,69 @@ fn SprintDemo() -> Element {
         m.insert(SHIPPED, vec![Card::new(5, "Pointer capture", "Sam Ortiz")]);
         m
     });
-    let mut landing = use_signal(|| None::<u32>);
-    let on_settled = use_callback(move |()| landing.set(None));
+    let mut selection = use_selection::<u32>();
+    let mut live_preview = use_signal(|| false);
+    let is_live = live_preview();
+
     rsx! {
+        div { class: "mb-3 flex flex-wrap items-center justify-between gap-2",
+            div {
+                role: "group",
+                aria_label: "Preview mode",
+                class: SEG_TRACK,
+                button {
+                    r#type: "button",
+                    aria_pressed: if !is_live { "true" } else { "false" },
+                    class: seg_tab(!is_live),
+                    onclick: move |_| live_preview.set(false),
+                    "Gap lines"
+                }
+                button {
+                    r#type: "button",
+                    aria_pressed: if is_live { "true" } else { "false" },
+                    class: seg_tab(is_live),
+                    onclick: move |_| live_preview.set(true),
+                    "Live shift"
+                }
+            }
+            if !selection.is_empty() {
+                button {
+                    r#type: "button",
+                    class: "rounded px-1.5 py-0.5 text-[11.5px] font-medium text-blue-600 transition hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/50",
+                    onclick: move |_| selection.clear(),
+                    "Clear {selection.len()} selected"
+                }
+            } else {
+                span { class: "font-mono text-[11px] text-zinc-400 dark:text-zinc-500",
+                    "Cmd / Ctrl-click cards to multi-select"
+                }
+            }
+        }
         SortableProvider::<u32> {
-            LiveRegion::<SortablePayload<u32>> {}
-            SprintColumns { board, landing }
-            DragOverlay::<SortablePayload<u32>> {
+            SortableLiveRegion::<u32> {}
+            SprintColumns {
+                board,
+                selection,
+                live_preview: is_live,
+            }
+            SortableOverlay::<u32> {
                 match_source: true,
-                settle: gallery_settle().with_on_settled(on_settled),
+                settle: gallery_settle(),
                 class: GHOST,
-                SprintCardGhost { board }
+                render: move |p: SortablePayload<u32>| {
+                    let card = find_card(&board.read(), p.item);
+                    let batch = p.count();
+                    rsx! {
+                        if let Some(card) = card {
+                            SprintCardFace { card }
+                        }
+                        if batch > 1 {
+                            SelectionCount::<u32> {
+                                class: "rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-white dark:bg-zinc-100 dark:text-zinc-950",
+                            }
+                        }
+                    }
+                },
             }
         }
     }
@@ -123,38 +189,38 @@ fn SprintCardFace(card: Card) -> Element {
 }
 
 #[component]
-fn SprintCardGhost(board: Signal<HashMap<SortableGroupId, Vec<Card>>>) -> Element {
-    let dnd = use_dnd::<SortablePayload<u32>>();
-    let card = dnd.payload().and_then(|p| find_card(&board.read(), p.item));
-    rsx! {
-        if let Some(card) = card {
-            SprintCardFace { card }
-        }
-    }
-}
-
-#[component]
 fn SprintColumns(
     mut board: Signal<HashMap<SortableGroupId, Vec<Card>>>,
-    mut landing: Signal<Option<u32>>,
+    mut selection: Selection<u32>,
+    live_preview: bool,
 ) -> Element {
-    let dnd = use_dnd::<SortablePayload<u32>>();
     let count = move |col: SortableGroupId| board.read().get(&col).map(|v| v.len()).unwrap_or(0);
     let on_reorder = move |ev: ReorderEvent<u32>| {
-        if apply_group_reorder_by(&mut board.write(), &ev, |c| c.id) == ReorderOutcome::Applied
-            && dnd.settling().is_some()
-            && dnd.mode().is_pointer()
-        {
-            landing.set(Some(ev.active));
+        if apply_multi_group_reorder_by(&mut board.write(), &ev, |c| c.id).is_applied() {
+            selection.clear();
         }
     };
     let wip_gate = move |col: SortableGroupId, p: SortablePayload<u32>| {
-        col != DOING || p.group == DOING || count(DOING) < WIP
+        if col != DOING {
+            return true;
+        }
+        let b = board.read();
+        let existing = b.get(&DOING).map(Vec::as_slice).unwrap_or(&[]);
+        let incoming = p
+            .dragged_items()
+            .into_iter()
+            .filter(|id| !existing.iter().any(|c| c.id == *id))
+            .count();
+        existing.len() + incoming <= WIP
     };
-    let landing_id = landing();
+    let col_cls = if live_preview {
+        "dnd-sprint-col flex-1 space-y-2 border border-transparent p-2.5 min-h-40 transition-colors data-over:bg-zinc-100/80 dark:data-over:bg-zinc-900/60"
+    } else {
+        "dnd-sprint-col dnd-sprint-col-edge flex-1 space-y-2 border border-transparent p-2.5 min-h-40 transition-colors data-over:bg-zinc-100/80 dark:data-over:bg-zinc-900/60"
+    };
 
     rsx! {
-        div { class: "grid grid-cols-1 gap-3.5 sm:grid-cols-3",
+        div { class: "dnd-sprint-board grid grid-cols-1 gap-3.5 sm:grid-cols-3",
             for (name, col) in [("Backlog", BACKLOG), ("In progress", DOING), ("Shipped", SHIPPED)] {
                 div {
                     key: "{col}",
@@ -173,29 +239,37 @@ fn SprintColumns(
                             }
                         }
                     }
-                    SortableGroup::<u32> {
+                    SortableCollection::<u32> {
                         id: col,
                         label: name,
+                        items: board
+                            .read()
+                            .get(&col)
+                            .map(|cards| cards.iter().map(|c| c.id).collect::<Vec<_>>())
+                            .unwrap_or_default(),
+                        item_key: move |id: u32| id.to_string(),
+                        item_label: move |id: u32| {
+                            find_card(&board.read(), id)
+                                .map(|c| c.title)
+                                .unwrap_or_default()
+                        },
+                        live_preview,
+                        selection,
                         on_reorder,
                         accepts: move |p: SortablePayload<u32>| wip_gate(col, p),
-                        class: "flex-1 space-y-2 p-2.5 min-h-40 transition-colors data-over:bg-zinc-100/80 dark:data-over:bg-zinc-900/60",
-                        for (ix, card) in board.read().get(&col).cloned().unwrap_or_default().into_iter().enumerate() {
-                            SettleSlot::<SortablePayload<u32>> {
-                                key: "{card.id}",
-                                active: landing_id == Some(card.id),
-                                SortableItem::<u32> {
-                                    id: card.id,
-                                    position: ix,
-                                    label: card.title.clone(),
-                                    class: "dnd-sortable-item [&_[data-dragging]]:!opacity-0",
-                                    div { class: "{ITEM} cursor-grab",
+                        class: col_cls,
+                        render: move |id: u32| {
+                            let card = find_card(&board.read(), id);
+                            rsx! {
+                                if let Some(card) = card {
+                                    div { class: ITEM,
                                         div { class: ROW,
                                             SprintCardFace { card }
                                         }
                                     }
                                 }
                             }
-                        }
+                        },
                     }
                 }
             }

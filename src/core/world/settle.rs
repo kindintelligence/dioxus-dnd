@@ -1,16 +1,11 @@
 //! Settle-glide presentation routing across joined windows.
 
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use dioxus::prelude::*;
 
 use crate::core::types::SettleGeneration;
 
 use super::geometry::WindowKey;
 use super::state::{try_peek_copy, DndWorld};
-
-// Identity only (no synchronization); Relaxed suffices. Must stay u64 so it never wraps.
-static NEXT_SETTLE_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct SettleClaim {
@@ -23,8 +18,7 @@ impl<T: Clone + 'static> DndWorld<T> {
     /// automatically; custom delivery must call this before
     /// [`crate::core::DndContext::take_settling`] or no overlay will present the glide.
     pub fn claim_settle(&self, key: WindowKey) {
-        let generation =
-            SettleGeneration::from_raw(NEXT_SETTLE_GENERATION.fetch_add(1, Ordering::Relaxed));
+        let generation = SettleGeneration::next();
         let mut claim = self.settle_claim;
         let _ = claim.try_write().map(|mut w| {
             *w = Some(SettleClaim {
@@ -34,11 +28,12 @@ impl<T: Clone + 'static> DndWorld<T> {
         });
     }
 
-    // Gate on `ctx.settling` so a direct context cancel/reset immediately
-    // invalidates a lingering claim and never leaves a `SettleSlot` hidden.
+    // Gate on `ctx.settle_generation()` (not `ctx.settling()`) so a direct
+    // context cancel/reset immediately invalidates a lingering claim while
+    // `retarget_settle` rect writes never wake non-presenting overlays.
 
     pub(crate) fn settle_token(&self, key: WindowKey) -> Option<SettleGeneration> {
-        self.ctx.settling()?;
+        self.ctx.settle_generation()?;
         self.settle_claim
             .try_read()
             .ok()
@@ -100,7 +95,7 @@ impl<T: Clone + 'static> DndWorld<T> {
     /// The window elected to present the current settle glide.
     #[must_use]
     pub fn settling_in(&self) -> Option<WindowKey> {
-        self.ctx.settling().and_then(|_| {
+        self.ctx.settle_generation().and_then(|_| {
             self.settle_claim
                 .try_read()
                 .ok()

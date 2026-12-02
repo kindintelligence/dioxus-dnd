@@ -1,4 +1,4 @@
-//! Cross-window drag tests (TODO 3.5): two headless `VirtualDom`s joined
+//! Cross-window drag tests: two headless `VirtualDom`s joined
 //! to one `DndWorld`, standing in for two desktop windows. Geometry is fed
 //! by hand (the headless stand-in for the desktop glue), zone rects are
 //! placed per window in that window's client px, and drags run through the
@@ -23,9 +23,9 @@ use dioxus_dnd::core::ZoneLocation;
 use dioxus_dnd::prelude::*;
 use dioxus_dnd::test::{drag_sim, rerender, DragSim, DragSimProbe};
 
-const ZONE_A1: ZoneId = ZoneId(1);
-const ZONE_B1: ZoneId = ZoneId(2);
-const ZONE_B2: ZoneId = ZoneId(3);
+const ZONE_A1: ZoneId = ZoneId::new(1);
+const ZONE_B1: ZoneId = ZoneId::new(2);
+const ZONE_B2: ZoneId = ZoneId::new(3);
 
 thread_local! {
     static WORLD: RefCell<Option<DndWorld<String>>> = const { RefCell::new(None) };

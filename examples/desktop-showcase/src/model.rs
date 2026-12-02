@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Mission Control's dock zone. Satellites mint their own ids.
-pub const DOCK: ZoneId = ZoneId(1);
+pub const DOCK: ZoneId = ZoneId::new(1);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum WidgetKind {
@@ -382,7 +382,7 @@ mod tests {
 
         // An unknown zone can never lose a widget: it lands in the dock.
         creator.in_scope(ScopeId::ROOT, || {
-            model.deliver(landed, ZoneId(9999), DropEffect::Move)
+            model.deliver(landed, ZoneId::new(9999), DropEffect::Move)
         });
         assert!(satellite.widgets.peek().is_empty());
         assert_eq!(model.dock.peek().len(), initial_count + 1);

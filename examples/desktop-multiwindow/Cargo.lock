@@ -626,7 +626,6 @@ version = "0.0.0"
 dependencies = [
  "dioxus",
  "dioxus-dnd",
- "serde",
 ]
 
 [[package]]
@@ -845,8 +844,6 @@ dependencies = [
  "dioxus-desktop",
  "futures-util",
  "objc2-app-kit",
- "serde",
- "serde_json",
  "tokio",
  "tracing",
  "x11rb 0.14.0",

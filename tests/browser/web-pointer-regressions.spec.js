@@ -375,7 +375,8 @@ test("a cancelled selectable drag does not consume the next genuine click", asyn
   await page.mouse.move(firstBox.x + firstBox.width / 2 + 20, firstBox.y + firstBox.height / 2, {
     steps: 6,
   });
-  const draggable = first.getByRole("button");
+  const draggable = first;
+  await expect(draggable).toHaveAttribute("role", "button");
   await expect(draggable).toHaveAttribute("data-dragging", "true");
   await draggable.dispatchEvent("pointercancel", {
     pointerId: 1,
@@ -398,7 +399,8 @@ test("a keyboard drag never arms pointer-click suppression", async ({ page }) =>
   const first = demo.locator("#selection-one");
   const second = demo.locator("#selection-two");
   const status = demo.locator("#selection-status");
-  const draggable = first.getByRole("button");
+  const draggable = first;
+  await expect(draggable).toHaveAttribute("role", "button");
 
   await draggable.focus();
   await page.keyboard.press("Space");
@@ -422,7 +424,8 @@ test("a completed pointer drag suppresses only its trailing click", async ({ pag
   await second.click({ modifiers: ["ControlOrMeta"] });
   await expect(status).toHaveAttribute("data-selected", "1,2");
 
-  const source = first.getByRole("button");
+  const source = first;
+  await expect(source).toHaveAttribute("role", "button");
   const sourceBox = await source.boundingBox();
   const targetBox = await demo.locator(".selection-target").boundingBox();
   await page.mouse.move(sourceBox.x + sourceBox.width / 2, sourceBox.y + sourceBox.height / 2);

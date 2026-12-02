@@ -1,4 +1,4 @@
-//! Multi-window seam probe (TODO 3.5): two headless `VirtualDom`s on one
+//! Multi-window seam probe: two headless `VirtualDom`s on one
 //! thread stand in for two dioxus-desktop windows (which is exactly what
 //! they are - desktop polls every window's vdom on the main thread).
 //! Verifies the two load-bearing assumptions of the shared-world design:

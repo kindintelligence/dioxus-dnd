@@ -2,12 +2,10 @@
 
 use dioxus::prelude::*;
 
-use crate::core::hooks::is_zone_over;
 use crate::core::types::clamp_axis;
 use crate::core::{
-    screen_delta_to_world, screen_to_world, use_dnd, use_joined_window, use_parent_zone,
-    use_zone_id, use_zone_registry, CanvasViewport, DragMode, DropEffect, DropEffects, DropOutcome,
-    DropQuery, ParentZone, Point, Rect, Size, ZoneId,
+    screen_delta_to_world, screen_to_world, CanvasViewport, DndPayload, DragMode, DropEffects,
+    DropOutcome, DropQuery, DropZone, ElementTag, Point, Rect, Size, ZoneId,
 };
 
 /// A payload dropped at a position on the canvas.
@@ -207,10 +205,12 @@ pub fn canvas_keyboard_pointer(policy: CanvasKeyboardPlacement, element: Point) 
 /// Drop zone reporting canvas-relative (or viewport world) drop positions.
 ///
 /// Uses the shared `DndContext<T>` and `Draggable`'s grab offset. Sets
-/// `data-active="true"` while an active drag is in flight and `data-over="true"`
-/// when hovered (absent otherwise).
+/// `data-active="true"` while an acceptable drag is in flight,
+/// `data-over="true"` when hovered by an acceptable drag, and
+/// `data-rejected="true"` when hovered by a rejecting drag (all absent
+/// otherwise).
 #[component]
-pub fn CanvasDropZone<T: Clone + PartialEq + 'static>(
+pub fn CanvasDropZone<T: DndPayload>(
     /// Stable identity; auto-generated if omitted.
     #[props(default)]
     id: Option<ZoneId>,
@@ -241,126 +241,42 @@ pub fn CanvasDropZone<T: Clone + PartialEq + 'static>(
     /// Effects this canvas zone supports. Defaults to `DropEffects::ALL`.
     #[props(default = DropEffects::ALL)]
     allowed_effects: DropEffects,
+    /// Collision priority for overlapping or competing zones (higher wins; default `0`).
+    #[props(default)]
+    priority: i32,
+    /// HTML element tag to render (defaults to [`ElementTag::Div`]).
+    #[props(default)]
+    as_tag: ElementTag,
     on_drop: EventHandler<CanvasDrop<T>>,
     #[props(extends = div, extends = GlobalAttributes)] attributes: Vec<Attribute>,
     children: Element,
 ) -> Element {
-    let auto_id = use_zone_id();
-    let zone_id = id.unwrap_or(auto_id);
-    let parent = use_parent_zone();
     rsx! {
-        for keyed_zone_id in [zone_id] {
-            CanvasDropZoneInstance::<T> {
-                key: "{keyed_zone_id.0}",
-                zone_id: keyed_zone_id,
-                parent,
-                snap,
-                bounds,
-                viewport,
-                keyboard,
-                label: label.clone(),
-                accepts,
-                accepts_query,
-                allowed_effects,
-                on_drop,
-                attributes: attributes.clone(),
-                {children.clone()}
-            }
-        }
-    }
-}
-
-#[component]
-fn CanvasDropZoneInstance<T: Clone + PartialEq + 'static>(
-    zone_id: ZoneId,
-    parent: Option<ZoneId>,
-    snap: Option<SnapGrid>,
-    bounds: Option<Bounds>,
-    viewport: Option<CanvasViewport>,
-    keyboard: CanvasKeyboardPlacement,
-    label: Option<String>,
-    accepts: Option<Callback<T, bool>>,
-    accepts_query: Option<Callback<DropQuery<T>, bool>>,
-    allowed_effects: DropEffects,
-    on_drop: EventHandler<CanvasDrop<T>>,
-    attributes: Vec<Attribute>,
-    children: Element,
-) -> Element {
-    let dnd = use_dnd::<T>();
-    let joined = use_joined_window::<T>();
-    let registry = use_zone_registry::<T>();
-
-    use_context_provider(|| ParentZone(zone_id));
-
-    let registered_drop = use_callback(move |o: DropOutcome<T>| {
-        let pointer = if o.mode == DragMode::Keyboard {
-            canvas_keyboard_pointer(keyboard, o.element)
-        } else {
-            o.element
-        };
-        let placement = match viewport {
-            Some(viewport) => canvas_world_position(pointer, o.grab, viewport, snap, bounds),
-            None => CanvasPlacement::new(pointer, canvas_position(pointer, o.grab, snap, bounds)),
-        };
-        on_drop.call(CanvasDrop::new(
-            o.payload,
-            placement.position,
-            placement.pointer,
-        ));
-    });
-    let registration = crate::core::hooks::use_registered_zone(
-        registry,
-        zone_id,
-        parent,
-        label,
-        registered_drop,
-        accepts,
-        crate::core::registry::ZonePolicy {
+        DropZone::<T> {
+            id,
+            label,
+            accepts,
             accepts_query,
             allowed_effects,
-            edge: None,
-        },
-    );
-    let dragging = dnd.dragging();
-    let active = if dragging {
-        let proposed = dnd.proposed_effect();
-        if proposed != DropEffect::None && allowed_effects.negotiate(proposed).is_some() {
-            match dnd.payload() {
-                Some(payload) => match (accepts, accepts_query) {
-                    (Some(cb), Some(qcb)) => {
-                        cb.call(payload.clone())
-                            && qcb
-                                .call(crate::core::components::drop_query(&dnd, payload, proposed))
-                    }
-                    (Some(cb), None) => cb.call(payload),
-                    (None, Some(qcb)) => {
-                        qcb.call(crate::core::components::drop_query(&dnd, payload, proposed))
-                    }
-                    (None, None) => true,
-                },
-                None => false,
-            }
-        } else {
-            false
-        }
-    } else {
-        false
-    };
-    let is_over = active && is_zone_over(&dnd, joined, zone_id);
-    let mut attributes = attributes;
-    crate::core::components::protect_attributes(
-        &mut attributes,
-        &["data-active", "data-over", "onmounted"],
-    );
-
-    rsx! {
-        div {
-            "data-active": if active { "true" },
-            "data-over": if is_over { "true" },
-            onmounted: move |evt: Event<MountedData>| {
-                crate::core::hooks::mount_and_measure_zone(registry, registration, evt.data());
+            priority,
+            as_tag,
+            on_drop: move |o: DropOutcome<T>| {
+                let pointer = if o.mode == DragMode::Keyboard {
+                    canvas_keyboard_pointer(keyboard, o.element)
+                } else {
+                    o.element
+                };
+                let placement = match viewport {
+                    Some(viewport) => canvas_world_position(pointer, o.grab, viewport, snap, bounds),
+                    None => CanvasPlacement::new(pointer, canvas_position(pointer, o.grab, snap, bounds)),
+                };
+                on_drop.call(CanvasDrop::new(
+                    o.payload,
+                    placement.position,
+                    placement.pointer,
+                ));
             },
-            ..attributes,
+            attributes,
             {children}
         }
     }
@@ -369,6 +285,7 @@ fn CanvasDropZoneInstance<T: Clone + PartialEq + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::{use_dnd, use_zone_registry, DropEffect};
 
     #[test]
     fn snap_and_clamp() {
@@ -538,10 +455,10 @@ mod tests {
             rsx! {
                 DndProvider::<u8> {
                     CanvasDropZone::<u8> {
-                        id: ZoneId(500),
+                        id: ZoneId::new(500),
                         on_drop: move |_| {},
                         DropZone::<u8> {
-                            id: ZoneId(501),
+                            id: ZoneId::new(501),
                             on_drop: move |_| {},
                             "nested"
                         }
@@ -564,17 +481,17 @@ mod tests {
         let records = dom.in_runtime(|| reg.records());
         let canvas = records
             .iter()
-            .find(|r| r.id == ZoneId(500))
+            .find(|r| r.id == ZoneId::new(500))
             .expect("canvas registered");
         let nested = records
             .iter()
-            .find(|r| r.id == ZoneId(501))
+            .find(|r| r.id == ZoneId::new(501))
             .expect("nested zone registered");
 
         assert_eq!(canvas.parent, None, "canvas must not become its own parent");
         assert_eq!(
             nested.parent,
-            Some(ZoneId(500)),
+            Some(ZoneId::new(500)),
             "nested DropZone must discover CanvasDropZone as its parent"
         );
     }
@@ -612,7 +529,7 @@ mod tests {
             rsx! {
                 DndProvider::<u8> {
                     CanvasDropZone::<u8> {
-                        id: ZoneId(600),
+                        id: ZoneId::new(600),
                         allowed_effects: DropEffects::EMPTY,
                         accepts: move |_: u8| {
                             calls_a.set(calls_a.get() + 1);

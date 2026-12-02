@@ -1,11 +1,12 @@
-//! Web-only DOM shims (`web` feature): synchronous rect/FLIP reads, pointer
-//! capture (not exposed by Dioxus 0.8), and window Escape/blur cancel hooks.
-//! All functions are no-ops or return `None` without `web` or off web renderers.
+//! Platform shims (`web` and `desktop` features): synchronous web rect/FLIP
+//! reads, pointer capture (not exposed by Dioxus 0.8), viewport size lookup,
+//! and window Escape/blur cancel hooks. All functions are no-ops or return
+//! `None` when their renderer feature is disabled or outside a live window.
 
 use dioxus::prelude::*;
 
 use super::monitor::CancelReason;
-use super::types::{PointerId, Rect};
+use super::types::{PointerId, Rect, Size};
 
 #[cfg(feature = "web")]
 fn element_client_rect(el: &web_sys::Element) -> Rect {
@@ -118,6 +119,46 @@ pub(crate) fn transition_property_name(evt: &TransitionEvent) -> Option<String> 
     None
 }
 
+#[cfg(any(
+    test,
+    all(feature = "desktop", not(all(feature = "web", target_arch = "wasm32")))
+))]
+fn logical_viewport_size(width: u32, height: u32, scale: f64) -> Option<Size> {
+    if !scale.is_finite() || scale <= 0.0 {
+        return None;
+    }
+    let size = Size::new(f64::from(width) / scale, f64::from(height) / scale);
+    size.is_positive().then_some(size)
+}
+
+/// Read the current viewport size in logical CSS pixels on web+wasm or
+/// `dioxus-desktop`; `None` elsewhere (or outside a live window runtime).
+pub(crate) fn viewport_size() -> Option<Size> {
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    {
+        let window = web_sys::window()?;
+        let width = window.inner_width().ok()?.as_f64()?;
+        let height = window.inner_height().ok()?.as_f64()?;
+        let size = Size::new(width, height);
+        size.is_positive().then_some(size)
+    }
+    #[cfg(all(feature = "desktop", not(all(feature = "web", target_arch = "wasm32"))))]
+    {
+        let runtime = dioxus::core::Runtime::try_current()?;
+        let scope = runtime
+            .try_current_scope_id()
+            .unwrap_or(dioxus::core::ScopeId::ROOT);
+        let window =
+            dioxus::core::consume_context_from_scope::<dioxus_desktop::DesktopContext>(scope)?;
+        let raw = window.inner_size();
+        logical_viewport_size(raw.width, raw.height, window.scale_factor())
+    }
+    #[cfg(not(any(all(feature = "web", target_arch = "wasm32"), feature = "desktop")))]
+    {
+        None
+    }
+}
+
 /// Listen on `window` for Escape (`User`) and blur (`PointerCancelled`) while
 /// the returned guard lives. Wasm+`web` only (`web_sys::window` panics off
 /// wasm); listeners only send on `cancel` because they run outside Dioxus.
@@ -197,5 +238,41 @@ mod web {
                 .window
                 .remove_event_listener_with_callback("blur", self.blur.as_ref().unchecked_ref());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn logical_viewport_size_scales_and_rejects_invalid_inputs() {
+        assert_eq!(
+            logical_viewport_size(1600, 1200, 2.0),
+            Some(Size::new(800.0, 600.0))
+        );
+        assert_eq!(
+            logical_viewport_size(800, 600, 1.0),
+            Some(Size::new(800.0, 600.0))
+        );
+        assert_eq!(logical_viewport_size(0, 600, 1.0), None);
+        assert_eq!(logical_viewport_size(800, 0, 1.0), None);
+        assert_eq!(logical_viewport_size(800, 600, 0.0), None);
+        assert_eq!(logical_viewport_size(800, 600, -1.0), None);
+        assert_eq!(logical_viewport_size(800, 600, f64::NAN), None);
+        assert_eq!(logical_viewport_size(800, 600, f64::INFINITY), None);
+    }
+
+    #[test]
+    fn viewport_size_is_none_and_never_panics_outside_window_runtime() {
+        assert_eq!(viewport_size(), None);
+        let mut dom = VirtualDom::new(|| {
+            assert_eq!(viewport_size(), None);
+            rsx! {}
+        });
+        dom.rebuild_in_place();
+        dom.in_runtime(|| {
+            assert_eq!(viewport_size(), None);
+        });
     }
 }

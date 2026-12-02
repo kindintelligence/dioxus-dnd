@@ -12,9 +12,9 @@ Live demo: [Archive](https://kindintelligence.github.io/dioxus-dnd/archive) (10,
 - **Mount-time measurement:** Every `DropZone` registers and measures on mount, so rows entering
   mid-drag are immediately hit-testable even though they missed pickup.
 - **Automatic cleanup:** Unmounting unregisters the zone via `use_drop`.
-- **Stable index-derived ids:** Assign `ZoneId(BASE + ix as u64)` (keeping ids in `u32` range,
-  below the `2^32` auto-id floor) and `key: "{ix}"` so recycled rows replace registrations in place
-  and handlers write straight to `ix`.
+- **Stable index-derived ids:** Assign `ZoneId::new(BASE + ix as u32)` (type-enforced in the `u32`
+  range below the `2^32` auto-id floor) and `key: "{ix}"` so recycled rows replace registrations in
+  place and handlers write straight to `ix`.
 
 ## Worked example
 
@@ -28,7 +28,7 @@ AutoScroll {
                     transform: translateY({first as f64 * ROW_H}px);",
             for ix in first..last {
                 DropZone::<Tag> {
-                    key: "{ix}", id: ZoneId(BASE + ix as u64),
+                    key: "{ix}", id: ZoneId::new(BASE + ix as u32),
                     label: format!("Record {}", ix + 1),
                     on_drop: move |o: DropOutcome<Tag>| tag_row(ix, o.payload),
                     "aria-setsize": "{ROWS}", "aria-posinset": "{ix + 1}",
@@ -50,6 +50,20 @@ AutoScroll {
   `use_rect_refresh().refresh_all()` ([Auto-scroll](autoscroll.md)).
 - **Screen-reader position:** Forward `aria-setsize` and `aria-posinset` alongside `label` and
   `role: "list"` / `role: "listitem"` ([Accessibility](accessibility.md)).
+
+## Virtualized sortable lists
+
+To reorder rows inside a windowed list rather than only dropping onto them, pair `SortableProvider`
+and `SortableGroup` with `SortableItem`:
+
+- **Full-list `position`:** Pass the row's index in the full backing `Vec` (`position: ix`, not
+  `ix - first`) and key by stable item identity (`key: "{item.id}"`) so `ReorderEvent` resolves
+  exact before/after placements across slices.
+- **Ghost survival across slices:** Mount `SortableOverlay<K>` at the provider level. `SortableItem`
+  drags stay live in `DndContext` even if auto-scroll moves the origin slice off-screen and unmounts
+  the source row (`CancelReason::SourceUnmounted` fires only if a gesture was still unpromoted).
+- **Late-measured `live_preview`:** When `SortableGroup { live_preview: true }` scrolls mid-drag,
+  newly mounted `SortableItem`s measure on mount and automatically backfill into layout projection.
 
 ## Gotchas
 

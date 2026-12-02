@@ -28,8 +28,9 @@ fn ImageUploader() -> Element {
 
 ## `FileDropZone`
 
-Independent of `DndContext`. Renders an unstyled wrapper `div` forwarding arbitrary attributes;
-picker, drag/drop, focus, and accessibility attributes are component-owned.
+Independent of `DndContext`. Renders an unstyled wrapper element (defaults to `div`; customize via
+`as_tag: ElementTag`) forwarding arbitrary attributes; picker, drag/drop, focus, and accessibility
+attributes are component-owned.
 
 | Prop | Type | Default | Purpose |
 |---|---|---|---|
@@ -40,6 +41,7 @@ picker, drag/drop, focus, and accessibility attributes are component-owned.
 | `multiple` | `bool` | `true` | Allows multiple files in native picker; drop batches still respect `FileFilter::max_files`. |
 | `disabled` | `bool` | `false` | Disables picker/drop delivery, removes from tab order, sets `data-disabled`; still prevents browser file navigation. |
 | `label` | `String` | `"Choose or drop files"` | Accessible name for the focusable button-like zone. |
+| `as_tag` | `ElementTag` | `Div` | Semantic HTML element rendered for the drop zone (e.g. `ElementTag::Section`, `ElementTag::Aside`). |
 
 Data attributes: `data-over="true"` (OS drags only, enter/leave depth-counted across children;
 never set by in-app pointer drags) and `data-disabled="true"`.

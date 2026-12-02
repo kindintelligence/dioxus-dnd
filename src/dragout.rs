@@ -1,8 +1,12 @@
 #![doc = include_str!("../docs/api/drag-out.md")]
 
+use std::borrow::Cow;
+
 use dioxus::prelude::*;
 
-use crate::core::DropEffect;
+#[cfg(feature = "serde")]
+use crate::core::DndPayload;
+use crate::core::{DropEffect, ElementTag};
 #[cfg(feature = "serde")]
 use crate::external::TypedPayloadError;
 
@@ -105,19 +109,55 @@ impl OutboundContent {
 }
 
 #[must_use]
-fn escape_html_attr(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
+fn escape_html_attr(s: &str) -> Cow<'_, str> {
+    let mut out: Option<String> = None;
+    let mut last = 0;
+    for (ix, ch) in s.char_indices() {
+        let escaped = match ch {
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            '"' => "&quot;",
+            '\'' => "&#39;",
+            _ => continue,
+        };
+        let buf = out.get_or_insert_with(|| String::with_capacity(s.len() + 8));
+        buf.push_str(&s[last..ix]);
+        buf.push_str(escaped);
+        last = ix + ch.len_utf8();
+    }
+    match out {
+        Some(mut buf) => {
+            buf.push_str(&s[last..]);
+            Cow::Owned(buf)
+        }
+        None => Cow::Borrowed(s),
+    }
 }
 
 #[must_use]
-fn escape_html_text(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
+fn escape_html_text(s: &str) -> Cow<'_, str> {
+    let mut out: Option<String> = None;
+    let mut last = 0;
+    for (ix, ch) in s.char_indices() {
+        let escaped = match ch {
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            _ => continue,
+        };
+        let buf = out.get_or_insert_with(|| String::with_capacity(s.len() + 8));
+        buf.push_str(&s[last..ix]);
+        buf.push_str(escaped);
+        last = ix + ch.len_utf8();
+    }
+    match out {
+        Some(mut buf) => {
+            buf.push_str(&s[last..]);
+            Cow::Owned(buf)
+        }
+        None => Cow::Borrowed(s),
+    }
 }
 
 /// Strip CR/LF so an untrusted URL cannot inject extra `text/uri-list` lines (RFC 2483).
@@ -158,6 +198,9 @@ pub fn ExternalDragSource(
     /// Disable without unmounting.
     #[props(default)]
     disabled: bool,
+    /// HTML element tag to render (defaults to [`ElementTag::Div`]).
+    #[props(default)]
+    as_tag: ElementTag,
     #[props(extends = div, extends = GlobalAttributes)] attributes: Vec<Attribute>,
     children: Element,
 ) -> Element {
@@ -166,27 +209,40 @@ pub fn ExternalDragSource(
         &mut attributes,
         &["draggable", "ondragstart", "data-disabled", "aria-disabled"],
     );
-    rsx! {
-        div {
-            draggable: !disabled,
-            "data-disabled": if disabled { "true" },
-            "aria-disabled": if disabled { "true" },
-            ondragstart: move |evt: DragEvent| {
-                if disabled {
-                    evt.prevent_default();
-                    return;
-                }
-                evt.stop_propagation();
-                let dt = evt.data_transfer();
-                for entry in content.entries() {
-                    let _ = dt.set_data(&entry.format, &entry.data);
-                }
-                dt.set_effect_allowed(effect.as_str());
-            },
-            ..attributes,
-            {children}
-        }
+
+    let mut merged_attrs = Vec::with_capacity(attributes.len() + 4);
+    if disabled {
+        merged_attrs.push(Attribute::new("aria-disabled", "true", None, false));
+        merged_attrs.push(Attribute::new("data-disabled", "true", None, false));
     }
+    merged_attrs.push(Attribute::new(
+        "draggable",
+        if disabled { "false" } else { "true" },
+        None,
+        false,
+    ));
+    merged_attrs.push(crate::core::components::event_attr(
+        "ondragstart",
+        move |evt: DragEvent| {
+            if disabled {
+                evt.prevent_default();
+                return;
+            }
+            evt.stop_propagation();
+            let dt = evt.data_transfer();
+            for entry in content.entries() {
+                let _ = dt.set_data(&entry.format, &entry.data);
+            }
+            dt.set_effect_allowed(effect.as_str());
+        },
+    ));
+    if !attributes.is_empty() {
+        merged_attrs.extend(attributes);
+        merged_attrs.sort_by_key(|attr| (attr.name, attr.namespace));
+    }
+    debug_assert!(merged_attrs.is_sorted_by_key(|attr| (attr.name, attr.namespace)));
+
+    crate::core::components::render_element_tag!(as_tag, ..merged_attrs, { children })
 }
 
 /// Makes children draggable with a JSON-serialized payload under
@@ -197,7 +253,7 @@ pub fn ExternalDragSource(
 /// Serialization and `DataTransfer` write errors notify `on_error`.
 #[cfg(feature = "serde")]
 #[component]
-pub fn TypedDragSource<T: serde::Serialize + Clone + PartialEq + 'static>(
+pub fn TypedDragSource<T: serde::Serialize + DndPayload>(
     /// The value serialized onto the drag's `DataTransfer`.
     payload: T,
     /// The `text/plain` fallback written alongside the JSON. Defaults to
@@ -210,6 +266,9 @@ pub fn TypedDragSource<T: serde::Serialize + Clone + PartialEq + 'static>(
     /// Disable without unmounting.
     #[props(default)]
     disabled: bool,
+    /// HTML element tag to render (defaults to [`ElementTag::Div`]).
+    #[props(default)]
+    as_tag: ElementTag,
     /// Fired when serialization or `DataTransfer` writes fail at drag start.
     #[props(default)]
     on_error: Option<EventHandler<TypedPayloadError>>,
@@ -221,47 +280,60 @@ pub fn TypedDragSource<T: serde::Serialize + Clone + PartialEq + 'static>(
         &mut attributes,
         &["draggable", "ondragstart", "data-disabled", "aria-disabled"],
     );
-    rsx! {
-        div {
-            draggable: !disabled,
-            "data-disabled": if disabled { "true" },
-            "aria-disabled": if disabled { "true" },
-            ondragstart: move |evt: DragEvent| {
-                if disabled {
-                    evt.prevent_default();
-                    return;
-                }
-                evt.stop_propagation();
-                let dt = evt.data_transfer();
-                let json = match serde_json::to_string(&payload) {
-                    Ok(json) => {
-                        if let Err(err) = dt.set_data(crate::external::typed::MIME, &json) {
-                            if let Some(h) = &on_error {
-                                h.call(TypedPayloadError::DataTransfer(err));
-                            }
-                        }
-                        Some(json)
-                    }
-                    Err(e) => {
-                        if let Some(h) = &on_error {
-                            h.call(TypedPayloadError::Serialize(e.to_string()));
-                        }
-                        None
-                    }
-                };
-                if let Some(text) = fallback_text.clone().or(json) {
-                    if let Err(err) = dt.set_data("text/plain", &text) {
+
+    let mut merged_attrs = Vec::with_capacity(attributes.len() + 4);
+    if disabled {
+        merged_attrs.push(Attribute::new("aria-disabled", "true", None, false));
+        merged_attrs.push(Attribute::new("data-disabled", "true", None, false));
+    }
+    merged_attrs.push(Attribute::new(
+        "draggable",
+        if disabled { "false" } else { "true" },
+        None,
+        false,
+    ));
+    merged_attrs.push(crate::core::components::event_attr(
+        "ondragstart",
+        move |evt: DragEvent| {
+            if disabled {
+                evt.prevent_default();
+                return;
+            }
+            evt.stop_propagation();
+            let dt = evt.data_transfer();
+            let json = match serde_json::to_string(&payload) {
+                Ok(json) => {
+                    if let Err(err) = dt.set_data(crate::external::typed::MIME, &json) {
                         if let Some(h) = &on_error {
                             h.call(TypedPayloadError::DataTransfer(err));
                         }
                     }
+                    Some(json)
                 }
-                dt.set_effect_allowed(effect.as_str());
-            },
-            ..attributes,
-            {children}
-        }
+                Err(e) => {
+                    if let Some(h) = &on_error {
+                        h.call(TypedPayloadError::Serialize(e.to_string()));
+                    }
+                    None
+                }
+            };
+            if let Some(text) = fallback_text.clone().or(json) {
+                if let Err(err) = dt.set_data("text/plain", &text) {
+                    if let Some(h) = &on_error {
+                        h.call(TypedPayloadError::DataTransfer(err));
+                    }
+                }
+            }
+            dt.set_effect_allowed(effect.as_str());
+        },
+    ));
+    if !attributes.is_empty() {
+        merged_attrs.extend(attributes);
+        merged_attrs.sort_by_key(|attr| (attr.name, attr.namespace));
     }
+    debug_assert!(merged_attrs.is_sorted_by_key(|attr| (attr.name, attr.namespace)));
+
+    crate::core::components::render_element_tag!(as_tag, ..merged_attrs, { children })
 }
 
 #[cfg(test)]
@@ -291,6 +363,16 @@ mod tests {
             r#"<a href="https://x.y/?a=1&amp;b=&quot;2&quot;">A &amp; B &lt;img src=x&gt;</a>"#
         );
         assert_eq!(c.entries()[1].data, "https://x.y/?a=1&b=\"2\"");
+
+        assert!(matches!(
+            escape_html_attr("https://example.com/path"),
+            Cow::Borrowed("https://example.com/path")
+        ));
+        assert_eq!(
+            escape_html_attr(r#"&<>"'"#),
+            Cow::Owned::<str>("&amp;&lt;&gt;&quot;&#39;".to_string())
+        );
+        assert!(matches!(escape_html_text("plain"), Cow::Borrowed("plain")));
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! Inspector: two-column DevTools workbench for CollisionStrategy, HoverRetention,
-//! DndDebugOverlay, and use_dnd_monitor.
+//! DndDebugOverlay, and DndProvider::on_event.
 
 use dioxus::prelude::*;
 use dioxus_dnd::prelude::*;
@@ -11,7 +11,7 @@ pub fn InspectorPage() -> Element {
     rsx! {
         ComponentHeader {
             title: "Inspector",
-            primitive: "DndDebugOverlay · use_dnd_monitor",
+            primitive: "DndDebugOverlay · on_event",
             summary: "Switch collision strategies and hover retention live, toggle the zone debug overlay, and stream DndEvent notifications.",
         }
         DemoFrame {
@@ -24,30 +24,59 @@ pub fn InspectorPage() -> Element {
                 title: "Collision, Debug & Monitoring",
                 rows: vec![
                     ("ReleasePolicy::strategy", "CollisionStrategy", "PointerWithin, ClosestCenter, ClosestCorners, or RectIntersection."),
+                    ("ReleasePolicy::first_match", "Vec<CollisionStrategy>", "Tries exact hits in listed order before proximity recovery fallback."),
+                    ("CollisionDetector::Fn / Custom", "fn(CollisionRequest<T>) -> Vec<Collision>", "Pure function or Dioxus Callback custom detector ranking ZoneCandidates by score (lower wins)."),
+                    ("CollisionRequest<T>", "pointer, active_rect, payload, candidates, max_distance", "Input snapshot passed to custom CollisionDetector implementations."),
                     ("ReleasePolicy::with_retention", "HoverRetention", "Exact clears hover outside zones; Sticky holds the last zone across misses within recovery_radius (48px default)."),
+                    ("DropZone { priority, data-rejected }", "i32 = 0, attr", "Higher priority wins overlap ties; data-rejected lights on refused hovers."),
                     ("DndDebugOverlay<T>", "component", "Click-through overlay drawing registered zone rects, ids, acceptance, and hover state."),
-                    ("use_dnd_monitor<T>", "FnMut(DndEvent<T>)", "Subscribes to Started, Moved, TargetChanged, Dropped, and Cancelled events."),
+                    ("DndProvider { on_event } / use_dnd_monitor<T>", "DndEvent<T>", "Subscribes to Started, Moved, TargetChanged, Dropped, and Cancelled events."),
                 ],
             }
         }
     }
 }
 
-const SNIPPET: &str = r#"let release = ReleasePolicy::<Token>::strategy(CollisionStrategy::ClosestCenter)
+const SNIPPET: &str = r#"fn horizontal_band(req: CollisionRequest<Token>) -> Vec<Collision> {
+    if !req.pointer.is_finite() { return Vec::new(); }
+    let pad_y = req.max_distance.max(0.0);
+    let pad_x = pad_y.max(24.0);
+    let mut hits: Vec<Collision> = req.candidates.iter()
+        .filter(|c| {
+            c.rect.is_finite()
+                && req.pointer.y >= c.rect.y - pad_y
+                && req.pointer.y <= c.rect.y + c.rect.height + pad_y
+                && req.pointer.x >= c.rect.x - pad_x
+                && req.pointer.x <= c.rect.x + c.rect.width + pad_x
+        })
+        .map(|c| {
+            let cx = c.rect.x + c.rect.width * 0.5;
+            Collision::new(c.id, (req.pointer.x - cx).abs())
+        })
+        .collect();
+    hits.sort_by(|a, b| a.score.total_cmp(&b.score));
+    hits
+}
+
+let release = ReleasePolicy::<Token>::default()
+    .with_collision(CollisionDetector::Fn(horizontal_band))
     .with_retention(HoverRetention::Sticky);
 
 DndProvider::<Token> {
     release,
+    on_event: move |ev: DndEvent<Token>| log_event(ev),
     if debug_on() {
         DndDebugOverlay::<Token> {}
     }
-    MonitorLog {} // calls use_dnd_monitor::<Token>(...)
-    // Draggables + DropZones...
+    // Draggables + DropZones (style refusals with data-rejected:...)
+    DragOverlay::<Token> {
+        render: move |tok: Token| rsx! { "{tok.label()}" },
+    }
 }"#;
 
-const ZONE_A: ZoneId = ZoneId(7501);
-const ZONE_B: ZoneId = ZoneId(7502);
-const ZONE_C: ZoneId = ZoneId(7503);
+const ZONE_A: ZoneId = ZoneId::new(7501);
+const ZONE_B: ZoneId = ZoneId::new(7502);
+const ZONE_C: ZoneId = ZoneId::new(7503);
 
 fn zone_label(id: ZoneId) -> &'static str {
     if id == ZONE_A {
@@ -61,15 +90,82 @@ fn zone_label(id: ZoneId) -> &'static str {
     }
 }
 
-fn strategy_desc(strategy: CollisionStrategy) -> &'static str {
-    match strategy {
-        CollisionStrategy::PointerWithin => "Hits only when the pointer is inside a zone rect.",
-        CollisionStrategy::ClosestCenter => {
-            "Picks the nearest zone center, even across empty gaps."
+fn horizontal_band_collision(req: CollisionRequest<Token>) -> Vec<Collision> {
+    if !req.pointer.is_finite() {
+        return Vec::new();
+    }
+    let pad_y = if req.max_distance.is_finite() && req.max_distance > 0.0 {
+        req.max_distance
+    } else {
+        0.0
+    };
+    let pad_x = pad_y.max(24.0);
+    let mut hits: Vec<Collision> = req
+        .candidates
+        .iter()
+        .filter(|c| {
+            c.rect.is_finite()
+                && req.pointer.y >= c.rect.y - pad_y
+                && req.pointer.y <= c.rect.y + c.rect.height + pad_y
+                && req.pointer.x >= c.rect.x - pad_x
+                && req.pointer.x <= c.rect.x + c.rect.width + pad_x
+        })
+        .map(|c| {
+            let cx = c.rect.x + c.rect.width * 0.5;
+            Collision::new(c.id, (req.pointer.x - cx).abs())
+        })
+        .collect();
+    hits.sort_by(|a, b| a.score.total_cmp(&b.score));
+    hits
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InspectorCollision {
+    PointerWithin,
+    ClosestCenter,
+    ClosestCorners,
+    RectIntersection,
+    FirstMatch,
+    CustomFn,
+}
+
+impl InspectorCollision {
+    const ALL: [(&'static str, Self); 6] = [
+        ("PointerWithin", Self::PointerWithin),
+        ("ClosestCenter", Self::ClosestCenter),
+        ("ClosestCorners", Self::ClosestCorners),
+        ("RectIntersect", Self::RectIntersection),
+        ("FirstMatch", Self::FirstMatch),
+        ("Custom Fn", Self::CustomFn),
+    ];
+
+    fn release_policy(self, retention: HoverRetention) -> ReleasePolicy<Token> {
+        let base = match self {
+            Self::PointerWithin => ReleasePolicy::strategy(CollisionStrategy::PointerWithin),
+            Self::ClosestCenter => ReleasePolicy::strategy(CollisionStrategy::ClosestCenter),
+            Self::ClosestCorners => ReleasePolicy::strategy(CollisionStrategy::ClosestCorners),
+            Self::RectIntersection => ReleasePolicy::strategy(CollisionStrategy::RectIntersection),
+            Self::FirstMatch => ReleasePolicy::first_match([
+                CollisionStrategy::PointerWithin,
+                CollisionStrategy::ClosestCorners,
+            ]),
+            Self::CustomFn => ReleasePolicy::default()
+                .with_collision(CollisionDetector::Fn(horizontal_band_collision)),
+        };
+        base.with_retention(retention)
+    }
+
+    fn desc(self) -> &'static str {
+        match self {
+            Self::PointerWithin => "Hits only when the pointer is inside a zone rect.",
+            Self::ClosestCenter => "Picks the nearest zone center, even across empty gaps.",
+            Self::ClosestCorners => "Ranks zones by distance from the four corners.",
+            Self::RectIntersection => "Matches zones overlapping the dragged card rect.",
+            Self::FirstMatch => {
+                "Exact PointerWithin hit first, falling back to ClosestCorners in gaps."
+            }
+            Self::CustomFn => "Custom fn: matches nearest column X within the zone row band.",
         }
-        CollisionStrategy::ClosestCorners => "Ranks zones by distance from the four corners.",
-        CollisionStrategy::RectIntersection => "Matches zones overlapping the dragged card rect.",
-        _ => "Custom collision ranking.",
     }
 }
 
@@ -136,19 +232,57 @@ struct LogEntry {
 
 #[component]
 fn InspectorDemo() -> Element {
-    let mut strategy = use_signal(|| CollisionStrategy::PointerWithin);
+    let mut strategy = use_signal(|| InspectorCollision::PointerWithin);
     let mut retention = use_signal(|| HoverRetention::Exact);
     let mut debug_on = use_signal(|| false);
     let mut logs = use_signal(Vec::<LogEntry>::new);
-    let seq = use_signal(|| 0u32);
+    let mut seq = use_signal(|| 0u32);
     let mut last_drop = use_signal(|| None::<(Token, ZoneId)>);
 
     let active_strategy = strategy();
     let active_retention = retention();
     let is_debug = debug_on();
     let active_last_drop = last_drop();
-    let release =
-        ReleasePolicy::<Token>::strategy(active_strategy).with_retention(active_retention);
+    let release = active_strategy.release_policy(active_retention);
+
+    let on_event = move |ev: DndEvent<Token>| {
+        let (kind, detail) = match ev {
+            DndEvent::Started(snap) => (LogKind::Start, snap.payload.label().to_string()),
+            DndEvent::TargetChanged {
+                previous, current, ..
+            } => {
+                let from = previous.map(zone_label).unwrap_or("none");
+                let to = current.map(zone_label).unwrap_or("none");
+                (LogKind::Target, format!("{from} -> {to}"))
+            }
+            DndEvent::Dropped(receipt) => (
+                LogKind::Drop,
+                format!(
+                    "{} -> {}",
+                    receipt.outcome.payload.label(),
+                    zone_label(receipt.outcome.to)
+                ),
+            ),
+            DndEvent::Cancelled { drag, reason } => (
+                LogKind::Cancel,
+                format!("{} ({:?})", drag.payload.label(), reason),
+            ),
+            DndEvent::Moved(_) => return,
+            _ => return,
+        };
+        let next = seq() + 1;
+        seq.set(next);
+        let mut list = logs.write();
+        list.insert(
+            0,
+            LogEntry {
+                seq: next,
+                kind,
+                detail,
+            },
+        );
+        list.truncate(20);
+    };
 
     let strat_btn = |active: bool| {
         if active {
@@ -161,8 +295,8 @@ fn InspectorDemo() -> Element {
     rsx! {
         DndProvider::<Token> {
             release,
+            on_event,
             LiveRegion::<Token> {}
-            MonitorBridge { logs, seq }
             if is_debug {
                 DndDebugOverlay::<Token> {}
             }
@@ -216,14 +350,14 @@ fn InspectorDemo() -> Element {
                             (ZONE_C, "Zone C", "Token A only", false),
                         ] {
                             DropZone::<Token> {
-                                key: "{id.0}",
+                                key: "{id}",
                                 id,
                                 label: title,
                                 accepts: move |payload: Token| accept_b || payload == Token::A,
                                 on_drop: move |o: DropOutcome<Token>| {
                                     last_drop.set(Some((o.payload, o.to)));
                                 },
-                                class: "group/zone flex min-h-48 flex-col justify-between rounded-xl border border-dashed border-zinc-200 bg-zinc-50/50 p-4 transition-colors data-active:border-zinc-300 data-over:border-solid data-over:border-zinc-900 data-over:bg-zinc-100/90 dark:border-zinc-800 dark:bg-zinc-950/50 dark:data-active:border-zinc-700 dark:data-over:border-zinc-200 dark:data-over:bg-zinc-800/75",
+                                class: "dnd-rejectable group/zone flex min-h-48 flex-col justify-between rounded-xl border border-dashed border-zinc-200 bg-zinc-50/50 p-4 transition-colors data-active:border-zinc-300 data-over:border-solid data-over:border-zinc-900 data-over:bg-zinc-100/90 dark:border-zinc-800 dark:bg-zinc-950/50 dark:data-active:border-zinc-700 dark:data-over:border-zinc-200 dark:data-over:bg-zinc-800/75",
                                 div { class: "flex items-start justify-between gap-2",
                                     div {
                                         div { class: "text-[13px] font-semibold text-zinc-900 dark:text-zinc-100",
@@ -234,7 +368,7 @@ fn InspectorDemo() -> Element {
                                         }
                                     }
                                     span { class: "font-mono text-[10px] tabular-nums text-zinc-400 dark:text-zinc-600",
-                                        "#{id.0}"
+                                        "#{id}"
                                     }
                                 }
 
@@ -252,6 +386,9 @@ fn InspectorDemo() -> Element {
                                     }
                                     span { class: "hidden font-mono text-[10px] font-medium uppercase tracking-wider text-zinc-700 group-data-over/zone:inline dark:text-zinc-300",
                                         "Target"
+                                    }
+                                    span { class: "dnd-rejected-badge font-mono text-[10px] font-medium uppercase tracking-wider text-rose-700 dark:text-rose-300",
+                                        "Rejected"
                                     }
                                 }
                             }
@@ -272,12 +409,7 @@ fn InspectorDemo() -> Element {
                             }
                         }
                         div { class: "grid grid-cols-2 gap-1",
-                            for (label, strat) in [
-                                ("PointerWithin", CollisionStrategy::PointerWithin),
-                                ("ClosestCenter", CollisionStrategy::ClosestCenter),
-                                ("ClosestCorners", CollisionStrategy::ClosestCorners),
-                                ("RectIntersect", CollisionStrategy::RectIntersection),
-                            ] {
+                            for (label, strat) in InspectorCollision::ALL {
                                 button {
                                     key: "{label}",
                                     r#type: "button",
@@ -289,7 +421,7 @@ fn InspectorDemo() -> Element {
                             }
                         }
                         p { class: "mt-2 min-h-[2.25rem] text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400",
-                            "{strategy_desc(active_strategy)}"
+                            "{active_strategy.desc()}"
                         }
                     }
 
@@ -325,7 +457,7 @@ fn InspectorDemo() -> Element {
                         div { class: "flex h-9 items-center justify-between border-b border-zinc-100 px-3.5 dark:border-zinc-800/70",
                             div { class: "flex items-center gap-1.5",
                                 code { class: "text-[10.5px] font-medium text-zinc-500 dark:text-zinc-400",
-                                    "use_dnd_monitor"
+                                    "on_event"
                                 }
                                 if !logs.read().is_empty() {
                                     span { class: "rounded bg-zinc-100 px-1 py-0.5 font-mono text-[9.5px] tabular-nums text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400",
@@ -371,8 +503,13 @@ fn InspectorDemo() -> Element {
             }
 
             DragOverlay::<Token> {
-                class: "pointer-events-none",
-                InspectorGhost {}
+                match_source: true,
+                class: "pointer-events-none flex h-9 items-center gap-2.5 rounded-lg border border-zinc-200/90 bg-white px-3.5 text-[12.5px] text-zinc-900 shadow-[0_12px_28px_-6px_rgba(9,9,11,0.18),0_2px_6px_rgba(9,9,11,0.06)] dark:border-zinc-700/80 dark:bg-zinc-900 dark:text-zinc-100 dark:shadow-[0_14px_32px_-6px_rgba(0,0,0,0.75)]",
+                render: move |tok: Token| rsx! {
+                    span { class: "font-medium tracking-[-0.005em]", "{tok.label()}" }
+                    span { class: "h-3 w-px bg-zinc-200 dark:bg-zinc-800" }
+                    span { class: "text-[11px] text-zinc-400 dark:text-zinc-500", "{tok.rule()}" }
+                },
             }
         }
     }
@@ -384,6 +521,7 @@ fn ArenaStatusBar() -> Element {
     let dragging = dnd.dragging();
     let active_tok = dnd.payload();
     let over = dnd.over().map(zone_label);
+    let rejected = dnd.rejected_over().into_iter().next().map(zone_label);
 
     rsx! {
         div { class: "flex flex-wrap items-center justify-between gap-2 border-t border-zinc-100 pt-3 font-mono text-[11px] text-zinc-400 dark:border-zinc-800/70 dark:text-zinc-500",
@@ -393,68 +531,15 @@ fn ArenaStatusBar() -> Element {
                 span { "state: idle" }
             }
             span {
-                if let Some(target) = over {
+                if let Some(refused) = rejected {
+                    span { class: "text-rose-700 dark:text-rose-300", "rejected: {refused}" }
+                } else if let Some(target) = over {
                     "over: {target}"
                 } else if dragging {
                     "over: none"
                 } else {
                     "zones: 3"
                 }
-            }
-        }
-    }
-}
-
-#[component]
-fn MonitorBridge(mut logs: Signal<Vec<LogEntry>>, mut seq: Signal<u32>) -> Element {
-    use_dnd_monitor::<Token>(move |ev| {
-        let (kind, detail) = match ev {
-            DndEvent::Started(snap) => (LogKind::Start, snap.payload.label().to_string()),
-            DndEvent::TargetChanged {
-                previous, current, ..
-            } => {
-                let from = previous.map(zone_label).unwrap_or("none");
-                let to = current.map(zone_label).unwrap_or("none");
-                (LogKind::Target, format!("{from} -> {to}"))
-            }
-            DndEvent::Dropped(receipt) => (
-                LogKind::Drop,
-                format!(
-                    "{} -> {}",
-                    receipt.outcome.payload.label(),
-                    zone_label(receipt.outcome.to)
-                ),
-            ),
-            DndEvent::Cancelled { drag, reason } => (
-                LogKind::Cancel,
-                format!("{} ({:?})", drag.payload.label(), reason),
-            ),
-            DndEvent::Moved(_) => return,
-            _ => return,
-        };
-        let next = seq() + 1;
-        seq.set(next);
-        let mut list = logs.write();
-        list.insert(
-            0,
-            LogEntry {
-                seq: next,
-                kind,
-                detail,
-            },
-        );
-        list.truncate(20);
-    });
-    rsx! {}
-}
-
-#[component]
-fn InspectorGhost() -> Element {
-    let dnd = use_dnd::<Token>();
-    rsx! {
-        if let Some(tok) = dnd.payload() {
-            div { class: "inline-flex h-9 items-center rounded-lg border border-zinc-200/90 bg-white/95 px-3.5 text-[12.5px] font-medium tracking-[-0.005em] text-zinc-900 shadow-[0_12px_28px_-6px_rgba(9,9,11,0.18),0_2px_6px_rgba(9,9,11,0.06)] backdrop-blur-sm dark:border-zinc-700/80 dark:bg-zinc-900/95 dark:text-zinc-100 dark:shadow-[0_14px_32px_-6px_rgba(0,0,0,0.75)]",
-                span { "{tok.label()}" }
             }
         }
     }

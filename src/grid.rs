@@ -3,6 +3,7 @@
 //! (insert-and-reflow) or [`crate::sortable::apply_swap`] (swap). See
 //! [`crate::sortable`] for full sortable documentation.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
@@ -12,14 +13,20 @@ use dioxus::prelude::*;
 
 use crate::a11y::use_reduced_motion_css;
 use crate::core::activation::DEFAULT_DRAG_THRESHOLD_PX;
-use crate::core::components::{merge_style_user_last, pointer_client, primary_press};
+use crate::core::components::{
+    duration_ms, merge_style_user_last, pointer_client, primary_press, render_element_tag,
+    TagContentModel,
+};
 use crate::core::hooks::use_rect_refresh_thunk;
-use crate::core::{platform, GestureEffect, GestureEvent, GesturePhase, Point, PointerId, Rect};
+use crate::core::{
+    platform, ElementTag, GestureEffect, GestureEvent, GesturePhase, Point, PointerId, Rect,
+};
 use crate::sortable::{
     build_render_keys, capture_anchor, check_release_recovery, checked_sort_event,
     find_containing_rect, has_any_rect, list_bounds_from_signals, measure_rect, mounted_at,
     reanchor_rects, rect_at, refresh_rects, release_mounted_pointer, retain_sortable_keys,
-    AnchorAction, AnchorContext, CaptureShield, RenderKey, ReorderMode, SortEvent,
+    use_sort_sim_registration, AnchorContext, AnchorQueue, CaptureShield, MeasureGeneration,
+    RenderKey, ReorderMode, SortEvent,
 };
 
 /// 2D cell coordinate within a [`SortableGrid`].
@@ -38,20 +45,29 @@ impl GridCell {
 
 /// Grid cell `(row, col)` of a flat index in a grid with `cols` columns.
 #[must_use]
-pub fn cell_of(index: usize, cols: usize) -> GridCell {
-    let cols = cols.max(1);
+pub const fn cell_of(index: usize, cols: usize) -> GridCell {
+    let cols = if cols == 0 { 1 } else { cols };
     GridCell::new(index / cols, index % cols)
 }
 
 /// Flat index of `cell` in a grid with `cols` columns, or `None` if outside `len`.
 #[must_use]
-pub fn index_of(cell: GridCell, cols: usize, len: usize) -> Option<usize> {
-    let cols = cols.max(1);
+pub const fn index_of(cell: GridCell, cols: usize, len: usize) -> Option<usize> {
+    let cols = if cols == 0 { 1 } else { cols };
     if cell.col >= cols {
         return None;
     }
-    let ix = cell.row.checked_mul(cols)?.checked_add(cell.col)?;
-    (ix < len).then_some(ix)
+    let Some(row_offset) = cell.row.checked_mul(cols) else {
+        return None;
+    };
+    let Some(ix) = row_offset.checked_add(cell.col) else {
+        return None;
+    };
+    if ix < len {
+        Some(ix)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -161,6 +177,9 @@ fn grid_preview_slot(ix: usize, from: usize, over: usize, mode: ReorderMode) -> 
     }
 }
 
+const IDLE_TILE_STYLE: &str =
+    "touch-action: none; z-index: auto; transform: translate(0px, 0px); transition: none;";
+
 #[must_use]
 fn grid_tile_style_with(
     ix: usize,
@@ -169,23 +188,31 @@ fn grid_tile_style_with(
     mode: ReorderMode,
     live_preview: bool,
     transition: Duration,
-) -> String {
-    let duration_ms = transition.as_secs_f64() * 1000.0;
+) -> Cow<'static, str> {
     match (live_preview, drag) {
         (true, GridDragState::Dragging { from, over }) => {
             let dest = over
                 .map(|to| grid_preview_slot(ix, from, to, mode))
                 .unwrap_or(ix);
-            let (dx, dy) = match (rect_for(ix), rect_for(dest)) {
-                (Some(cur), Some(target)) if dest != ix => (target.x - cur.x, target.y - cur.y),
-                _ => (0.0, 0.0),
+            let (dx, dy) = if dest != ix {
+                match (rect_for(ix), rect_for(dest)) {
+                    (Some(cur), Some(target)) => (target.x - cur.x, target.y - cur.y),
+                    _ => (0.0, 0.0),
+                }
+            } else {
+                (0.0, 0.0)
             };
-            let z = if ix == from { " z-index: 10;" } else { "" };
-            format!(
-                "touch-action: none; transform: translate({dx}px, {dy}px); transition: transform {duration_ms}ms cubic-bezier(0.2, 0, 0, 1);{z}"
-            )
+            let z = if ix == from {
+                " z-index: 10;"
+            } else {
+                " z-index: auto;"
+            };
+            let ms = duration_ms(transition);
+            Cow::Owned(format!(
+                "touch-action: none; transform: translate({dx}px, {dy}px); transition: transform {ms}ms cubic-bezier(0.2, 0, 0, 1);{z}"
+            ))
         }
-        _ => "touch-action: none; transform: translate(0px, 0px); transition: none;".to_string(),
+        _ => Cow::Borrowed(IDLE_TILE_STYLE),
     }
 }
 
@@ -198,7 +225,7 @@ fn grid_tile_style(
     mode: ReorderMode,
     live_preview: bool,
     transition: Duration,
-) -> String {
+) -> Cow<'static, str> {
     grid_tile_style_with(
         ix,
         drag,
@@ -243,10 +270,19 @@ pub fn SortableGrid(
     /// hook state or focus and the backing collection can reorder.
     #[props(default)]
     item_key: Option<Callback<usize, String>>,
+    /// Semantic HTML tag for the grid container (defaults to [`ElementTag::Div`],
+    /// e.g. [`ElementTag::Ul`], [`ElementTag::Ol`], or [`ElementTag::Section`]).
+    #[props(default)]
+    as_tag: ElementTag,
+    /// Semantic HTML tag for each rendered tile wrapper (defaults to
+    /// [`ElementTag::Div`], e.g. [`ElementTag::Li`]).
+    #[props(default)]
+    item_tag: ElementTag,
     #[props(extends = div, extends = GlobalAttributes)] attributes: Vec<Attribute>,
 ) -> Element {
     let render_keys = build_render_keys(len, item_key);
     let index_keys = use_signal(|| render_keys.clone());
+    use_sort_sim_registration(len, on_sort);
     // Exposed as data-mode for styling; mode itself does not change emitted SortEvents.
     let mode_str = mode.as_str();
     let mut drag_state = use_signal(GridDragState::default);
@@ -266,12 +302,12 @@ pub fn SortableGrid(
     let cols = cols.max(1);
     let style = merge_style_user_last(
         &mut attributes,
-        &format!("display: grid; grid-template-columns: repeat({cols}, 1fr);"),
+        &format!("display: grid; grid-template-columns: repeat({cols}, minmax(0, 1fr));"),
     );
 
     let rects = use_signal(HashMap::<RenderKey, Rect>::new);
     let mounteds = use_signal(HashMap::<RenderKey, Rc<MountedData>>::new);
-    let generations = use_signal(HashMap::<RenderKey, u64>::new);
+    let generations = use_signal(HashMap::<RenderKey, MeasureGeneration>::new);
     use_effect(use_reactive!(|(render_keys)| {
         retain_sortable_keys(render_keys, index_keys, rects, mounteds, generations);
         if !drag_state.peek().is_dragging() {
@@ -281,11 +317,10 @@ pub fn SortableGrid(
 
     let container = use_signal(|| None::<Rc<MountedData>>);
     let anchor = use_signal(|| None::<Point>);
-    let reanchor_busy = use_signal(|| false);
-    let reanchor_pending = use_signal(|| None::<AnchorAction>);
+    let reanchor_queue = use_hook(|| CopyValue::new(AnchorQueue::default()));
     let mut last_pointer = use_hook(|| CopyValue::new(Point::default()));
     let is_dragging_cb = use_callback(move |()| drag_state.peek().is_dragging());
-    let on_shift_cb = use_callback(move |(_dx, _dy): (f64, f64)| {
+    let on_shift_cb = use_callback(move |_delta: Point| {
         let current = *drag_state.peek();
         if let GridDragState::Dragging { from, over } = current {
             let at = *last_pointer.read();
@@ -299,8 +334,7 @@ pub fn SortableGrid(
         container,
         anchor,
         rects,
-        busy: reanchor_busy,
-        pending: reanchor_pending,
+        queue: reanchor_queue,
         is_dragging: is_dragging_cb,
         on_shift: on_shift_cb,
     };
@@ -315,8 +349,11 @@ pub fn SortableGrid(
     // Consecutive empty-held moves seen mid-drag (lost-release debounce).
     let mut empty_held_moves = use_signal(|| 0u8);
     let mut step = move |event: GestureEvent| -> GestureEffect {
-        let (next, fx) = crate::core::transition(*gesture.peek(), event, DEFAULT_DRAG_THRESHOLD_PX);
-        gesture.set(next);
+        let previous = *gesture.peek();
+        let (next, fx) = crate::core::transition(previous, event, DEFAULT_DRAG_THRESHOLD_PX);
+        if next != previous {
+            gesture.set(next);
+        }
         if matches!(next, GesturePhase::Idle) && *captured.peek() {
             captured.set(false);
         }
@@ -380,104 +417,237 @@ pub fn SortableGrid(
     let reduced_motion_css = use_reduced_motion_css();
     let current_drag = drag_state();
 
-    rsx! {
-        // Placed outside the grid container so <style> is not counted as a grid child.
-        {reduced_motion_css}
-        div {
-            style: style,
-            "data-mode": mode_str,
-            onmounted: move |evt: Event<MountedData>| {
-                let mut container = container;
-                container.set(Some(evt.data()));
-            },
-            onpointermove: move |evt: PointerEvent| {
-                let at = pointer_client(&evt);
-                let pid = PointerId::new(evt.pointer_id());
-                if check_release_recovery(
-                    &evt,
-                    drag_state.peek().drag_from(),
-                    pid,
-                    empty_held_moves,
-                    index_keys,
-                    mounteds,
-                ) {
-                    feed(GestureEvent::Up { at, pointer_id: pid });
+    let on_container_mounted = move |evt: Event<MountedData>| {
+        let mut container = container;
+        container.set(Some(evt.data()));
+    };
+    let on_pointer_move = move |evt: PointerEvent| {
+        if matches!(*gesture.peek(), GesturePhase::Idle) {
+            return;
+        }
+        let at = pointer_client(&evt);
+        let pid = PointerId::new(evt.pointer_id());
+        if check_release_recovery(
+            &evt,
+            drag_state.peek().drag_from(),
+            pid,
+            empty_held_moves,
+            index_keys,
+            mounteds,
+        ) {
+            feed(GestureEvent::Up {
+                at,
+                pointer_id: pid,
+            });
+            return;
+        }
+        feed(GestureEvent::Move {
+            at,
+            pointer_id: pid,
+        });
+    };
+    let on_pointer_up = move |evt: PointerEvent| {
+        if matches!(*gesture.peek(), GesturePhase::Idle) {
+            return;
+        }
+        let pid = PointerId::new(evt.pointer_id());
+        release_mounted_pointer(
+            drag_state.peek().pressed_or_dragging_from(),
+            pid,
+            index_keys,
+            mounteds,
+        );
+        feed(GestureEvent::Up {
+            at: pointer_client(&evt),
+            pointer_id: pid,
+        });
+    };
+    let on_pointer_cancel = move |evt: PointerEvent| {
+        if matches!(*gesture.peek(), GesturePhase::Idle) {
+            return;
+        }
+        let pid = PointerId::new(evt.pointer_id());
+        release_mounted_pointer(
+            drag_state.peek().pressed_or_dragging_from(),
+            pid,
+            index_keys,
+            mounteds,
+        );
+        feed(GestureEvent::Cancel);
+    };
+    let on_lost_pointer_capture = move |_| {
+        if !matches!(*gesture.peek(), GesturePhase::Idle) {
+            feed(GestureEvent::Cancel);
+        }
+    };
+    // Block long-press context menu mid-gesture (Android); allow when idle.
+    let on_context_menu = move |evt: Event<MouseData>| {
+        if !matches!(*gesture.peek(), GesturePhase::Idle) {
+            evt.prevent_default();
+        }
+    };
+
+    let tiles: Vec<Element> = (0..len)
+        .zip(render_keys)
+        .map(|(ix, render_key)| {
+            let key_str = render_key.as_str().to_owned();
+            let tile_class = item_class.clone();
+            let tile_style = grid_tile_style_with(
+                ix,
+                current_drag,
+                |i| rect_at(i, index_keys, rects),
+                mode,
+                live_preview,
+                transition,
+            );
+            let is_dragging = current_drag.drag_from() == Some(ix);
+            let is_drop_target =
+                current_drag.over() == Some(ix) && current_drag.drag_from() != Some(ix);
+            let on_tile_mounted = move |evt: Event<MountedData>| {
+                let m: Rc<MountedData> = evt.data();
+                let mut mounteds = mounteds;
+                mounteds.write().insert(render_key.clone(), m.clone());
+                measure_rect(render_key.clone(), m, mounteds, rects, generations);
+            };
+            let on_tile_down = move |evt: PointerEvent| {
+                if !primary_press(&evt) {
                     return;
                 }
-                feed(GestureEvent::Move { at, pointer_id: pid });
-            },
-            onpointerup: move |evt: PointerEvent| {
+                // Suppress focus, text selection, and native <img>/<a> drag hijack (mirrors Draggable).
+                evt.prevent_default();
+                evt.stop_propagation();
+                empty_held_moves.set(0);
+                refresh_rects(mounteds, rects, generations);
+                capture_anchor(anchor_ctx);
                 let pid = PointerId::new(evt.pointer_id());
-                release_mounted_pointer(
-                    drag_state.peek().pressed_or_dragging_from(),
-                    pid,
-                    index_keys,
-                    mounteds,
-                );
-                feed(GestureEvent::Up { at: pointer_client(&evt), pointer_id: pid });
-            },
-            onpointercancel: move |evt: PointerEvent| {
-                let pid = PointerId::new(evt.pointer_id());
-                release_mounted_pointer(
-                    drag_state.peek().pressed_or_dragging_from(),
-                    pid,
-                    index_keys,
-                    mounteds,
-                );
-                feed(GestureEvent::Cancel);
-            },
-            onlostpointercapture: move |_| feed(GestureEvent::Cancel),
-            // Block long-press context menu mid-gesture (Android); allow when idle.
-            oncontextmenu: move |evt: Event<MouseData>| {
-                if !matches!(*gesture.peek(), GesturePhase::Idle) {
-                    evt.prevent_default();
-                }
-            },
-            ..attributes,
-            if current_drag.is_dragging() && !captured() {
-                CaptureShield {}
+                drag_state.set(GridDragState::Pressed { from: ix });
+                captured.set(match mounted_at(ix, index_keys, mounteds) {
+                    Some(n) => platform::capture_pointer(&n, pid),
+                    None => false,
+                });
+                feed(GestureEvent::Down {
+                    at: pointer_client(&evt),
+                    pointer_id: pid,
+                });
+            };
+            let tile_content = render.call(ix);
+            render_element_tag!(item_tag, key: key_str, {
+                class: tile_class,
+                "data-dnd-motion": true,
+                style: tile_style.as_ref(),
+                "data-dragging": if is_dragging { "true" },
+                "data-drop-target": if is_drop_target { "true" },
+                onmounted: on_tile_mounted,
+                onpointerdown: on_tile_down,
+                {tile_content}
+            })
+        })
+        .collect();
+
+    let show_shield = current_drag.is_dragging() && !captured();
+    let has_aux = reduced_motion_css.is_some() || show_shield;
+    let grid_aux = rsx! {
+        {reduced_motion_css.clone()}
+        if show_shield {
+            CaptureShield {
+                on_pointer_move,
+                on_pointer_up,
+                on_pointer_cancel,
+                on_context_menu,
             }
-            for (ix, render_key) in (0..len).zip(render_keys) {
-                div {
-                    key: "{render_key}",
-                    class: item_class.clone(),
-                    "data-dnd-motion": true,
-                    style: grid_tile_style_with(
-                        ix,
-                        current_drag,
-                        |i| rect_at(i, index_keys, rects),
-                        mode,
-                        live_preview,
-                        transition,
-                    ),
-                    "data-dragging": if current_drag.drag_from() == Some(ix) { "true" },
-                    "data-drop-target": if current_drag.over() == Some(ix) && current_drag.drag_from() != Some(ix) { "true" },
-                    onmounted: move |evt: Event<MountedData>| {
-                        let m: Rc<MountedData> = evt.data();
-                        let mut mounteds = mounteds;
-                        mounteds.write().insert(render_key.clone(), m.clone());
-                        measure_rect(render_key.clone(), m, mounteds, rects, generations);
-                    },
-                    onpointerdown: move |evt: PointerEvent| {
-                        if !primary_press(&evt) { return; }
-                        // Suppress focus, text selection, and native <img>/<a> drag hijack (mirrors Draggable).
-                        evt.prevent_default();
-                        evt.stop_propagation();
-                        empty_held_moves.set(0);
-                        refresh_rects(mounteds, rects, generations);
-                        capture_anchor(anchor_ctx);
-                        let pid = PointerId::new(evt.pointer_id());
-                        drag_state.set(GridDragState::Pressed { from: ix });
-                        captured.set(match mounted_at(ix, index_keys, mounteds) {
-                            Some(n) => platform::capture_pointer(&n, pid),
-                            None => false,
-                        });
-                        feed(GestureEvent::Down { at: pointer_client(&evt), pointer_id: pid });
-                    },
-                    {render.call(ix)}
+        }
+    };
+    let table_inline_aux = (as_tag == ElementTag::Table && has_aux).then(|| {
+        rsx! {
+            tfoot {
+                aria_hidden: true,
+                style: "position: absolute; width: 0; height: 0; border: 0; padding: 0; margin: 0; overflow: hidden;",
+                tr {
+                    td {
+                        style: "padding: 0; border: 0;",
+                        {grid_aux.clone()}
+                    }
                 }
             }
         }
+    });
+    let grid_node = render_element_tag!(as_tag, {
+        style: style,
+        "data-mode": mode_str,
+        onmounted: on_container_mounted,
+        onpointermove: on_pointer_move,
+        onpointerup: on_pointer_up,
+        onpointercancel: on_pointer_cancel,
+        onlostpointercapture: on_lost_pointer_capture,
+        oncontextmenu: on_context_menu,
+        ..attributes,
+        {tiles.into_iter()}
+        {table_inline_aux}
+    });
+
+    match as_tag.content_model() {
+        TagContentModel::Table => rsx! { {grid_node} },
+        TagContentModel::TableRow => rsx! {
+            {grid_node}
+            if has_aux {
+                tr {
+                    aria_hidden: true,
+                    style: "position: absolute; width: 0; height: 0; border: 0; padding: 0; margin: 0; overflow: hidden;",
+                    td {
+                        style: "padding: 0; border: 0;",
+                        {grid_aux}
+                    }
+                }
+            }
+        },
+        TagContentModel::TableBody if as_tag == ElementTag::Tfoot => rsx! {
+            {grid_node}
+            if has_aux {
+                tbody {
+                    aria_hidden: true,
+                    style: "position: absolute; width: 0; height: 0; border: 0; padding: 0; margin: 0; overflow: hidden;",
+                    tr {
+                        td {
+                            style: "padding: 0; border: 0;",
+                            {grid_aux}
+                        }
+                    }
+                }
+            }
+        },
+        TagContentModel::TableBody => {
+            // Inside `<table>`, wrap auxiliary `<style>`/`<div>` elements in a hidden
+            // `<tfoot><tr><td>` so neither `<tbody>`/`<thead>` nor `<table>` receives invalid children.
+            rsx! {
+                {grid_node}
+                if has_aux {
+                    tfoot {
+                        aria_hidden: true,
+                        style: "position: absolute; width: 0; height: 0; border: 0; padding: 0; margin: 0;",
+                        tr {
+                            td {
+                                style: "padding: 0; border: 0;",
+                                {grid_aux}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        TagContentModel::Flow | TagContentModel::List => rsx! {
+            // Placed outside the grid container so <style> is not counted as a grid child
+            // or injected into restricted parent tags (<ul>, <ol>, <tbody>).
+            {reduced_motion_css}
+            {grid_node}
+            if show_shield {
+                CaptureShield {
+                    on_pointer_move,
+                    on_pointer_up,
+                    on_pointer_cancel,
+                    on_context_menu,
+                }
+            }
+        },
     }
 }
 
@@ -565,12 +735,12 @@ mod tests {
         dom.rebuild_in_place();
         let html = dioxus_ssr::render(&dom);
         assert!(
-            html.contains("grid-template-columns: repeat(1, 1fr);"),
-            "cols == 0 must clamp to repeat(1, 1fr): {html}"
+            html.contains("grid-template-columns: repeat(1, minmax(0, 1fr));"),
+            "cols == 0 must clamp to repeat(1, minmax(0, 1fr)): {html}"
         );
         assert!(
-            !html.contains("repeat(0, 1fr)"),
-            "invalid repeat(0, 1fr) must not be emitted: {html}"
+            !html.contains("repeat(0,"),
+            "invalid repeat(0, ...) must not be emitted: {html}"
         );
     }
 
@@ -620,5 +790,251 @@ mod tests {
 
         let disabled = grid_tile_style(3, drag, &rects, ReorderMode::Swap, false, dur);
         assert!(disabled.contains("translate(0px, 0px); transition: none;"));
+    }
+
+    #[test]
+    fn sortable_grid_renders_ul_and_li_semantic_tags() {
+        fn app() -> Element {
+            rsx! {
+                SortableGrid {
+                    len: 3,
+                    cols: 2,
+                    as_tag: ElementTag::Ul,
+                    item_tag: ElementTag::Li,
+                    class: "tile-grid",
+                    item_class: "tile-cell".to_string(),
+                    render: move |ix| rsx! { "tile-{ix}" },
+                    on_sort: move |_| {},
+                }
+            }
+        }
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(
+            html.contains(r#"<ul style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));" data-mode="insert" class="tile-grid">"#),
+            "root container must render <ul> with grid style, mode, and forwarded class: {html}"
+        );
+        assert_eq!(
+            html.matches("<li ").count(),
+            3,
+            "each tile must render <li>: {html}"
+        );
+        assert_eq!(
+            html.matches(r#"class="tile-cell""#).count(),
+            3,
+            "each <li> must carry item_class: {html}"
+        );
+        assert!(
+            html.contains("tile-0</li>") && html.contains("tile-2</li>"),
+            "tiles must render inside <li> elements: {html}"
+        );
+        assert!(html.contains("</ul>"), "closing </ul> tag missing: {html}");
+        assert!(
+            !html.contains("<div"),
+            "no <div> wrapper should render for Ul/Li grid at rest: {html}"
+        );
+    }
+
+    #[test]
+    fn sortable_grid_registers_updates_invokes_and_unregisters_in_sort_sim_registry() {
+        use std::cell::{Cell, RefCell};
+
+        use crate::sortable::SortSimRegistry;
+
+        #[derive(Clone, Props)]
+        struct ProbeProps {
+            registry: Rc<Cell<Option<SortSimRegistry>>>,
+            mounted: Rc<Cell<bool>>,
+            len: Rc<Cell<usize>>,
+            events: Rc<RefCell<Vec<SortEvent>>>,
+        }
+        impl PartialEq for ProbeProps {
+            fn eq(&self, other: &Self) -> bool {
+                Rc::ptr_eq(&self.registry, &other.registry)
+            }
+        }
+
+        fn app(props: ProbeProps) -> Element {
+            let reg = use_context_provider(SortSimRegistry::new);
+            props.registry.set(Some(reg));
+            let events = props.events.clone();
+            rsx! {
+                if props.mounted.get() {
+                    SortableGrid {
+                        len: props.len.get(),
+                        cols: 2,
+                        render: move |ix| rsx! { "tile-{ix}" },
+                        on_sort: move |ev| events.borrow_mut().push(ev),
+                    }
+                }
+            }
+        }
+
+        let registry_slot = Rc::new(Cell::new(None));
+        let mounted = Rc::new(Cell::new(true));
+        let len = Rc::new(Cell::new(4));
+        let events = Rc::new(RefCell::new(Vec::new()));
+
+        let mut dom = VirtualDom::new_with_props(
+            app,
+            ProbeProps {
+                registry: registry_slot.clone(),
+                mounted: mounted.clone(),
+                len: len.clone(),
+                events: events.clone(),
+            },
+        );
+        dom.rebuild_in_place();
+
+        let reg = registry_slot.get().expect("SortSimRegistry mounted");
+        dom.in_runtime(|| {
+            assert_eq!(reg.targets().len(), 1);
+            let target = reg.latest_target().expect("SortableGrid registered");
+            assert_eq!(target.len, 4);
+            target.on_sort.call(SortEvent::new(1, 3));
+        });
+        assert_eq!(*events.borrow(), vec![SortEvent::new(1, 3)]);
+
+        // Updating `len` updates the registered CopyValue synchronously on re-render.
+        len.set(6);
+        dom.mark_dirty(ScopeId::APP);
+        dom.process_events();
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        dom.in_runtime(|| {
+            let target = reg.latest_target().expect("SortableGrid still registered");
+            assert_eq!(target.len, 6);
+            target.on_sort.call(SortEvent::new(5, 0));
+        });
+        assert_eq!(
+            *events.borrow(),
+            vec![SortEvent::new(1, 3), SortEvent::new(5, 0)]
+        );
+
+        // Unmounting SortableGrid unregisters it from SortSimRegistry.
+        mounted.set(false);
+        dom.mark_dirty(ScopeId::APP);
+        dom.process_events();
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        dom.in_runtime(|| {
+            assert!(reg.latest_target().is_none());
+            assert!(reg.targets().is_empty());
+        });
+    }
+
+    #[test]
+    fn sort_sim_registry_tracks_multiple_lists_and_grids_and_falls_back_on_unmount() {
+        use std::cell::{Cell, RefCell};
+
+        use crate::sortable::{SortSimRegistry, SortableList};
+
+        #[derive(Clone, Props)]
+        struct MultiProps {
+            registry: Rc<Cell<Option<SortSimRegistry>>>,
+            show_grid: Rc<Cell<bool>>,
+            list_events: Rc<RefCell<Vec<SortEvent>>>,
+            grid_events: Rc<RefCell<Vec<SortEvent>>>,
+        }
+        impl PartialEq for MultiProps {
+            fn eq(&self, other: &Self) -> bool {
+                Rc::ptr_eq(&self.registry, &other.registry)
+            }
+        }
+
+        fn app(props: MultiProps) -> Element {
+            let reg = use_context_provider(SortSimRegistry::new);
+            props.registry.set(Some(reg));
+            let list_events = props.list_events.clone();
+            let grid_events = props.grid_events.clone();
+            rsx! {
+                SortableList {
+                    len: 2,
+                    render: move |ix| rsx! { "row-{ix}" },
+                    on_sort: move |ev| list_events.borrow_mut().push(ev),
+                }
+                if props.show_grid.get() {
+                    SortableGrid {
+                        len: 4,
+                        cols: 2,
+                        render: move |ix| rsx! { "tile-{ix}" },
+                        on_sort: move |ev| grid_events.borrow_mut().push(ev),
+                    }
+                }
+            }
+        }
+
+        let registry_slot = Rc::new(Cell::new(None));
+        let show_grid = Rc::new(Cell::new(true));
+        let list_events = Rc::new(RefCell::new(Vec::new()));
+        let grid_events = Rc::new(RefCell::new(Vec::new()));
+
+        let mut dom = VirtualDom::new_with_props(
+            app,
+            MultiProps {
+                registry: registry_slot.clone(),
+                show_grid: show_grid.clone(),
+                list_events: list_events.clone(),
+                grid_events: grid_events.clone(),
+            },
+        );
+        dom.rebuild_in_place();
+
+        let reg = registry_slot.get().expect("SortSimRegistry mounted");
+        dom.in_runtime(|| {
+            let all = reg.targets();
+            assert_eq!(all.len(), 2);
+            assert_eq!(all[0].len, 2);
+            assert_eq!(all[1].len, 4);
+
+            let latest = reg.latest_target().expect("latest registered");
+            assert_eq!(latest.len, 4);
+            latest.on_sort.call(SortEvent::new(0, 3));
+        });
+        assert_eq!(*grid_events.borrow(), vec![SortEvent::new(0, 3)]);
+        assert!(list_events.borrow().is_empty());
+
+        show_grid.set(false);
+        dom.mark_dirty(ScopeId::APP);
+        dom.process_events();
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+
+        dom.in_runtime(|| {
+            assert_eq!(reg.targets().len(), 1);
+            let latest = reg
+                .latest_target()
+                .expect("list fallback after grid unmount");
+            assert_eq!(latest.len, 2);
+            latest.on_sort.call(SortEvent::new(1, 0));
+        });
+        assert_eq!(*list_events.borrow(), vec![SortEvent::new(1, 0)]);
+    }
+
+    #[test]
+    fn sortable_grid_tbody_wraps_auxiliary_style_in_tfoot_cell() {
+        fn app() -> Element {
+            rsx! {
+                table {
+                    SortableGrid {
+                        len: 2,
+                        cols: 2,
+                        as_tag: ElementTag::Tbody,
+                        item_tag: ElementTag::Tr,
+                        render: move |ix| rsx! { td { "cell-{ix}" } },
+                        on_sort: move |_| {},
+                    }
+                }
+            }
+        }
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        let tbody_end = html.find("</tbody>").expect("</tbody> rendered");
+        let style_pos = html.find("<style").expect("<style> rendered");
+        assert!(
+            style_pos > tbody_end
+                && html[tbody_end..style_pos].contains("<tfoot")
+                && html[tbody_end..style_pos].contains("<td"),
+            "SortableGrid(Tbody) must wrap <style> inside <tfoot><tr><td>: {html}"
+        );
     }
 }

@@ -4,50 +4,28 @@
 
 use std::fmt;
 use std::num::NonZeroU64;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 
 use dioxus::prelude::*;
 
-use crate::core::types::{GlobalPoint, Point, ScaleFactor, Size, AUTO_ID_BASE};
+use crate::core::types::{
+    define_auto_id, next_auto_id, GlobalPoint, Point, ScaleFactor, Size, AUTO_ID_BASE,
+};
 
-// Identity/order only (no synchronization); Relaxed suffices. Must stay u64 so they never wrap.
+// Identity/order only (no synchronization); Relaxed suffices and checked_add prevents wrap.
 static NEXT_WINDOW_KEY: AtomicU64 = AtomicU64::new(AUTO_ID_BASE);
 static NEXT_FOCUS_STAMP: AtomicU64 = AtomicU64::new(1);
 
-/// Identifies one joined window within a [`DndWorld`](super::DndWorld).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct WindowKey(u64);
-
-impl WindowKey {
-    /// Construct an explicit window key in the user-owned `u32` range.
-    #[must_use]
-    pub const fn new(id: u32) -> Self {
-        Self(id as u64)
-    }
-
-    /// Generate a process-unique window key (`>= 2^32`, disjoint from `u32`-range
-    /// explicit keys).
-    #[must_use]
-    pub fn auto() -> Self {
-        Self(NEXT_WINDOW_KEY.fetch_add(1, Ordering::Relaxed))
-    }
-
-    /// Raw numeric value for diagnostics.
-    #[must_use]
-    pub const fn as_u64(self) -> u64 {
-        self.0
-    }
-}
-
-impl From<u32> for WindowKey {
-    fn from(id: u32) -> Self {
-        Self::new(id)
-    }
-}
-
-impl fmt::Display for WindowKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)
+define_auto_id! {
+    /// Identifies one joined window within a [`DndWorld`](super::DndWorld).
+    pub struct WindowKey {
+        counter: NEXT_WINDOW_KEY,
+        label: "window key",
+        new_doc: "Construct an explicit window key in the user-owned `u32` range.",
+        try_new_doc: "Construct an explicit window key from a `u64` if it lies in the user-owned range (`< 2^32`).",
+        auto_doc: "Generate a process-unique window key (`>= 2^32`, disjoint from `u32`-range explicit keys).",
+        as_u64_doc: "Raw numeric value for diagnostics.",
+        is_auto_doc: "Whether this window key was minted by [`Self::auto`] (`>= 2^32`).",
     }
 }
 
@@ -58,7 +36,7 @@ pub struct FocusStamp(NonZeroU64);
 
 impl FocusStamp {
     fn next() -> Self {
-        let raw = NEXT_FOCUS_STAMP.fetch_add(1, Ordering::Relaxed);
+        let raw = next_auto_id(&NEXT_FOCUS_STAMP, "focus stamp");
         Self(NonZeroU64::new(raw).expect("focus stamp counter overflowed"))
     }
 
@@ -483,12 +461,21 @@ mod tests {
     fn window_keys_are_disjoint_between_explicit_and_auto() {
         let explicit = WindowKey::new(42);
         assert_eq!(explicit.as_u64(), 42);
+        assert!(!explicit.is_auto());
         assert_eq!(WindowKey::from(42u32), explicit);
+        assert_eq!(WindowKey::try_new(42), Some(explicit));
+        assert_eq!(
+            WindowKey::try_new(u32::MAX as u64),
+            Some(WindowKey::new(u32::MAX))
+        );
+        assert_eq!(WindowKey::try_new(AUTO_ID_BASE), None);
         assert_eq!(format!("{explicit}"), "42");
 
         let a = WindowKey::auto();
         let b = WindowKey::auto();
         assert_ne!(a, b);
+        assert!(a.is_auto());
+        assert!(b.is_auto());
         assert!(a.as_u64() >= AUTO_ID_BASE);
         assert!(b.as_u64() > a.as_u64());
     }
