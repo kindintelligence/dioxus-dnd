@@ -298,7 +298,8 @@ impl DropZoneAttrs {
         let mut attrs = Vec::with_capacity(cap);
         self.push_data_attrs(&mut attrs);
         let on_mounted = self.on_mounted_cb;
-        attrs.push(dioxus::html::events::onmounted(
+        attrs.push(super::event_attr(
+            "onmounted",
             move |evt: Event<MountedData>| {
                 on_mounted.call(evt.data());
             },
@@ -552,7 +553,8 @@ fn DropZoneInstance<T: DndPayload>(
         let mut merged = Vec::with_capacity(attributes.len() + 5);
         zone.push_data_attrs(&mut merged);
         let on_mounted = zone.on_mounted_cb;
-        merged.push(dioxus::html::events::onmounted(
+        merged.push(super::event_attr(
+            "onmounted",
             move |evt: Event<MountedData>| {
                 on_mounted.call(evt.data());
             },
@@ -722,7 +724,8 @@ fn BridgeDropZoneInstance<A: DndPayload, B: DndPayload>(
     if a.rejected || b.rejected {
         merged_attrs.push(Attribute::new("data-rejected", "true", None, false));
     }
-    merged_attrs.push(dioxus::html::events::onmounted(
+    merged_attrs.push(super::event_attr(
+        "onmounted",
         move |evt: Event<MountedData>| {
             geometry.mount_and_measure(evt.data());
         },
@@ -859,10 +862,16 @@ macro_rules! bridge_drop_zone {
                     false,
                 ));
             }
-            merged_attrs.push(::dioxus::html::events::onmounted(
-                move |evt: Event<::dioxus::html::MountedData>| {
-                    geometry.mount_and_measure(evt.data());
-                },
+            merged_attrs.push(::dioxus::prelude::Attribute::new(
+                "onmounted",
+                ::dioxus::core::AttributeValue::listener(
+                    move |evt: Event<::dioxus::html::PlatformEventData>| {
+                        let mounted = evt.map(|data| ::dioxus::html::MountedData::from(data));
+                        geometry.mount_and_measure(mounted.data());
+                    },
+                ),
+                None,
+                false,
             ));
             if !attributes.is_empty() {
                 merged_attrs.extend(attributes);

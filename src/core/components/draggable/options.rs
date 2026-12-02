@@ -412,47 +412,67 @@ impl DraggableAttrs {
         if self.dragging {
             attrs.push(Attribute::new("data-dragging", "true", None, false));
         }
-        attrs.push(dioxus::html::events::onblur(move |evt| on_blur.call(evt)));
-        attrs.push(dioxus::html::events::onclick(move |evt| on_click.call(evt)));
-        attrs.push(dioxus::html::events::oncontextmenu(move |evt| {
-            on_context_menu.call(evt)
-        }));
-        attrs.push(dioxus::html::events::onfocus(move |evt| on_focus.call(evt)));
-        attrs.push(dioxus::html::events::onfocusout(move |evt| {
-            on_focus_out.call(evt)
-        }));
-        attrs.push(dioxus::html::events::onkeydown(move |evt| {
-            on_key_down.call(evt)
-        }));
-        attrs.push(dioxus::html::events::onlostpointercapture(move |evt| {
-            on_lost_pointer_capture.call(evt)
-        }));
+        attrs.push(crate::core::components::event_attr(
+            "onblur",
+            move |evt: FocusEvent| on_blur.call(evt),
+        ));
+        attrs.push(crate::core::components::event_attr(
+            "onclick",
+            move |evt: MouseEvent| on_click.call(evt),
+        ));
+        attrs.push(crate::core::components::event_attr(
+            "oncontextmenu",
+            move |evt: MouseEvent| on_context_menu.call(evt),
+        ));
+        attrs.push(crate::core::components::event_attr(
+            "onfocus",
+            move |evt: FocusEvent| on_focus.call(evt),
+        ));
+        attrs.push(crate::core::components::event_attr(
+            "onfocusout",
+            move |evt: FocusEvent| on_focus_out.call(evt),
+        ));
+        attrs.push(crate::core::components::event_attr(
+            "onkeydown",
+            move |evt: KeyboardEvent| on_key_down.call(evt),
+        ));
+        attrs.push(crate::core::components::event_attr(
+            "onlostpointercapture",
+            move |evt: PointerEvent| on_lost_pointer_capture.call(evt),
+        ));
         if include_mounted {
             let on_mounted = self.on_mounted_cb;
-            attrs.push(dioxus::html::events::onmounted(
+            attrs.push(crate::core::components::event_attr(
+                "onmounted",
                 move |evt: Event<MountedData>| {
                     on_mounted.call(evt.data());
                 },
             ));
         }
-        attrs.push(dioxus::html::events::onpointercancel(move |evt| {
-            on_pointer_cancel.call(evt)
-        }));
-        attrs.push(dioxus::html::events::onpointerdown(move |evt| {
-            on_pointer_down.call(evt)
-        }));
-        attrs.push(dioxus::html::events::onpointerleave(move |evt| {
-            on_pointer_leave.call(evt)
-        }));
-        attrs.push(dioxus::html::events::onpointermove(move |evt| {
-            on_pointer_move.call(evt)
-        }));
-        attrs.push(dioxus::html::events::onpointerup(move |evt| {
-            on_pointer_up.call(evt)
-        }));
-        attrs.push(dioxus::html::events::ontouchmove(move |evt| {
-            on_touch_move.call(evt)
-        }));
+        attrs.push(crate::core::components::event_attr(
+            "onpointercancel",
+            move |evt: PointerEvent| on_pointer_cancel.call(evt),
+        ));
+        attrs.push(crate::core::components::event_attr(
+            "onpointerdown",
+            move |evt: PointerEvent| on_pointer_down.call(evt),
+        ));
+        attrs.push(crate::core::components::event_attr(
+            "onpointerleave",
+            move |evt: PointerEvent| on_pointer_leave.call(evt),
+        ));
+        attrs.push(crate::core::components::event_attr(
+            "onpointermove",
+            move |evt: PointerEvent| on_pointer_move.call(evt),
+        ));
+        attrs.push(crate::core::components::event_attr(
+            "onpointerup",
+            move |evt: PointerEvent| on_pointer_up.call(evt),
+        ));
+        attrs.push(crate::core::components::event_attr(
+            "ontouchmove",
+            move |evt: TouchEvent| on_touch_move.call(evt),
+        ));
         if let Some(role) = custom_role {
             attrs.push(Attribute::new("role", role, None, false));
         } else if let Some(role) = self.role {
@@ -517,7 +537,8 @@ impl DraggableAttrs {
         drop.push_data_attrs(&mut attrs);
         let drop_mounted = drop.on_mounted_callback();
         let drag_mounted = self.on_mounted_callback();
-        attrs.push(dioxus::html::events::onmounted(
+        attrs.push(crate::core::components::event_attr(
+            "onmounted",
             move |evt: Event<MountedData>| {
                 let mounted = evt.data();
                 drop_mounted.call(mounted.clone());

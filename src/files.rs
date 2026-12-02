@@ -544,39 +544,55 @@ pub fn FileDropZone(
     if !disabled && depth().is_over() {
         merged_attrs.push(Attribute::new("data-over", "true", None, false));
     }
-    merged_attrs.push(dioxus::html::events::onclick(move |_| open_picker.call(())));
-    merged_attrs.push(dioxus::html::events::ondragenter(move |evt: DragEvent| {
-        evt.prevent_default();
-        update_hover_depth(depth, on_hover.as_ref(), |d| d.enter(disabled));
-    }));
-    merged_attrs.push(dioxus::html::events::ondragleave(move |_| {
-        update_hover_depth(depth, on_hover.as_ref(), |d| d.leave(disabled));
-    }));
-    merged_attrs.push(dioxus::html::events::ondragover(move |evt: DragEvent| {
-        // Without preventDefault, the browser opens the dropped file instead of firing ondrop.
-        evt.prevent_default();
-        if disabled {
-            evt.data_transfer().set_drop_effect("none");
-        }
-    }));
-    merged_attrs.push(dioxus::html::events::ondrop(move |evt: DragEvent| {
-        evt.prevent_default();
-        update_hover_depth(depth, on_hover.as_ref(), HoverDepth::drop_reset);
-        if disabled {
-            return;
-        }
-        deliver_files(
-            evt.files(),
-            filter.as_ref(),
-            &on_files,
-            on_rejected.as_ref(),
-            FileDropOrigin::Drop {
-                client: client_point(&evt),
-                element: element_point(&evt),
-            },
-        );
-    }));
-    merged_attrs.push(dioxus::html::events::onkeydown(
+    merged_attrs.push(crate::core::components::event_attr(
+        "onclick",
+        move |_: MouseEvent| open_picker.call(()),
+    ));
+    merged_attrs.push(crate::core::components::event_attr(
+        "ondragenter",
+        move |evt: DragEvent| {
+            evt.prevent_default();
+            update_hover_depth(depth, on_hover.as_ref(), |d| d.enter(disabled));
+        },
+    ));
+    merged_attrs.push(crate::core::components::event_attr(
+        "ondragleave",
+        move |_: DragEvent| {
+            update_hover_depth(depth, on_hover.as_ref(), |d| d.leave(disabled));
+        },
+    ));
+    merged_attrs.push(crate::core::components::event_attr(
+        "ondragover",
+        move |evt: DragEvent| {
+            // Without preventDefault, the browser opens the dropped file instead of firing ondrop.
+            evt.prevent_default();
+            if disabled {
+                evt.data_transfer().set_drop_effect("none");
+            }
+        },
+    ));
+    merged_attrs.push(crate::core::components::event_attr(
+        "ondrop",
+        move |evt: DragEvent| {
+            evt.prevent_default();
+            update_hover_depth(depth, on_hover.as_ref(), HoverDepth::drop_reset);
+            if disabled {
+                return;
+            }
+            deliver_files(
+                evt.files(),
+                filter.as_ref(),
+                &on_files,
+                on_rejected.as_ref(),
+                FileDropOrigin::Drop {
+                    client: client_point(&evt),
+                    element: element_point(&evt),
+                },
+            );
+        },
+    ));
+    merged_attrs.push(crate::core::components::event_attr(
+        "onkeydown",
         move |event: KeyboardEvent| {
             if disabled {
                 return;

@@ -1017,7 +1017,8 @@ pub fn SortableItem<K: SortableKey>(
         merged_attrs.push(Attribute::new("data-dnd-motion", "true", None, false));
     }
     merged_attrs.push(style_attr);
-    merged_attrs.push(dioxus::html::events::onmounted(
+    merged_attrs.push(crate::core::components::event_attr(
+        "onmounted",
         move |evt: Event<MountedData>| {
             let mounted: Rc<MountedData> = evt.data();
             drop_attrs.on_mounted(mounted.clone());

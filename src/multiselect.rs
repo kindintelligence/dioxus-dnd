@@ -540,7 +540,8 @@ pub fn SelectableDraggable<K: DndPayload>(
     }
     merged_attrs.push(Attribute::new("style", style, None, false));
     let on_mounted = drag.on_mounted_callback();
-    merged_attrs.push(dioxus::html::events::onmounted(
+    merged_attrs.push(crate::core::components::event_attr(
+        "onmounted",
         move |evt: Event<dioxus::html::MountedData>| {
             on_mounted.call(evt.data());
         },

@@ -221,18 +221,21 @@ pub fn ExternalDragSource(
         None,
         false,
     ));
-    merged_attrs.push(dioxus::html::events::ondragstart(move |evt: DragEvent| {
-        if disabled {
-            evt.prevent_default();
-            return;
-        }
-        evt.stop_propagation();
-        let dt = evt.data_transfer();
-        for entry in content.entries() {
-            let _ = dt.set_data(&entry.format, &entry.data);
-        }
-        dt.set_effect_allowed(effect.as_str());
-    }));
+    merged_attrs.push(crate::core::components::event_attr(
+        "ondragstart",
+        move |evt: DragEvent| {
+            if disabled {
+                evt.prevent_default();
+                return;
+            }
+            evt.stop_propagation();
+            let dt = evt.data_transfer();
+            for entry in content.entries() {
+                let _ = dt.set_data(&entry.format, &entry.data);
+            }
+            dt.set_effect_allowed(effect.as_str());
+        },
+    ));
     if !attributes.is_empty() {
         merged_attrs.extend(attributes);
         merged_attrs.sort_by_key(|attr| (attr.name, attr.namespace));
@@ -289,38 +292,41 @@ pub fn TypedDragSource<T: serde::Serialize + DndPayload>(
         None,
         false,
     ));
-    merged_attrs.push(dioxus::html::events::ondragstart(move |evt: DragEvent| {
-        if disabled {
-            evt.prevent_default();
-            return;
-        }
-        evt.stop_propagation();
-        let dt = evt.data_transfer();
-        let json = match serde_json::to_string(&payload) {
-            Ok(json) => {
-                if let Err(err) = dt.set_data(crate::external::typed::MIME, &json) {
+    merged_attrs.push(crate::core::components::event_attr(
+        "ondragstart",
+        move |evt: DragEvent| {
+            if disabled {
+                evt.prevent_default();
+                return;
+            }
+            evt.stop_propagation();
+            let dt = evt.data_transfer();
+            let json = match serde_json::to_string(&payload) {
+                Ok(json) => {
+                    if let Err(err) = dt.set_data(crate::external::typed::MIME, &json) {
+                        if let Some(h) = &on_error {
+                            h.call(TypedPayloadError::DataTransfer(err));
+                        }
+                    }
+                    Some(json)
+                }
+                Err(e) => {
+                    if let Some(h) = &on_error {
+                        h.call(TypedPayloadError::Serialize(e.to_string()));
+                    }
+                    None
+                }
+            };
+            if let Some(text) = fallback_text.clone().or(json) {
+                if let Err(err) = dt.set_data("text/plain", &text) {
                     if let Some(h) = &on_error {
                         h.call(TypedPayloadError::DataTransfer(err));
                     }
                 }
-                Some(json)
             }
-            Err(e) => {
-                if let Some(h) = &on_error {
-                    h.call(TypedPayloadError::Serialize(e.to_string()));
-                }
-                None
-            }
-        };
-        if let Some(text) = fallback_text.clone().or(json) {
-            if let Err(err) = dt.set_data("text/plain", &text) {
-                if let Some(h) = &on_error {
-                    h.call(TypedPayloadError::DataTransfer(err));
-                }
-            }
-        }
-        dt.set_effect_allowed(effect.as_str());
-    }));
+            dt.set_effect_allowed(effect.as_str());
+        },
+    ));
     if !attributes.is_empty() {
         merged_attrs.extend(attributes);
         merged_attrs.sort_by_key(|attr| (attr.name, attr.namespace));

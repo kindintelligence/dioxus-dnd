@@ -88,6 +88,29 @@ macro_rules! render_element_tag {
 }
 pub(crate) use render_element_tag;
 
+/// Construct an HTML event listener attribute using `AttributeValue::listener`
+/// so programmatic attribute builders work across both Dioxus `0.8.0-alpha.1`
+/// and newer `0.8` git snapshots where `dioxus::html::events::on*` free
+/// functions were replaced by builder trait methods.
+pub(crate) fn event_attr<Data>(
+    name: &'static str,
+    mut handler: impl FnMut(Event<Data>) + 'static,
+) -> Attribute
+where
+    Data: for<'a> From<&'a dioxus::html::PlatformEventData> + 'static,
+{
+    Attribute::new(
+        name,
+        dioxus::core::AttributeValue::listener(
+            move |evt: Event<dioxus::html::PlatformEventData>| {
+                handler(evt.map(|data| Data::from(data)));
+            },
+        ),
+        None,
+        false,
+    )
+}
+
 #[cfg(test)]
 pub(crate) use delivery::DropDelivery;
 pub(crate) use delivery::{

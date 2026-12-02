@@ -778,37 +778,54 @@ pub fn AutoScroll(
 
     let mut merged_attrs = Vec::with_capacity(attributes.len() + 9);
     // Omit prevent_default so child drop zones control native drop acceptance.
-    merged_attrs.push(dioxus::html::events::ondragenter(move |_| {
-        native_drag_depth += 1;
-    }));
-    merged_attrs.push(dioxus::html::events::ondragleave(move |_| {
-        let next = native_drag_depth.peek().saturating_sub(1);
-        native_drag_depth.set(next);
-        if next == 0 {
+    merged_attrs.push(crate::core::components::event_attr(
+        "ondragenter",
+        move |_: DragEvent| {
+            native_drag_depth += 1;
+        },
+    ));
+    merged_attrs.push(crate::core::components::event_attr(
+        "ondragleave",
+        move |_: DragEvent| {
+            let next = native_drag_depth.peek().saturating_sub(1);
+            native_drag_depth.set(next);
+            if next == 0 {
+                end_gesture(ClockOwner::NativeDrag);
+            }
+        },
+    ));
+    merged_attrs.push(crate::core::components::event_attr(
+        "ondragover",
+        move |evt: DragEvent| {
+            if *native_drag_depth.peek() == 0 {
+                native_drag_depth.set(1);
+            }
+            start_clock(client_point(&evt), ClockOwner::NativeDrag);
+        },
+    ));
+    merged_attrs.push(crate::core::components::event_attr(
+        "ondrop",
+        move |_: DragEvent| {
+            native_drag_depth.set(0);
             end_gesture(ClockOwner::NativeDrag);
-        }
-    }));
-    merged_attrs.push(dioxus::html::events::ondragover(move |evt: DragEvent| {
-        if *native_drag_depth.peek() == 0 {
-            native_drag_depth.set(1);
-        }
-        start_clock(client_point(&evt), ClockOwner::NativeDrag);
-    }));
-    merged_attrs.push(dioxus::html::events::ondrop(move |_| {
-        native_drag_depth.set(0);
-        end_gesture(ClockOwner::NativeDrag);
-    }));
-    merged_attrs.push(dioxus::html::events::onmounted(
+        },
+    ));
+    merged_attrs.push(crate::core::components::event_attr(
+        "onmounted",
         move |evt: Event<MountedData>| {
             mounted.set(Some(evt.data()));
             // Report any restored initial scroll offset so windowed lists start aligned.
             sample();
         },
     ));
-    merged_attrs.push(dioxus::html::events::onpointercancel(move |_| {
-        end_gesture(ClockOwner::Pointer);
-    }));
-    merged_attrs.push(dioxus::html::events::onpointermove(
+    merged_attrs.push(crate::core::components::event_attr(
+        "onpointercancel",
+        move |_: PointerEvent| {
+            end_gesture(ClockOwner::Pointer);
+        },
+    ));
+    merged_attrs.push(crate::core::components::event_attr(
+        "onpointermove",
         move |evt: PointerEvent| {
             if pointer_move_should_scroll(
                 &evt.pointer_type(),
@@ -828,11 +845,17 @@ pub fn AutoScroll(
             }
         },
     ));
-    merged_attrs.push(dioxus::html::events::onpointerup(move |_| {
-        end_gesture(ClockOwner::Pointer);
-    }));
+    merged_attrs.push(crate::core::components::event_attr(
+        "onpointerup",
+        move |_: PointerEvent| {
+            end_gesture(ClockOwner::Pointer);
+        },
+    ));
     // Async offset read resolves after the browser applies the wheel scroll.
-    merged_attrs.push(dioxus::html::events::onwheel(move |_| sample()));
+    merged_attrs.push(crate::core::components::event_attr(
+        "onwheel",
+        move |_: WheelEvent| sample(),
+    ));
     if !attributes.is_empty() {
         merged_attrs.extend(attributes);
         merged_attrs.sort_by_key(|attr| (attr.name, attr.namespace));

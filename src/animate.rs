@@ -396,7 +396,8 @@ pub fn FlipItem(
         None,
         false,
     ));
-    merged_attrs.push(dioxus::html::events::onmounted(
+    merged_attrs.push(crate::core::components::event_attr(
+        "onmounted",
         move |evt: Event<MountedData>| {
             let data = evt.data();
             mounted.set(Some(data.clone()));
@@ -424,7 +425,8 @@ pub fn FlipItem(
             });
         },
     ));
-    merged_attrs.push(dioxus::html::events::onresize(
+    merged_attrs.push(crate::core::components::event_attr(
+        "onresize",
         move |evt: Event<ResizeData>| {
             if !matches!(*phase.peek(), FlipPhase::Rest) {
                 return;

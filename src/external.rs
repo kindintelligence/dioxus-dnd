@@ -214,31 +214,43 @@ pub fn ExternalDropZone(
     if depth().is_over() {
         merged_attrs.push(Attribute::new("data-over", "true", None, false));
     }
-    merged_attrs.push(dioxus::html::events::ondragenter(move |evt: DragEvent| {
-        evt.prevent_default();
-        update_hover_depth(depth, on_hover.as_ref(), |d| d.enter(false));
-    }));
-    merged_attrs.push(dioxus::html::events::ondragleave(move |_| {
-        update_hover_depth(depth, on_hover.as_ref(), |d| d.leave(false));
-    }));
-    merged_attrs.push(dioxus::html::events::ondragover(move |evt: DragEvent| {
-        evt.prevent_default();
-    }));
-    merged_attrs.push(dioxus::html::events::ondrop(move |evt: DragEvent| {
-        evt.prevent_default();
-        update_hover_depth(depth, on_hover.as_ref(), HoverDepth::drop_reset);
-        let payloads = classify(&evt);
-        let files = evt.files();
-        if payloads.is_empty() && files.is_empty() {
-            return;
-        }
-        on_drop.call(ExternalDrop::new(
-            payloads,
-            files,
-            client_point(&evt),
-            element_point(&evt),
-        ));
-    }));
+    merged_attrs.push(crate::core::components::event_attr(
+        "ondragenter",
+        move |evt: DragEvent| {
+            evt.prevent_default();
+            update_hover_depth(depth, on_hover.as_ref(), |d| d.enter(false));
+        },
+    ));
+    merged_attrs.push(crate::core::components::event_attr(
+        "ondragleave",
+        move |_: DragEvent| {
+            update_hover_depth(depth, on_hover.as_ref(), |d| d.leave(false));
+        },
+    ));
+    merged_attrs.push(crate::core::components::event_attr(
+        "ondragover",
+        move |evt: DragEvent| {
+            evt.prevent_default();
+        },
+    ));
+    merged_attrs.push(crate::core::components::event_attr(
+        "ondrop",
+        move |evt: DragEvent| {
+            evt.prevent_default();
+            update_hover_depth(depth, on_hover.as_ref(), HoverDepth::drop_reset);
+            let payloads = classify(&evt);
+            let files = evt.files();
+            if payloads.is_empty() && files.is_empty() {
+                return;
+            }
+            on_drop.call(ExternalDrop::new(
+                payloads,
+                files,
+                client_point(&evt),
+                element_point(&evt),
+            ));
+        },
+    ));
     if !attributes.is_empty() {
         merged_attrs.extend(attributes);
         merged_attrs.sort_by_key(|attr| (attr.name, attr.namespace));
@@ -396,33 +408,45 @@ pub fn TypedDropZone<T: serde::de::DeserializeOwned + DndPayload>(
     if depth().is_over() {
         merged_attrs.push(Attribute::new("data-over", "true", None, false));
     }
-    merged_attrs.push(dioxus::html::events::ondragenter(move |evt: DragEvent| {
-        evt.prevent_default();
-        update_hover_depth(depth, on_hover.as_ref(), |d| d.enter(false));
-    }));
-    merged_attrs.push(dioxus::html::events::ondragleave(move |_| {
-        update_hover_depth(depth, on_hover.as_ref(), |d| d.leave(false));
-    }));
-    merged_attrs.push(dioxus::html::events::ondragover(move |evt: DragEvent| {
-        evt.prevent_default();
-    }));
-    merged_attrs.push(dioxus::html::events::ondrop(move |evt: DragEvent| {
-        evt.prevent_default();
-        update_hover_depth(depth, on_hover.as_ref(), HoverDepth::drop_reset);
-        match typed::retrieve::<T>(&evt) {
-            Ok(Some(payload)) => on_drop.call(TypedDrop::new(
-                payload,
-                client_point(&evt),
-                element_point(&evt),
-            )),
-            Ok(None) => {}
-            Err(e) => {
-                if let Some(h) = &on_invalid {
-                    h.call(e);
+    merged_attrs.push(crate::core::components::event_attr(
+        "ondragenter",
+        move |evt: DragEvent| {
+            evt.prevent_default();
+            update_hover_depth(depth, on_hover.as_ref(), |d| d.enter(false));
+        },
+    ));
+    merged_attrs.push(crate::core::components::event_attr(
+        "ondragleave",
+        move |_: DragEvent| {
+            update_hover_depth(depth, on_hover.as_ref(), |d| d.leave(false));
+        },
+    ));
+    merged_attrs.push(crate::core::components::event_attr(
+        "ondragover",
+        move |evt: DragEvent| {
+            evt.prevent_default();
+        },
+    ));
+    merged_attrs.push(crate::core::components::event_attr(
+        "ondrop",
+        move |evt: DragEvent| {
+            evt.prevent_default();
+            update_hover_depth(depth, on_hover.as_ref(), HoverDepth::drop_reset);
+            match typed::retrieve::<T>(&evt) {
+                Ok(Some(payload)) => on_drop.call(TypedDrop::new(
+                    payload,
+                    client_point(&evt),
+                    element_point(&evt),
+                )),
+                Ok(None) => {}
+                Err(e) => {
+                    if let Some(h) = &on_invalid {
+                        h.call(e);
+                    }
                 }
             }
-        }
-    }));
+        },
+    ));
     if !attributes.is_empty() {
         merged_attrs.extend(attributes);
         merged_attrs.sort_by_key(|attr| (attr.name, attr.namespace));
