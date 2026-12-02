@@ -66,13 +66,16 @@ DndProvider::<Card> {
 - **Value selectors:** Match `data-edge`, `data-intent`, `data-reorder`, and `data-target-depth` by
   value, e.g. `data-[intent=before]:border-t-2`, `data-[edge=top]:shadow-[0_-2px_0_0_currentColor]`,
   or plain CSS `[data-intent="into"]`.
-- **Semantic HTML & headless hooks:** Pass `as_tag: ElementTag::Tr` / `ElementTag::Li` (and
-  `item_tag` on `SortableCollection`, `SortableList`, `SortableGrid`) to emit valid `<table>` rows
-  or `<ul>` items instead of `<div>` wrappers. When you need zero wrapper elements or custom
+- **Semantic HTML & headless hooks:** Pass `as_tag: ElementTag::Tr` / `ElementTag::Th` /
+  `ElementTag::Li` (and `item_tag` on `SortableCollection`, `SortableList`, `SortableGrid`) to emit
+  valid `<table>` rows/headers or `<ul>` items instead of `<div>` wrappers (live demo:
+  [Data table](https://kindintelligence.github.io/dioxus-dnd/data-table)). When you need zero
+  wrapper elements or custom
   elements, use `use_drop_zone_attrs` and `use_draggable_attrs` and spread `..zone.attrs()` /
   `..drag.attrs()` directly onto your own `<tr>`, `<li>`, or custom markup; compose both on one
-  element with `zone.data_attrs()`, `drag.base_style()`, `drag.attrs_without_mounted_or_style()`,
-  and `drag.aux_for_tag(tag)`.
+  element with `drag.merge_with_drop_zone(&zone)` (or manually via `zone.data_attrs()`,
+  `drag.base_style()`, `drag.attrs_without_mounted_or_style()`, and `drag.on_mounted` /
+  `zone.on_mounted`), plus `{drag.aux()}` (or `{drag.aux_for_tag(tag)}`).
 - **Lists and grids:** `data-dragging` and `data-drop-target` sit on the generated item wrappers.
   Style list wrappers from the root via `[&>*]` / `[&>[data-dragging]]` and grips via
   `[&_[data-sort-handle]]`; `SortableGrid` also accepts `item_class`.

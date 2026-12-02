@@ -35,7 +35,11 @@ fn App() -> Element {
                 on_drop: move |o: DropOutcome<Card>| tracing::info!("card {}", o.payload.id),
                 "Drop here"
             }
-            DragOverlay::<Card> { settle: SettleConfig::default(), match_source: true, GhostCard {} }
+            DragOverlay::<Card> {
+                settle: SettleConfig::default(),
+                match_source: true,
+                render: move |c: Card| rsx! { "{c.title}" },
+            }
         }
     }
 }

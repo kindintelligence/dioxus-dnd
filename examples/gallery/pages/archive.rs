@@ -113,10 +113,33 @@ fn ArchiveDemo() -> Element {
         DndProvider::<ArchiveTag> {
             LiveRegion::<ArchiveTag> {}
             ArchiveWorkspace { scroll_top, tagged, status }
-            DragOverlay::<ArchiveTag> {
-                class: "pointer-events-none",
-                TagGhost {}
-            }
+            ArchiveDragOverlay {}
+        }
+    }
+}
+
+#[component]
+fn ArchiveDragOverlay() -> Element {
+    let dnd = use_dnd::<ArchiveTag>();
+    let mut last_grab = use_hook(|| CopyValue::new(Point::default()));
+    if dnd.dragging() {
+        last_grab.set(dnd.grab());
+    }
+    let grab = last_grab();
+    let offset_style = format!(
+        "margin-left: {}px; margin-top: {}px;",
+        grab.x + 14.0,
+        grab.y + 10.0
+    );
+    rsx! {
+        DragOverlay::<ArchiveTag> {
+            style: offset_style,
+            class: "pointer-events-none",
+            render: move |tag: ArchiveTag| rsx! {
+                span { class: "inline-block rounded-md px-2.5 py-1 text-[12px] font-medium shadow-lg ring-1 ring-black/10 {tag.badge_class()}",
+                    "{tag.label()}"
+                }
+            },
         }
     }
 }
@@ -253,18 +276,6 @@ fn ArchiveRowSlice(
                         }
                     }
                 }
-            }
-        }
-    }
-}
-
-#[component]
-fn TagGhost() -> Element {
-    let dnd = use_dnd::<ArchiveTag>();
-    rsx! {
-        if let Some(tag) = dnd.payload() {
-            span { class: "inline-block rounded-md px-2.5 py-1 text-[12px] font-medium shadow-lg ring-1 ring-black/10 {tag.badge_class()}",
-                "{tag.label()}"
             }
         }
     }

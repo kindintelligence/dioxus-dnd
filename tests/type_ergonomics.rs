@@ -1,5 +1,5 @@
-//! Contract tests for additive strong-type ergonomics, `const fn` constructors
-//! and geometry helpers, standard trait impls, and invariant enforcement.
+//! Contract tests for strong-type ergonomics, `const fn` constructors and
+//! geometry helpers, standard trait impls, and invariant enforcement.
 
 use std::cell::Cell;
 use std::collections::HashSet;

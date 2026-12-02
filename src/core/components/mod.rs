@@ -39,8 +39,12 @@ macro_rules! render_element_tag {
             $crate::core::ElementTag::Li => ::dioxus::prelude::rsx! { li { $($body)* } },
             $crate::core::ElementTag::Ul => ::dioxus::prelude::rsx! { ul { $($body)* } },
             $crate::core::ElementTag::Ol => ::dioxus::prelude::rsx! { ol { $($body)* } },
-            $crate::core::ElementTag::Tr => ::dioxus::prelude::rsx! { tr { $($body)* } },
+            $crate::core::ElementTag::Table => ::dioxus::prelude::rsx! { table { $($body)* } },
+            $crate::core::ElementTag::Thead => ::dioxus::prelude::rsx! { thead { $($body)* } },
             $crate::core::ElementTag::Tbody => ::dioxus::prelude::rsx! { tbody { $($body)* } },
+            $crate::core::ElementTag::Tfoot => ::dioxus::prelude::rsx! { tfoot { $($body)* } },
+            $crate::core::ElementTag::Tr => ::dioxus::prelude::rsx! { tr { $($body)* } },
+            $crate::core::ElementTag::Th => ::dioxus::prelude::rsx! { th { $($body)* } },
             $crate::core::ElementTag::Td => ::dioxus::prelude::rsx! { td { $($body)* } },
             $crate::core::ElementTag::Section => ::dioxus::prelude::rsx! { section { $($body)* } },
             $crate::core::ElementTag::Article => ::dioxus::prelude::rsx! { article { $($body)* } },
@@ -59,8 +63,12 @@ macro_rules! render_element_tag {
             $crate::core::ElementTag::Li => ::dioxus::prelude::rsx! { li { key: "{dnd_key}", $($body)* } },
             $crate::core::ElementTag::Ul => ::dioxus::prelude::rsx! { ul { key: "{dnd_key}", $($body)* } },
             $crate::core::ElementTag::Ol => ::dioxus::prelude::rsx! { ol { key: "{dnd_key}", $($body)* } },
-            $crate::core::ElementTag::Tr => ::dioxus::prelude::rsx! { tr { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Table => ::dioxus::prelude::rsx! { table { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Thead => ::dioxus::prelude::rsx! { thead { key: "{dnd_key}", $($body)* } },
             $crate::core::ElementTag::Tbody => ::dioxus::prelude::rsx! { tbody { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Tfoot => ::dioxus::prelude::rsx! { tfoot { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Tr => ::dioxus::prelude::rsx! { tr { key: "{dnd_key}", $($body)* } },
+            $crate::core::ElementTag::Th => ::dioxus::prelude::rsx! { th { key: "{dnd_key}", $($body)* } },
             $crate::core::ElementTag::Td => ::dioxus::prelude::rsx! { td { key: "{dnd_key}", $($body)* } },
             $crate::core::ElementTag::Section => ::dioxus::prelude::rsx! { section { key: "{dnd_key}", $($body)* } },
             $crate::core::ElementTag::Article => ::dioxus::prelude::rsx! { article { key: "{dnd_key}", $($body)* } },
@@ -100,6 +108,7 @@ pub(crate) const CAPTURE_SHIELD_Z_INDEX: u32 = 9998;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TagContentModel {
     Flow,
+    Table,
     TableRow,
     TableBody,
     List,
@@ -109,12 +118,14 @@ impl ElementTag {
     #[must_use]
     pub(crate) const fn content_model(self) -> TagContentModel {
         match self {
+            Self::Table => TagContentModel::Table,
             Self::Tr => TagContentModel::TableRow,
-            Self::Tbody => TagContentModel::TableBody,
+            Self::Thead | Self::Tbody | Self::Tfoot => TagContentModel::TableBody,
             Self::Ul | Self::Ol => TagContentModel::List,
             Self::Div
             | Self::Span
             | Self::Li
+            | Self::Th
             | Self::Td
             | Self::Section
             | Self::Article

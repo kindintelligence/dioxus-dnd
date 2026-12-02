@@ -30,7 +30,17 @@ pub fn PhotoAlbumPage() -> Element {
                     ("mode", "ReorderMode = Insert", "Insert (reflow) or Swap (exchange two tiles) for live preview and data-mode."),
                     ("live_preview", "bool = true", "Slides tiles smoothly into their 2D preview slots while dragging."),
                     ("transition", "Duration = 200ms", "Tile slide transition duration during live preview."),
+                    ("as_tag / item_tag", "ElementTag = Div", "Semantic HTML tags for the grid container and tile wrappers (e.g. Ul / Li)."),
                     ("item_class", "Option<String>", "Classes applied to each tile wrapper (data-dragging, data-drop-target)."),
+                ],
+            }
+            PropsTable {
+                title: "Keyed 2D Grids",
+                rows: vec![
+                    ("SortableCollection / SortableGroup", "strategy: SortStrategy", "Use keyed sortable groups with CSS grid layouts when tiles move across grids or need multi-select."),
+                    ("SortStrategy::GridInsert", "enum variant", "2D reflow strategy emitting horizontal Before/After placements and live 2D slide previews."),
+                    ("SortStrategy::GridSwap", "enum variant", "2D exchange strategy emitting DropPlacement::On(target) to swap two keyed tiles."),
+                    ("GridCell / cell_of / index_of", "(row, col) helpers", "Pure index <-> 2D coordinate conversions for custom grid keyboard navigation and layouts."),
                 ],
             }
         }
@@ -116,16 +126,21 @@ fn AlbumDemo() -> Element {
     let mut mode = use_signal(|| ReorderMode::Insert);
     rsx! {
         div { class: "space-y-3",
-            div { class: "flex items-center justify-between gap-2",
-                div { class: SEG_TRACK,
+            div { class: "flex flex-wrap items-center justify-between gap-2",
+                div {
+                    role: "group",
+                    aria_label: "Reorder mode",
+                    class: SEG_TRACK,
                     button {
                         r#type: "button",
+                        aria_pressed: if mode() == ReorderMode::Insert { "true" } else { "false" },
                         class: seg_tab(mode() == ReorderMode::Insert),
                         onclick: move |_| mode.set(ReorderMode::Insert),
                         "Insert"
                     }
                     button {
                         r#type: "button",
+                        aria_pressed: if mode() == ReorderMode::Swap { "true" } else { "false" },
                         class: seg_tab(mode() == ReorderMode::Swap),
                         onclick: move |_| mode.set(ReorderMode::Swap),
                         "Swap"
@@ -147,7 +162,7 @@ fn AlbumDemo() -> Element {
                     ReorderMode::Swap => apply_swap(&mut photos.write(), ev),
                 },
                 class: "gap-2.5",
-                item_class: "group relative aspect-[4/3] min-h-[5.5rem] rounded-lg cursor-grab select-none active:cursor-grabbing data-dragging:shadow-[0_14px_30px_-8px_rgba(9,9,11,0.35)] dark:data-dragging:shadow-[0_16px_34px_-8px_rgba(0,0,0,0.8)]"
+                item_class: "dnd-photo-tile group relative aspect-[4/3] min-w-0 rounded-lg cursor-grab select-none active:cursor-grabbing"
                     .to_string(),
                 render: move |ix: usize| {
                     let p = photos.read()[ix].clone();
@@ -155,7 +170,7 @@ fn AlbumDemo() -> Element {
                         div { class: "relative h-full w-full overflow-hidden rounded-lg shadow-xs",
                             div { class: "absolute inset-0 {photo_gradient(p.hue)}" }
                             div { class: "absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/55 to-transparent p-2.5 pt-6",
-                                span { class: "text-[11.5px] font-medium text-white", "{p.label}" }
+                                span { class: "block truncate text-[11.5px] font-medium text-white", "{p.label}" }
                             }
                         }
                     }

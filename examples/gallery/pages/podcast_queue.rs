@@ -28,6 +28,7 @@ pub fn PodcastQueuePage() -> Element {
                     ("speed", "ScrollSpeed", "Maximum scroll velocity in CSS px/s (ScrollSpeed::px_per_second)."),
                     ("axis", "ScrollAxis = Y", "Scroll direction: Y, X, or Both."),
                     ("trigger", "AutoScrollTrigger", "Controls when edge scrolling activates (Auto, Disabled, Active, External(Point))."),
+                    ("as_tag", "ElementTag = Div", "Semantic container tag (including Ul, Ol, Table, and Tbody)."),
                     ("on_scroll", "EventHandler<Point>", "Reports scroll offset after auto-scroll ticks."),
                 ],
             }
@@ -72,14 +73,14 @@ fn QueueDemo() -> Element {
     });
     let grip = use_callback(move |_: usize| rsx! { GripIcon {} });
     rsx! {
-        div { class: "mx-auto w-full max-w-lg",
+        div { class: "dnd-podcast-wrap mx-auto w-full max-w-lg",
             AutoScroll { class: "max-h-64 overflow-y-auto pr-2.5",
                 SortableList {
                     len: rows.read().len(),
                     transition: Duration::from_millis(200),
                     handle: DragHandleMode::grip_with(grip),
                     on_sort: move |ev: SortEvent| apply_sort(&mut rows.write(), ev),
-                    class: "{SORTABLE_RAIL} [&>[data-dnd-motion]]:px-2 [&_[data-sort-handle]]:w-7 [&_[data-sort-handle]]:shrink-0 [&_[data-sort-handle]]:cursor-grab [&_[data-sort-handle]]:rounded",
+                    class: "dnd-podcast-rail {SORTABLE_RAIL} [&>[data-dnd-motion]]:px-2 [&_[data-sort-handle]]:w-7 [&_[data-sort-handle]]:shrink-0 [&_[data-sort-handle]]:cursor-grab [&_[data-sort-handle]]:rounded",
                     render: move |ix: usize| rsx! {
                         div {
                             class: "select-none px-1.5 py-2.5 text-[13px] text-zinc-800 dark:text-zinc-200",
@@ -88,6 +89,7 @@ fn QueueDemo() -> Element {
                     },
                 }
             }
+            div { class: "dnd-podcast-fade", "aria-hidden": "true" }
         }
     }
 }

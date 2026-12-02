@@ -479,7 +479,21 @@ pub fn FlipItem(
 
     let reduced_motion = match (as_tag, as_tag.content_model(), reduced_motion_css) {
         (_, _, None) => ReducedMotionSlot::None,
-        (ElementTag::Li | ElementTag::Td, _, Some(css)) => ReducedMotionSlot::Inside(css),
+        (ElementTag::Li | ElementTag::Th | ElementTag::Td, _, Some(css)) => {
+            ReducedMotionSlot::Inside(css)
+        }
+        (_, TagContentModel::Table, Some(css)) => ReducedMotionSlot::Inside(rsx! {
+            tfoot {
+                aria_hidden: true,
+                style: "position: absolute; width: 0; height: 0; border: 0; padding: 0; margin: 0; overflow: hidden;",
+                tr {
+                    td {
+                        style: "padding: 0; border: 0;",
+                        {css}
+                    }
+                }
+            }
+        }),
         (_, TagContentModel::TableRow, Some(css)) => ReducedMotionSlot::Inside(rsx! {
             td {
                 style: "position: absolute; width: 0; height: 0; padding: 0; border: 0; overflow: hidden;",
@@ -487,6 +501,18 @@ pub fn FlipItem(
                 {css}
             }
         }),
+        (ElementTag::Tfoot, TagContentModel::TableBody, Some(css)) => {
+            ReducedMotionSlot::Inside(rsx! {
+                tr {
+                    aria_hidden: true,
+                    style: "position: absolute; width: 0; height: 0; overflow: hidden;",
+                    td {
+                        style: "padding: 0; border: 0;",
+                        {css}
+                    }
+                }
+            })
+        }
         (_, TagContentModel::TableBody, Some(css)) => ReducedMotionSlot::After(rsx! {
             tfoot {
                 aria_hidden: true,

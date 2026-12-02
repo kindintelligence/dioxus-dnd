@@ -74,7 +74,7 @@
   - `GesturePhase`, `GestureEvent` (uses `PointerId`), `Promotion` (`Distance`, `HoldOrSideways`), `GestureEffect`, `transition`, `transition_with`.
   - `SettleConfig` (`default()` = 200ms `Easing::Ease`, `const fn` `new(Duration)` / `with_duration(Duration)`, `with_easing(impl Into<Easing>)`, `with_on_settled(EventHandler<()>)`).
   - `DndStrings` (`zone: Rc<dyn Fn(ZoneId) -> String>` and 12 other phrase closures; `..Default::default()`).
-  - Shared primitives (`const fn` constructors/builders/geometry helpers across `ZoneId`, `DragId`, `DropOutcome`, `DragStart`, `DropQuery`, `CollisionRequest`, `ReleasePolicy`, `SettleConfig`, `Point`, `GlobalPoint`, `Size`, `Rect`, `ScaleFactor`, `SortablePayload`, `Selection`, `grid::{cell_of, index_of}`): `DndPayload` (blanket trait for `Clone + PartialEq + 'static`), `ElementTag` (`Div`, `Span`, `Li`, `Ul`, `Ol`, `Tr`, `Tbody`, `Td`, `Section`, `Article`, `Aside`, `Main`, `Nav`, `Header`, `Footer`), `ZoneId` (private inner `u64`: `new(u32)`, `try_new(u64)`, `auto()`, `as_u64()`, `is_auto()`, `From<u32>`), `DragId` (private inner `u64`: `new(u32)`, `try_new(u64)`, `auto()`, `as_u64()`, `is_auto()`, `From<u32>`), `DragSessionId`, `SettleGeneration`, `PointerId(pub i32)`, `ParentZone(pub ZoneId)`, `Point`, `GlobalPoint`, `Size`, `Rect` (`const fn` `new`, `size`, `is_finite`, `contains`, `center`, `origin`, `Rect::translate(Point)`; `From<dioxus::html::geometry::PixelsRect> for Rect`), `ScaleFactor` (`const fn` `ONE`, `new`, `try_new`, `ScaleFactor::ratio(ScaleFactor)`, `get`; `Display for ScaleFactor`), `Axis` (`Horizontal`, `Vertical`), `Step` (`Next`, `Prev`), `Direction` (`Ltr`, `Rtl`), `Easing` (`Ease`, `Linear`, `EaseIn`, `EaseOut`, `EaseInOut`, `CubicBezier`, `Custom`), `Edge` (`Top`, `Right`, `Bottom`, `Left`), `EdgeSet` (`All`, `Vertical`, `Horizontal`), `edge_of`, `DragMode` (`Pointer(PointerKind)`, `Keyboard`), `PointerKind` (`Mouse`, `Touch`, `Pen`), `TouchSense` (`Auto`, `Immediate`).
+  - Shared primitives (`const fn` constructors/builders/geometry helpers across `ZoneId`, `DragId`, `DropOutcome`, `DragStart`, `DropQuery`, `CollisionRequest`, `ReleasePolicy`, `SettleConfig`, `Point`, `GlobalPoint`, `Size`, `Rect`, `ScaleFactor`, `SortablePayload`, `Selection`, `grid::{cell_of, index_of}`): `DndPayload` (blanket trait for `Clone + PartialEq + 'static`), `ElementTag` (`Div`, `Span`, `Li`, `Ul`, `Ol`, `Table`, `Thead`, `Tbody`, `Tfoot`, `Tr`, `Th`, `Td`, `Section`, `Article`, `Aside`, `Main`, `Nav`, `Header`, `Footer`), `ZoneId` (private inner `u64`: `new(u32)`, `try_new(u64)`, `auto()`, `as_u64()`, `is_auto()`, `From<u32>`), `DragId` (private inner `u64`: `new(u32)`, `try_new(u64)`, `auto()`, `as_u64()`, `is_auto()`, `From<u32>`), `DragSessionId`, `SettleGeneration`, `PointerId(pub i32)`, `ParentZone(pub ZoneId)`, `Point`, `GlobalPoint`, `Size`, `Rect` (`const fn` `new`, `size`, `is_finite`, `contains`, `center`, `origin`, `Rect::translate(Point)`; `From<dioxus::html::geometry::PixelsRect> for Rect`), `ScaleFactor` (`const fn` `ONE`, `new`, `try_new`, `ScaleFactor::ratio(ScaleFactor)`, `get`; `Display for ScaleFactor`), `Axis` (`Horizontal`, `Vertical`), `Step` (`Next`, `Prev`), `Direction` (`Ltr`, `Rtl`), `Easing` (`Ease`, `Linear`, `EaseIn`, `EaseOut`, `EaseInOut`, `CubicBezier`, `Custom`), `Edge` (`Top`, `Right`, `Bottom`, `Left`), `EdgeSet` (`All`, `Vertical`, `Horizontal`), `edge_of`, `DragMode` (`Pointer(PointerKind)`, `Keyboard`), `PointerKind` (`Mouse`, `Touch`, `Pen`), `TouchSense` (`Auto`, `Immediate`).
 - **World (`core::world`)**:
   - `DndWorld<T>` (`Copy`): `new()`, `vdom(fn() -> Element) -> VirtualDom`, `context()`, `record(WindowKey)`, `windows()`, `window_under(GlobalPoint)`, `resolve_global(GlobalPoint) -> Option<(WindowRecord<T>, Point)>`, `refresh_all_rects()`, `begin_from(WindowKey)`, `track_global(GlobalPoint)`, `drop_at_global(GlobalPoint) -> Option<ZoneLocation>`, `cancel_drag()`, `modifiers()`, `update_modifiers(Modifiers)`, `origin_window()`, `active_record()`, `global_pointer() -> Option<GlobalPoint>`, `source_location()`, `over_location()`, `rejected_locations(&self) -> Vec<ZoneLocation>`, `drag_session() -> Option<DragSessionId>`, `claim_settle(WindowKey)`, `finish_settle_from(WindowKey) -> bool`, `settling_in()`, `set_bridging(bool)`, `bridging_enabled()`.
   - `WindowKey` (`new(u32)`, `try_new(u64)`, `auto()`, `as_u64()`, `is_auto()`, `From<u32>`), `FocusStamp` (`as_u64()`), `ZoneLocation { window: WindowKey, zone: ZoneId }`, `WindowRecord<T> { key, geometry, registry }`, `JoinedWindow<T> { world, key, geometry }` (`location(ZoneId)`, `enter(ZoneLocation)`, `clear_hover()`, `is_over(ZoneId) -> bool`, `is_rejected(&self, zone: ZoneId) -> bool`, `local_pointer() -> Option<Point>`).
@@ -433,6 +433,46 @@ fn tray_window() -> Element {
 }
 ```
 
+### 10. Virtualized Lists (`10k+` Rows with `AutoScroll` and Explicit Index `ZoneId`s)
+
+```rust
+const ROW_BASE: u32 = 20_000;
+const ROW_H: f64 = 40.0;
+
+#[component]
+fn VirtualSlice(first: usize, last: usize, total: usize, mut scroll_top: Signal<f64>) -> Element {
+    let dnd = use_dnd::<Tag>();
+    // Drive edge auto-scroll via External(dnd.pointer()) when sources start outside the scroll box.
+    let trigger = if dnd.dragging() && dnd.mode().is_pointer() {
+        AutoScrollTrigger::External(dnd.pointer())
+    } else {
+        AutoScrollTrigger::Auto
+    };
+    rsx! {
+        AutoScroll {
+            trigger,
+            style: "height: 360px; overflow-y: auto;",
+            on_scroll: move |offset: Point| scroll_top.set(offset.y),
+            div { style: "position: relative; height: {total as f64 * ROW_H}px;",
+                div { style: "position: absolute; top: 0; width: 100%; transform: translateY({first as f64 * ROW_H}px);",
+                    for ix in first..last {
+                        DropZone::<Tag> {
+                            key: "{ix}",
+                            id: ZoneId::new(ROW_BASE + ix as u32),
+                            label: format!("Row {}", ix + 1),
+                            on_drop: move |o: DropOutcome<Tag>| apply_tag(ix, o.payload),
+                            "aria-setsize": "{total}",
+                            "aria-posinset": "{ix + 1}",
+                            div { onvisible: move |evt| sync_scroll_from_sentinel(ix, evt), "Row {ix + 1}" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+```
+
 ## Breaking Changes & Replacements (3.x / 4.0.0-alpha.1 -> 4.0)
 
 ### Platform & Toolchain
@@ -457,6 +497,7 @@ fn tray_window() -> Element {
 | `ZoneRegistry::{step_zone_query, step_sibling_query}(..., forward: bool)` | `step: Step` (`Step::Next` / `Step::Prev`) | Replaces boolean direction parameter. |
 | `ZoneRegistry::register(rec) -> ()`; `set_mounted(ZoneId, ..)`, `set_rect_if_present(ZoneId, ..)` | `register(rec) -> ZoneRegistration`; `set_mounted(reg, ..)`, `set_rect_if_present(reg, ..)`, `unregister_registration(reg)` | Prevents stale async writes/unmounts from colliding with same-id replacements. `set_rect(ZoneId, Rect)` still takes `ZoneId`. |
 | `ReleasePolicy::sticky_hover: bool`, `.with_sticky_hover(bool)` | `ReleasePolicy::retention: HoverRetention`, `.with_retention(HoverRetention)` | `HoverRetention::Exact` (default) or `HoverRetention::Sticky`. Use `ReleasePolicy::first_match(...)` for fallback strategy chains. |
+| `ReleasePolicy<T>: Copy`, `CollisionDetector<T>: Copy` | `Clone` (call `.clone()` when reusing) | `CollisionDetector::FirstMatch(Vec<CollisionStrategy>)` owns its strategy list. |
 | `GesturePhase` / `GestureEvent` `pointer_id: i32` | `pointer_id: PointerId` | Construct with `PointerId::new(i32)` or `PointerId(i32)`. |
 | `DragModifier::LockAxis { horizontal, vertical }` | `DragModifier::RestrictToAxis(Axis)` | Locks orthogonal axis to `ModifierCtx::origin` (or `0.0`); also adds `KeepInsideWindow` and `Custom(fn)`. |
 | `DndStrings::zone: Rc<dyn Fn(u64) -> String>` | `DndStrings::zone: Rc<dyn Fn(ZoneId) -> String>` | Receives typed `ZoneId` instead of raw `u64`. |
@@ -478,6 +519,7 @@ fn tray_window() -> Element {
 | `SortableList { transition_ms: u32 }` | `SortableList { transition: Duration }` | Default `Duration::from_millis(200)`. |
 | `SortableList { touch_handle: bool, touch: TouchSense, handle: Option<Callback<..>> }` | `SortableList { handle: DragHandleMode }` | `DragHandleMode::WholeRow(TouchSense)` (default), `DragHandleMode::grip()`, or `DragHandleMode::grip_with(cb)`. |
 | `DragOverlay::<SortablePayload<K>>`, `LiveRegion::<SortablePayload<K>>`, `use_dnd::<SortablePayload<K>>()` | `SortableOverlay::<K>`, `SortableLiveRegion::<K>` (or `SortableProvider { live_region: true }`), `use_sortable_dnd::<K>()` | Ergonomic shorthands avoiding `SortablePayload<K>` boilerplate; single-element `SortableItem` also auto-settles without manual `SettleSlot`. |
+| `SortableProvider<K>` / `SortableGroup<K>` / `SortableItem<K>` (`K: Clone + PartialEq + 'static`) | `K: SortableKey` (`Clone + Eq + Hash + 'static`) | Aligns all stable-ID sortable primitives with `SortableCollection<K>` and `O(1)` key indexing; `apply_multi_reorder*` also takes `K: Eq + Hash`. |
 | `ReorderEvent<K> { over: Option<K>, placement: Placement, .. }` | `ReorderEvent<K> { target: DropPlacement<K>, selected, .. }` | `DropPlacement::{Before(K), After(K), On(K), Append}`; batch helpers `apply_multi_reorder*`. |
 | `apply_reorder(&mut Vec<K>, &ReorderEvent<K>) -> bool` | `apply_reorder(..) -> ReorderOutcome` | `Applied`, `NoOp`, `CrossGroup`, `MissingActive`, `MissingTarget` (`.is_applied()`). |
 | `ItemTransform<K> { id, x, y }` | `ItemTransform<K> { id, offset: Point }` | Construct via `ItemTransform::new(id, offset)`. |

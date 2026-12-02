@@ -277,13 +277,11 @@ mod tests {
     fn keep_inside_window_clamps_with_and_without_element_and_handles_edge_cases() {
         let proposed = Point::new(-25.0, 900.0);
 
-        // Missing viewport is a no-op.
         assert_eq!(
             DragModifier::KeepInsideWindow.apply(proposed, &ModifierCtx::new()),
             proposed
         );
 
-        // Viewport without element clamps to [0, width] x [0, height].
         let vp_only = ModifierCtx::new().with_viewport(Size::new(800.0, 600.0));
         assert_eq!(
             DragModifier::KeepInsideWindow.apply(proposed, &vp_only),
@@ -294,7 +292,6 @@ mod tests {
             Point::new(800.0, 0.0)
         );
 
-        // Viewport with element subtracts element size.
         let with_el = vp_only.with_element(Rect::new(10.0, 20.0, 120.0, 60.0));
         assert_eq!(
             DragModifier::KeepInsideWindow.apply(Point::new(750.0, 580.0), &with_el),
@@ -305,7 +302,6 @@ mod tests {
             Point::new(200.0, 300.0)
         );
 
-        // Oversized element pins to 0.0 on the oversized axis.
         let oversized = ModifierCtx::new()
             .with_viewport(Size::new(100.0, 100.0))
             .with_element(Rect::new(0.0, 0.0, 250.0, 40.0));
@@ -314,7 +310,6 @@ mod tests {
             Point::new(0.0, 60.0)
         );
 
-        // Non-finite viewport/element never panics or emits NaN.
         let non_finite = ModifierCtx::new()
             .with_viewport(Size::new(f64::NAN, f64::INFINITY))
             .with_element(Rect::new(0.0, 0.0, 20.0, f64::INFINITY));

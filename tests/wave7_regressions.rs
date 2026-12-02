@@ -1,8 +1,7 @@
-//! Wave 7 locked red-phase regression tests covering sortable priority
-//! inheritance, reentrant hover replacement fencing, `FirstMatch` recovery
-//! collision routing, `FlipItem(Td)` / landmark `Draggable` semantics,
-//! live-preview late-rect backfill and cross-group selection-order updates,
-//! reactivity/performance/modifier edge cases, and documentation/gallery parity.
+//! Regression tests covering sortable priority inheritance, reentrant hover
+//! replacement fencing, `FirstMatch` recovery routing, `FlipItem(Td)` and
+//! landmark `Draggable` semantics, live-preview late-rect backfill, cross-group
+//! selection-order updates, reactivity scaling, and documentation parity.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -434,15 +433,12 @@ impl Hash for PerfKey {
     }
 }
 
-// ============================================================================
-// 1. SortableGroup and SortableCollection priority inherited by SortableItems
-// ============================================================================
+// --- SortableGroup and SortableCollection priority inheritance ---------------
 
 #[test]
 fn sortable_group_and_collection_priority_inherited_by_items() {
     let mut failures = Vec::new();
 
-    // Part A: SortableGroup with priority: 10 overlapping a priority: 0 background DropZone.
     {
         const BG: ZoneId = ZoneId::new(100);
         const G: SortableGroupId = SortableGroupId::new(1);
@@ -547,7 +543,6 @@ fn sortable_group_and_collection_priority_inherited_by_items() {
         }
     }
 
-    // Part B: SortableCollection with priority: 10 overlapping a priority: 0 background DropZone.
     {
         const BG2: ZoneId = ZoneId::new(101);
         const G2: SortableGroupId = SortableGroupId::new(2);
@@ -649,9 +644,7 @@ fn sortable_group_and_collection_priority_inherited_by_items() {
     );
 }
 
-// ============================================================================
-// 2. update_drag_hover fences reentrant replacement drag started in `accepts`
-// ============================================================================
+// --- Reentrant replacement drag fencing in `update_drag_hover` --------------
 
 #[test]
 fn update_drag_hover_fences_reentrant_replacement_drag() {
@@ -741,7 +734,6 @@ fn update_drag_hover_fences_reentrant_replacement_drag() {
 
     let mut failures = Vec::new();
 
-    // Case A: accepts(1) synchronously replaces drag 1 with drag 999 at (500, 500) and returns true.
     sim.pick_up(&dom, 1u32);
     armed.set(true);
     sim.move_to(&dom, Point::new(50.0, 50.0));
@@ -765,7 +757,6 @@ fn update_drag_hover_fences_reentrant_replacement_drag() {
     }
     sim.cancel(&dom);
 
-    // Case B: accepts(2) synchronously replaces drag 2 with drag 998 at (500, 500) and returns false.
     sim.pick_up(&dom, 2u32);
     armed.set(true);
     sim.move_to(&dom, Point::new(50.0, 50.0));
@@ -797,9 +788,7 @@ fn update_drag_hover_fences_reentrant_replacement_drag() {
     );
 }
 
-// ============================================================================
-// 3. FirstMatch([PointerWithin, ClosestCorners]) uses ClosestCorners in recovery
-// ============================================================================
+// --- FirstMatch([PointerWithin, ClosestCorners]) recovery routing -----------
 
 #[test]
 fn first_match_pointer_within_closest_corners_uses_closest_corners_in_recovery() {
@@ -812,7 +801,6 @@ fn first_match_pointer_within_closest_corners_uses_closest_corners_in_recovery()
 
     let mut failures = Vec::new();
 
-    // Part A: Pure rank_collisions check.
     let cand_a = ZoneCandidate::new(ZONE_A, rect_a, 0);
     let cand_b = ZoneCandidate::new(ZONE_B, rect_b, 1);
     let ranked = rank_collisions(
@@ -828,7 +816,6 @@ fn first_match_pointer_within_closest_corners_uses_closest_corners_in_recovery()
         ));
     }
 
-    // Part B & Part C: End-to-end inside DndProvider with ReleasePolicy::first_match.
     fn app() -> Element {
         rsx! {
             DndProvider::<u32> {
@@ -860,7 +847,6 @@ fn first_match_pointer_within_closest_corners_uses_closest_corners_in_recovery()
     sim.place(&dom, ZONE_A, rect_a);
     sim.place(&dom, ZONE_B, rect_b);
 
-    // Part B: near miss at (100, 105) -> ClosestCorners picks B.
     sim.pick_up(&dom, 1u32);
     sim.move_to(&dom, near_miss);
     let dropped_near = sim.release(&dom);
@@ -870,7 +856,6 @@ fn first_match_pointer_within_closest_corners_uses_closest_corners_in_recovery()
         ));
     }
 
-    // Part C: exact hit inside A at (100, 50) -> PointerWithin still wins with A.
     sim.pick_up(&dom, 1u32);
     sim.move_to(&dom, inside_a);
     let dropped_inside = sim.release(&dom);
@@ -888,15 +873,12 @@ fn first_match_pointer_within_closest_corners_uses_closest_corners_in_recovery()
     );
 }
 
-// ============================================================================
-// 4. FlipItem(Td) outside DndProvider and landmark Draggable roles
-// ============================================================================
+// --- FlipItem(Td) outside DndProvider and landmark Draggable roles ----------
 
 #[test]
 fn flip_item_td_outside_provider_and_landmark_draggable_roles() {
     let mut failures = Vec::new();
 
-    // Part A: FlipItem(Td) and FlipItem(Li) without any ancestor DndProvider.
     {
         fn td_app() -> Element {
             rsx! {
@@ -937,7 +919,6 @@ fn flip_item_td_outside_provider_and_landmark_draggable_roles() {
         }
     }
 
-    // Part B: Landmark/sectioning Draggable tags must NOT emit role="button"; Div/Span MUST.
     {
         fn roles_app() -> Element {
             rsx! {
@@ -998,15 +979,12 @@ fn flip_item_td_outside_provider_and_landmark_draggable_roles() {
     );
 }
 
-// ============================================================================
-// 5. live_preview backfills late-measured rect & selected_batch tracks reorder
-// ============================================================================
+// --- live_preview late-measured rect backfill & cross-group selection -------
 
 #[test]
 fn live_preview_backfills_late_measured_rect_and_selected_batch_tracks_cross_group_reorder() {
     let mut failures = Vec::new();
 
-    // Part A: late-measured base_rects in SortableGroup live_preview.
     {
         const G: SortableGroupId = SortableGroupId::new(10);
 
@@ -1052,10 +1030,9 @@ fn live_preview_backfills_late_measured_rect_and_selected_batch_tracks_cross_gro
         let mut sim = drag_sim::<SortablePayload<u32>>();
         sim.place_by_label(&dom, "g", Rect::new(0.0, 0.0, 200.0, 120.0));
         sim.place_by_label(&dom, "i1", Rect::new(0.0, 0.0, 200.0, 40.0));
-        // Intentionally leave i2 unmeasured initially!
+        // Leave i2 unmeasured initially to verify mid-drag backfill.
         sim.place_by_label(&dom, "i3", Rect::new(0.0, 80.0, 200.0, 40.0));
 
-        // Pick up item 1 and hover top half of i3 (Before(3)): displaces i2 up by -40px once measured.
         sim.pick_up(&dom, SortablePayload::new(G, 1, 0));
         sim.move_to(&dom, Point::new(100.0, 90.0));
         flush(&mut dom);
@@ -1068,7 +1045,6 @@ fn live_preview_backfills_late_measured_rect_and_selected_batch_tracks_cross_gro
             ));
         }
 
-        // Now measure i2 mid-drag and move 1px INSIDE the same Before(3) slot.
         sim.place_by_label(&dom, "i2", Rect::new(0.0, 40.0, 200.0, 40.0));
         sim.move_to(&dom, Point::new(100.0, 91.0));
         flush(&mut dom);
@@ -1083,9 +1059,6 @@ fn live_preview_backfills_late_measured_rect_and_selected_batch_tracks_cross_gro
         sim.cancel(&dom);
     }
 
-    // Part B: cross-group Selection reorder with identical HashSet membership
-    // (both mutating the same Selection and swapping to a Selection with identical
-    // set membership in reversed cross-group order).
     {
         const GA: SortableGroupId = SortableGroupId::new(20);
         const GB: SortableGroupId = SortableGroupId::new(21);
@@ -1159,8 +1132,7 @@ fn live_preview_backfills_late_measured_rect_and_selected_batch_tracks_cross_gro
         dom.rebuild(&mut ids);
         flush_dom(&mut dom, &mut ids);
 
-        // Swap to a Selection holding the identical HashSet {1, 2, 10} with
-        // reversed cross-group order [2, 1] (selected_set stays equal!).
+        // Swap to a Selection with identical HashSet {1, 2, 10} in reversed order [2, 1].
         let mut use_b = use_b_out.get().expect("use_b signal captured");
         dom.in_runtime(|| use_b.set(true));
         flush_dom(&mut dom, &mut ids);
@@ -1199,7 +1171,6 @@ fn live_preview_backfills_late_measured_rect_and_selected_batch_tracks_cross_gro
         sim.cancel(&dom);
         flush_dom(&mut dom, &mut ids);
 
-        // Also switch back to sel_a and mutate sel_a in-place to reversed order [2, 1, 10].
         let mut sel_a = sel_a_out.get().expect("sel_a signal captured");
         dom.in_runtime(|| {
             use_b.set(false);
@@ -1247,17 +1218,13 @@ fn live_preview_backfills_late_measured_rect_and_selected_batch_tracks_cross_gro
     );
 }
 
-// ============================================================================
-// 6. DropZone stable accepts, SelectableDraggable lazy payload, refocus guard,
-//    DragOverlay single snapshot clone, and modifier negative element dimensions
-// ============================================================================
+// --- Reactivity, clone scaling, refocus guard, and modifier edge cases ------
 
 #[test]
 fn drop_zone_stable_accepts_selectable_lazy_payload_refocus_guard_overlay_clones_and_modifier_neg_size(
 ) {
     let mut failures = Vec::new();
 
-    // Subtest A: DropZone inline `accepts` stability under parent re-renders.
     {
         #[derive(Clone)]
         struct CounterHandle(Rc<Cell<usize>>);
@@ -1347,7 +1314,6 @@ fn drop_zone_stable_accepts_selectable_lazy_payload_refocus_guard_overlay_clones
         }
     }
 
-    // Subtest B: SelectableDraggable Select All scaling across 64 items.
     {
         #[derive(Clone, Props)]
         struct SelAllProps {
@@ -1416,7 +1382,6 @@ fn drop_zone_stable_accepts_selectable_lazy_payload_refocus_guard_overlay_clones
         }
     }
 
-    // Subtest C: on_mounted_cb refocus guard skips payload_resolver when no refocus is pending.
     {
         const G: SortableGroupId = SortableGroupId::new(30);
 
@@ -1498,7 +1463,6 @@ fn drop_zone_stable_accepts_selectable_lazy_payload_refocus_guard_overlay_clones
         }
     }
 
-    // Subtest D: DragOverlay single snapshot clone per pointer move when settle is configured.
     {
         fn app() -> Element {
             rsx! {
@@ -1538,7 +1502,6 @@ fn drop_zone_stable_accepts_selectable_lazy_payload_refocus_guard_overlay_clones
         }
     }
 
-    // Subtest E: DragModifier::KeepInside and KeepInsideWindow with negative element dimensions.
     {
         let keep_inside_ctx = ModifierCtx::new()
             .with_container(Rect::new(0.0, 0.0, 100.0, 100.0))
@@ -1571,9 +1534,7 @@ fn drop_zone_stable_accepts_selectable_lazy_payload_refocus_guard_overlay_clones
     );
 }
 
-// ============================================================================
-// 7. Docs, llms.txt, and mailbox gallery Wave 7 audit
-// ============================================================================
+// --- Docs, llms.txt, and mailbox gallery parity -----------------------------
 
 #[test]
 fn docs_llms_and_mailbox_gallery_wave7_audit() {
@@ -1597,7 +1558,6 @@ fn docs_llms_and_mailbox_gallery_wave7_audit() {
 
     let mut failures = Vec::new();
 
-    // llms.txt checks
     if !llms.contains("with_tabindex(i64)") || llms.contains("with_tabindex(i32)") {
         failures.push(
             "llms.txt must document `with_tabindex(i64)` and must not contain `with_tabindex(i32)`"
@@ -1645,7 +1605,6 @@ fn docs_llms_and_mailbox_gallery_wave7_audit() {
         failures.push("llms.txt must mention `Eq + Hash` near `apply_multi_`".to_string());
     }
 
-    // examples/gallery/pages/mailbox.rs checks
     if !mailbox.contains("data-dragging:") || mailbox.contains("[&_[data-dragging]]") {
         failures.push(
             "examples/gallery/pages/mailbox.rs must use `data-dragging:` and not `[&_[data-dragging]]`"
@@ -1653,7 +1612,6 @@ fn docs_llms_and_mailbox_gallery_wave7_audit() {
         );
     }
 
-    // docs/concepts/multiselect.md & docs/api/multiselect.md checks
     if concepts_multiselect.contains("one div deeper") {
         failures.push(
             "docs/concepts/multiselect.md must not claim `data-dragging` is \"one div deeper\""
@@ -1667,7 +1625,6 @@ fn docs_llms_and_mailbox_gallery_wave7_audit() {
         );
     }
 
-    // docs/api/drag-and-drop.md TableDropBody section checks
     match api_dnd.find("fn TableDropBody") {
         Some(start) => {
             let tail = &api_dnd[start..];
@@ -1685,17 +1642,14 @@ fn docs_llms_and_mailbox_gallery_wave7_audit() {
             .push("docs/api/drag-and-drop.md must contain the `TableDropBody` example".to_string()),
     }
 
-    // docs/api/animation.md checks
     if !api_animation.contains("as_tag") {
         failures.push("docs/api/animation.md must mention `as_tag`".to_string());
     }
 
-    // docs/api/multi-window.md checks
     if !api_multiwindow.contains("rejected_locations") {
         failures.push("docs/api/multi-window.md must mention `rejected_locations`".to_string());
     }
 
-    // docs/api/core.md checks
     if !(api_core.contains("Rect::translate") || api_core.contains("translate(")) {
         failures.push("docs/api/core.md must mention `translate` on `Rect`".to_string());
     }
@@ -1718,7 +1672,6 @@ fn docs_llms_and_mailbox_gallery_wave7_audit() {
         failures.push("docs/api/core.md must mention `ratio` on `ScaleFactor`".to_string());
     }
 
-    // docs/api/sortable-lists.md checks
     let sortable_multi_hits: Vec<usize> = api_sortable
         .match_indices("apply_multi_")
         .map(|(pos, _)| pos)
@@ -1734,7 +1687,6 @@ fn docs_llms_and_mailbox_gallery_wave7_audit() {
         );
     }
 
-    // README.md checks
     match readme
         .lines()
         .find(|line| line.contains("`data-rejected`") && line.starts_with('|'))

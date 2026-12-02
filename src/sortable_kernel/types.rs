@@ -4,6 +4,8 @@ use std::sync::atomic::AtomicU64;
 use crate::core::types::{define_auto_id, AUTO_ID_BASE};
 use crate::core::{Axis, DragMode, Edge, EdgeSet, Point, SettleGeneration, ZoneId};
 
+use super::preview::LivePreviewOffset;
+
 static NEXT_GROUP: AtomicU64 = AtomicU64::new(AUTO_ID_BASE);
 
 /// Marker trait for stable item identifiers in [`SortableProvider`](super::SortableProvider),
@@ -338,6 +340,23 @@ impl SettleVisibility {
     }
 
     pub(super) const fn overrides_visibility(self) -> bool {
+        !matches!(self, Self::Unchanged)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum LivePreviewStyle {
+    Unchanged,
+    Active(LivePreviewOffset),
+    Reset,
+}
+
+impl LivePreviewStyle {
+    pub(super) const fn is_active(self) -> bool {
+        matches!(self, Self::Active(_))
+    }
+
+    pub(super) const fn overrides_motion(self) -> bool {
         !matches!(self, Self::Unchanged)
     }
 }

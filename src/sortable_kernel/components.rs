@@ -26,8 +26,9 @@ use super::preview::{
     SelectedSet,
 };
 use super::types::{
-    item_drop_placement, DropPlacement, ItemSettleState, ItemSlot, MountedItem, ReorderEvent,
-    Revision, SettleVisibility, SortStrategy, SortableGroupId, SortableKey, SortablePayload,
+    item_drop_placement, DropPlacement, ItemSettleState, ItemSlot, LivePreviewStyle, MountedItem,
+    ReorderEvent, Revision, SettleVisibility, SortStrategy, SortableGroupId, SortableKey,
+    SortablePayload,
 };
 
 pub(super) fn checked_render_keys<K, F>(items: &[K], mut render_key: F) -> Vec<String>
@@ -692,6 +693,7 @@ pub fn SortableItem<K: SortableKey>(
 
     let mut mounted_node = use_hook(|| CopyValue::new(None::<Rc<MountedData>>));
     let mut was_settling = use_hook(|| CopyValue::new(false));
+    let mut was_displaced = use_hook(|| CopyValue::new(false));
 
     let is_selected_memo = use_memo(move || {
         let set = group.selected_set.read();
@@ -887,6 +889,23 @@ pub fn SortableItem<K: SortableKey>(
         None
     };
 
+    // `dioxus-web` updates `style` incrementally via `setProperty` without removing omitted
+    // properties, so items leaving `live_preview` must explicitly reset `transform`/`transition`.
+    let prev_displaced = was_displaced.try_read().is_ok_and(|v| *v);
+    let motion_style = match live_preview_transform {
+        Some(active) => {
+            if !prev_displaced {
+                was_displaced.set(true);
+            }
+            LivePreviewStyle::Active(active)
+        }
+        None if prev_displaced => {
+            was_displaced.set(false);
+            LivePreviewStyle::Reset
+        }
+        None => LivePreviewStyle::Unchanged,
+    };
+
     let prev_settling = was_settling.try_read().is_ok_and(|v| *v);
     let visibility_override = if auto_settling {
         if !prev_settling {
@@ -900,11 +919,11 @@ pub fn SortableItem<K: SortableKey>(
         SettleVisibility::Unchanged
     };
 
-    let style_attr = match (live_preview_transform, visibility_override.css_decl()) {
-        (None, None) if attributes.is_empty() => {
+    let style_attr = match (motion_style, visibility_override.css_decl()) {
+        (LivePreviewStyle::Unchanged, None) if attributes.is_empty() => {
             Attribute::new("style", drag_attrs.base_style(), None, false)
         }
-        (None, None) => Attribute::new(
+        (LivePreviewStyle::Unchanged, None) => Attribute::new(
             "style",
             merge_style_invariant_last(
                 &mut attributes,
@@ -920,29 +939,36 @@ pub fn SortableItem<K: SortableKey>(
             if let Some(vis) = vis_decl {
                 functional_style.push_str(vis);
             }
-            if let Some(LivePreviewOffset {
-                offset,
-                transition_ms,
-            }) = motion
-            {
-                let _ = std::fmt::Write::write_fmt(
-                    &mut functional_style,
-                    format_args!(
-                        " transform: translate3d({}px, {}px, 0); transition: transform {transition_ms}ms ease;",
-                        offset.x, offset.y
-                    ),
-                );
+            match motion {
+                LivePreviewStyle::Active(LivePreviewOffset {
+                    offset,
+                    transition_ms,
+                }) => {
+                    let _ = std::fmt::Write::write_fmt(
+                        &mut functional_style,
+                        format_args!(
+                            " transform: translate3d({}px, {}px, 0); transition: transform {transition_ms}ms ease;",
+                            offset.x, offset.y
+                        ),
+                    );
+                }
+                LivePreviewStyle::Reset => {
+                    functional_style.push_str(" transform: none; transition: none;");
+                }
+                LivePreviewStyle::Unchanged => {}
             }
             let style = if attributes.is_empty() {
                 functional_style
             } else {
-                let invariant_props =
-                    match (motion.is_some(), visibility_override.overrides_visibility()) {
-                        (true, true) => SORTABLE_ITEM_MOTION_SETTLE_STYLE_PROPS,
-                        (true, false) => SORTABLE_ITEM_MOTION_STYLE_PROPS,
-                        (false, true) => SORTABLE_ITEM_SETTLE_STYLE_PROPS,
-                        (false, false) => DRAGGABLE_INVARIANT_STYLE_PROPS,
-                    };
+                let invariant_props = match (
+                    motion.overrides_motion(),
+                    visibility_override.overrides_visibility(),
+                ) {
+                    (true, true) => SORTABLE_ITEM_MOTION_SETTLE_STYLE_PROPS,
+                    (true, false) => SORTABLE_ITEM_MOTION_STYLE_PROPS,
+                    (false, true) => SORTABLE_ITEM_SETTLE_STYLE_PROPS,
+                    (false, false) => DRAGGABLE_INVARIANT_STYLE_PROPS,
+                };
                 merge_style_invariant_last(&mut attributes, &functional_style, invariant_props)
             };
             Attribute::new("style", style, None, false)
@@ -987,7 +1013,7 @@ pub fn SortableItem<K: SortableKey>(
     if auto_settling {
         merged_attrs.push(Attribute::new("data-settling", "true", None, false));
     }
-    if live_preview_transform.is_some() {
+    if motion_style.is_active() {
         merged_attrs.push(Attribute::new("data-dnd-motion", "true", None, false));
     }
     merged_attrs.push(style_attr);

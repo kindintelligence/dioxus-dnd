@@ -1,6 +1,7 @@
 //! Mailbox: multi-select drag stacks with copy/move triage.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use dioxus::prelude::*;
 use dioxus_dnd::prelude::*;
@@ -29,6 +30,7 @@ pub fn MailboxPage() -> Element {
                     ("ordered", "Option<SelectionOrder<K>>", "Shared O(1) visual item order enabling Shift-click contiguous range selection."),
                     ("zone", "Option<ZoneId>", "Source zone forwarded to DropOutcome::from."),
                     ("effect", "DropEffect = Move", "Base drop effect; modifiers override at release."),
+                    ("as_tag", "ElementTag = Div", "Semantic HTML tag (e.g. ElementTag::Li or ElementTag::Tr) with zero wrapper divs."),
                     ("data-selected", "attribute", "Present while item is in selection."),
                 ],
             }
@@ -37,7 +39,7 @@ pub fn MailboxPage() -> Element {
                 rows: vec![
                     ("click / click_in_order", "", "Single-select on click, toggle on Cmd / Ctrl click, range on Shift click."),
                     ("toggle / clear / is_selected", "", "Direct selection state control and queries (ideal for checkboxes)."),
-                    ("SelectionCount::<K>", "component", "Built-in badge helper for DragOverlay::<Vec<K>>."),
+                    ("SelectionCount::<K>", "component", "Built-in count badge for DragOverlay::<Vec<K>> and SortableOverlay::<K>."),
                 ],
             }
         }
@@ -53,6 +55,7 @@ rsx! {
         for mail in list {
             SelectableDraggable::<u32> {
                 key: "{mail.id}",
+                as_tag: ElementTag::Li,
                 item: mail.id,
                 selection,
                 ordered: ordered.clone(),
@@ -72,7 +75,9 @@ rsx! {
                 }
             },
         }
-        DragOverlay::<Vec<u32>> { MailGhost {} }
+        DragOverlay::<Vec<u32>> {
+            render: move |_| rsx! { SelectionCount::<u32> {} },
+        }
     }
 }"#;
 
@@ -94,15 +99,11 @@ fn messages(n: usize) -> String {
 }
 
 #[component]
-fn MailGhost() -> Element {
-    let dnd = use_dnd::<Vec<u32>>();
-    let n = dnd.payload().map(|p| p.len()).unwrap_or(0);
-    let word = if n == 1 { "message" } else { "messages" };
-    rsx! { "{n} {word}" }
-}
-
-#[component]
 fn MailboxDemo() -> Element {
+    use_context_provider(|| DndStrings {
+        selection_count: Rc::new(messages),
+        ..DndStrings::default()
+    });
     let mut selection = use_selection::<u32>();
     let mut inbox = use_signal(|| {
         vec![
@@ -169,9 +170,9 @@ fn MailboxDemo() -> Element {
                             }
                         }
                     }
-                    div { class: "overflow-hidden rounded-lg border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900",
+                    ul { class: "dnd-mailbox-list overflow-hidden rounded-lg border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900",
                         if inbox.read().is_empty() {
-                            p { class: "py-8 text-center text-[12.5px] text-zinc-400 dark:text-zinc-500",
+                            li { class: "py-8 text-center text-[12.5px] text-zinc-400 dark:text-zinc-500",
                                 "Inbox zero"
                             }
                         }
@@ -186,6 +187,7 @@ fn MailboxDemo() -> Element {
                                         rsx! {
                                             SelectableDraggable::<u32> {
                                                 key: "{e.id}",
+                                                as_tag: ElementTag::Li,
                                                 item: e.id,
                                                 selection,
                                                 ordered: ordered.clone(),
@@ -313,11 +315,65 @@ fn MailboxDemo() -> Element {
                     }
                 }
             }
-            DragOverlay::<Vec<u32>> {
-                settle: gallery_settle(),
-                class: "pointer-events-none rotate-1 rounded-lg border border-zinc-900 bg-zinc-950 px-3 py-1.5 text-[12px] font-medium text-white shadow-lg dark:border-zinc-200 dark:bg-zinc-100 dark:text-zinc-950",
-                MailGhost {}
-            }
+            MailboxDragOverlay { inbox }
+        }
+    }
+}
+
+#[component]
+fn MailboxDragOverlay(inbox: Signal<Vec<Email>>) -> Element {
+    let dnd = use_dnd::<Vec<u32>>();
+    let mut last_grab = use_hook(|| CopyValue::new(Point::default()));
+    if dnd.dragging() {
+        last_grab.set(dnd.grab());
+    }
+    let grab = last_grab();
+    let anchor_style = format!(
+        "margin-left: {}px; margin-top: {}px;",
+        grab.x - 24.0,
+        grab.y - 18.0
+    );
+
+    rsx! {
+        DragOverlay::<Vec<u32>> {
+            settle: gallery_settle(),
+            style: anchor_style,
+            class: "pointer-events-none",
+            render: move |ids: Vec<u32>| {
+                let lead = ids
+                    .first()
+                    .and_then(|id| inbox.read().iter().copied().find(|e| e.id == *id));
+                let stacked = ids.len() > 1;
+                let card_cls = if stacked {
+                    "dnd-mail-ghost dnd-mail-ghost-stack px-3 py-2"
+                } else {
+                    "dnd-mail-ghost px-3 py-2"
+                };
+                rsx! {
+                    div { class: card_cls,
+                        div { class: "flex items-center gap-2.5",
+                            GripIcon {}
+                            div { class: "min-w-0 flex-1",
+                                if let Some(email) = lead {
+                                    div { class: "truncate text-[12.5px] font-medium leading-tight",
+                                        "{email.from}"
+                                    }
+                                    div { class: "mt-0.5 truncate text-[11px] leading-tight text-zinc-500 dark:text-zinc-400",
+                                        "{email.subject}"
+                                    }
+                                } else {
+                                    div { class: "truncate text-[12.5px] font-medium leading-tight",
+                                        "Mail stack"
+                                    }
+                                }
+                            }
+                            span { class: "shrink-0 rounded-md bg-blue-600 px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-white dark:bg-blue-500",
+                                SelectionCount::<u32> {}
+                            }
+                        }
+                    }
+                }
+            },
         }
     }
 }

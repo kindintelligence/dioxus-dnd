@@ -25,6 +25,7 @@ pub fn MenuPage() -> Element {
                     ("epoch", "usize, required", "Increment after any filter, reorder, or layout change to trigger FLIP."),
                     ("duration", "Duration = 200ms", "Transition duration for the glide."),
                     ("easing", "Easing = Easing::Ease", "CSS easing function for the glide (accepts &str/String via Into)."),
+                    ("as_tag", "ElementTag = Div", "Semantic HTML tag (e.g. Li, Tr, Td) with valid reduced-motion style placement."),
                     ("key", "special attr, required", "Stable item identity so Dioxus moves existing DOM nodes."),
                 ],
             }

@@ -1,9 +1,7 @@
-//! Wave 5 TDD red-phase API parity contract tests covering additive P1/P2
-//! improvements across headless hook composition, bridge zones, zone priority,
-//! semantic `as_tag` wrappers, `SelectionCount` inside `SortableProvider`,
-//! `SortableGroupId` helpers, `DragSim` keyboard/refocus/RTL/world/sortable
-//! coverage, actionable `use_sortable_dnd` diagnostics, and `DndPayload`
-//! trait-bound uniformity.
+//! API parity contract tests covering headless hook composition, bridge zones,
+//! zone priority, semantic `as_tag` wrappers, `SelectionCount` inside
+//! `SortableProvider`, `SortableGroupId` helpers, `DragSim` keyboard/RTL
+//! simulation, `use_sortable_dnd` diagnostics, and `DndPayload` bounds.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -29,9 +27,7 @@ fn open_tag_with<'a>(html: &'a str, tag: &str, marker: &str) -> &'a str {
         .unwrap_or_else(|| panic!("missing <{tag} ...> containing {marker:?} in:\n{html}"))
 }
 
-// ============================================================================
-// 1. Headless hook public composition helpers (Item 3.6.2)
-// ============================================================================
+// --- Headless hook public composition helpers -------------------------------
 
 #[test]
 fn headless_hooks_public_composition_helpers_merge_style_tabindex_onmounted_and_tr_aux() {
@@ -186,9 +182,7 @@ fn headless_hooks_public_composition_helpers_merge_style_tabindex_onmounted_and_
     assert_eq!(outcomes[0].to, tr_zone);
 }
 
-// ============================================================================
-// 2. BridgeDropZone, bridge_drop_zone!, and BridgeWorld (Items 3.4.1, 3.4.2, 3.6.1)
-// ============================================================================
+// --- BridgeDropZone, bridge_drop_zone!, and BridgeWorld ---------------------
 
 dioxus_dnd::bridge_drop_zone!(pub ParityBridge {
     (u32, accepts_a, on_drop_a),
@@ -316,7 +310,6 @@ fn bridge_drop_zone_macro_and_world_support_data_rejected_priority_and_as_tag() 
     dom.rebuild_in_place();
     flush(&mut dom);
 
-    // 1. Semantic tags: BridgeDropZone renders <section>, ParityBridge renders <article>.
     let idle_html = dioxus_ssr::render(&dom);
     let sec_idle = open_tag_with(&idle_html, "section", r#"class="bridge-sec""#);
     let art_idle = open_tag_with(&idle_html, "article", r#"class="bridge-art""#);
@@ -336,7 +329,6 @@ fn bridge_drop_zone_macro_and_world_support_data_rejected_priority_and_as_tag() 
     sim.place(&dom, LOW_OVERLAP_MACRO_ID, macro_rect);
     sim.place(&dom, WORLD_PROBE_ID, world_rect);
 
-    // 2. Priority: higher-priority BridgeDropZone (10) beats later-mounted DropZone (0).
     sim.pick_up(&dom, 42u32);
     sim.move_to(&dom, Point::new(60.0, 40.0));
     flush(&mut dom);
@@ -351,7 +343,6 @@ fn bridge_drop_zone_macro_and_world_support_data_rejected_priority_and_as_tag() 
     assert_eq!(sim.release(&dom), Some(BRIDGE_ID));
     flush(&mut dom);
 
-    // Priority on macro-generated ParityBridge (10) also beats later-mounted DropZone (0).
     sim.pick_up(&dom, 43u32);
     sim.move_to(&dom, Point::new(260.0, 40.0));
     flush(&mut dom);
@@ -368,10 +359,8 @@ fn bridge_drop_zone_macro_and_world_support_data_rejected_priority_and_as_tag() 
 
     assert_eq!(*drops.borrow(), vec![("bridge", 42), ("macro", 43)]);
 
-    // 3. Rejection: payload 1 fails `accepts_a` (v >= 10) -> data-rejected="true" + world.rejected.
     sim.pick_up(&dom, 1u32);
 
-    // Hover BridgeDropZone -> data-rejected="true".
     sim.move_to(&dom, Point::new(60.0, 40.0));
     flush(&mut dom);
     let rej_sec_html = dioxus_ssr::render(&dom);
@@ -383,7 +372,6 @@ fn bridge_drop_zone_macro_and_world_support_data_rejected_priority_and_as_tag() 
         "rejected hover on BridgeDropZone must emit data-rejected=\"true\": <section {rej_sec}>"
     );
 
-    // Move to ParityBridge -> BridgeDropZone clears data-rejected, ParityBridge sets it.
     sim.move_to(&dom, Point::new(260.0, 40.0));
     flush(&mut dom);
     let rej_art_html = dioxus_ssr::render(&dom);
@@ -400,7 +388,6 @@ fn bridge_drop_zone_macro_and_world_support_data_rejected_priority_and_as_tag() 
         "rejected hover on ParityBridge must emit data-rejected=\"true\": <article {rej_art}>"
     );
 
-    // Move to use_bridge_world probe -> world.rejected == true, ParityBridge clears data-rejected.
     sim.move_to(&dom, Point::new(460.0, 40.0));
     flush(&mut dom);
     let rej_world_html = dioxus_ssr::render(&dom);
@@ -415,7 +402,6 @@ fn bridge_drop_zone_macro_and_world_support_data_rejected_priority_and_as_tag() 
     );
     assert!(!world_state.get().over && !world_state.get().active);
 
-    // Leave all zones -> world.rejected clears to false.
     sim.move_to(&dom, Point::new(900.0, 900.0));
     flush(&mut dom);
     assert!(
@@ -424,7 +410,6 @@ fn bridge_drop_zone_macro_and_world_support_data_rejected_priority_and_as_tag() 
     );
     sim.cancel(&dom);
 
-    // Accepted hover on use_bridge_world -> active & over true, rejected false.
     sim.pick_up(&dom, 42u32);
     sim.move_to(&dom, Point::new(460.0, 40.0));
     flush(&mut dom);
@@ -436,13 +421,10 @@ fn bridge_drop_zone_macro_and_world_support_data_rejected_priority_and_as_tag() 
     sim.cancel(&dom);
 }
 
-// ============================================================================
-// 3. Priority prop on TreeNodeTarget, SortableGroup, SortableCollection (Item 3.4.2)
-// ============================================================================
+// --- Priority prop on TreeNodeTarget, SortableGroup, SortableCollection -----
 
 #[test]
 fn priority_prop_works_on_tree_node_target_sortable_group_and_sortable_collection() {
-    // Part A: overlapping TreeNodeTarget<u64> rows.
     {
         #[derive(Clone, Props)]
         struct TreePrioProps {
@@ -504,7 +486,6 @@ fn priority_prop_works_on_tree_node_target_sortable_group_and_sortable_collectio
         assert_eq!(recorded[0].payload, 99u64);
     }
 
-    // Part B1: overlapping SortableGroup<u32> containers.
     {
         const HIGH_GROUP: SortableGroupId = SortableGroupId::new(201);
         const LOW_GROUP: SortableGroupId = SortableGroupId::new(202);
@@ -571,7 +552,6 @@ fn priority_prop_works_on_tree_node_target_sortable_group_and_sortable_collectio
         assert_eq!(recorded[0].target, DropPlacement::Append);
     }
 
-    // Part B2: overlapping SortableCollection<u32> containers.
     {
         const HIGH_COL: SortableGroupId = SortableGroupId::new(211);
         const LOW_COL: SortableGroupId = SortableGroupId::new(212);
@@ -643,9 +623,7 @@ fn priority_prop_works_on_tree_node_target_sortable_group_and_sortable_collectio
     }
 }
 
-// ============================================================================
-// 4. SortableCollection `item_label` prop (Item 4.4.1)
-// ============================================================================
+// --- SortableCollection `item_label` prop -----------------------------------
 
 #[test]
 fn sortable_collection_item_label_enables_drag_sim_place_by_label() {
@@ -690,9 +668,7 @@ fn sortable_collection_item_label_enables_drag_sim_place_by_label() {
     assert!(pos2 < pos1, "expected [2, 1] after reorder: {html}");
 }
 
-// ============================================================================
-// 5. FlipItem and SelectableDraggable `as_tag` (Item 3.6.1)
-// ============================================================================
+// --- FlipItem and SelectableDraggable `as_tag` ------------------------------
 
 #[test]
 fn flip_item_and_selectable_draggable_support_as_tag() {
@@ -748,9 +724,7 @@ fn flip_item_and_selectable_draggable_support_as_tag() {
     );
 }
 
-// ============================================================================
-// 6. SelectionCount inside SortableProvider + SortableOverlay (Item 3.3.1 / 3.5b)
-// ============================================================================
+// --- SelectionCount inside SortableProvider and SortableOverlay -------------
 
 #[test]
 fn selection_count_works_inside_sortable_provider_and_sortable_overlay() {
@@ -758,7 +732,6 @@ fn selection_count_works_inside_sortable_provider_and_sortable_overlay() {
     let expected_three = (DndStrings::default().selection_count)(3);
     let expected_two = (DndStrings::default().selection_count)(2);
 
-    // Part A: SortableProvider::<u32> + SortableGroup { selection } + SortableOverlay { SelectionCount }
     {
         fn sortable_app() -> Element {
             let sel = use_selection::<u32>();
@@ -799,7 +772,6 @@ fn selection_count_works_inside_sortable_provider_and_sortable_overlay() {
         sim.cancel(&dom);
     }
 
-    // Part B: backwards compatibility inside DndProvider::<Vec<u32>> + DragOverlay::<Vec<u32>>
     {
         fn vec_app() -> Element {
             rsx! {
@@ -829,9 +801,7 @@ fn selection_count_works_inside_sortable_provider_and_sortable_overlay() {
     }
 }
 
-// ============================================================================
-// 7. SortableGroupId::as_u64 and is_auto (Item 4.5)
-// ============================================================================
+// --- SortableGroupId::as_u64 and is_auto ------------------------------------
 
 #[test]
 fn sortable_group_id_exposes_as_u64_and_is_auto() {
@@ -846,13 +816,10 @@ fn sortable_group_id_exposes_as_u64_and_is_auto() {
     assert_eq!(auto.as_u64(), auto.get());
 }
 
-// ============================================================================
-// 8. DragSim keyboard effect, refocus, RTL, DndWorld, SortableGroup (Item 4.4.2)
-// ============================================================================
+// --- DragSim keyboard effect, refocus, RTL, DndWorld, SortableGroup ---------
 
 #[test]
 fn drag_sim_keyboard_effect_refocus_rtl_world_and_sortable_group() {
-    // Part A: pick_up_keyboard_as + claim_refocus on copy-only DropZone.
     {
         #[derive(Clone, Props)]
         struct CopyProps {
@@ -914,7 +881,6 @@ fn drag_sim_keyboard_effect_refocus_rtl_world_and_sortable_group() {
         );
     }
 
-    // Part B: Direction::Rtl visits right zone before left zone on the same row.
     {
         fn rtl_app() -> Element {
             rsx! {
@@ -949,7 +915,6 @@ fn drag_sim_keyboard_effect_refocus_rtl_world_and_sortable_group() {
         sim.cancel_keyboard(&dom);
     }
 
-    // Part C: DndWorld<u32> keyboard drop succeeds and records DragCompletion::Dropped.
     {
         #[derive(Clone, Props)]
         struct WorldKbProps {
@@ -1001,7 +966,6 @@ fn drag_sim_keyboard_effect_refocus_rtl_world_and_sortable_group() {
         assert_eq!(recorded[0].to, target);
     }
 
-    // Part D: SortableGroup keyboard reorder of [1, 2, 3].
     {
         const KB_GROUP: SortableGroupId = SortableGroupId::new(501);
 
@@ -1069,9 +1033,7 @@ fn drag_sim_keyboard_effect_refocus_rtl_world_and_sortable_group() {
     }
 }
 
-// ============================================================================
-// 9. use_sortable_dnd reverse probe panic inside DndProvider (Item 4.1)
-// ============================================================================
+// --- use_sortable_dnd reverse probe panic inside DndProvider ----------------
 
 #[test]
 #[should_panic(expected = "DndProvider")]
@@ -1127,9 +1089,7 @@ fn use_sortable_dnd_reverse_probe_panics_mentioning_dnd_provider() {
     std::panic::resume_unwind(err);
 }
 
-// ============================================================================
-// 10. Remaining components and hooks accept `<T: DndPayload>` bounds (Item 4.2)
-// ============================================================================
+// --- Generic `<T: DndPayload>` bounds across components and hooks -----------
 
 #[derive(Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

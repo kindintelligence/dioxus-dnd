@@ -25,6 +25,7 @@ pub fn SharePage() -> Element {
                     ("content", "OutboundContent, required", "Text, Url(url, title), Html, or Custom MIME pairs."),
                     ("effect", "DropEffect = Copy", "Advertised outbound DataTransfer effect."),
                     ("on_drop", "EventHandler<ExternalDrop>", "Delivers classified payloads, files, and coordinates."),
+                    ("as_tag", "ElementTag = Div", "Semantic HTML tag on both drag-out sources and external/typed drop zones."),
                     ("url() / text() / best()", "ExternalDrop methods", "Convenience accessors ordered most-specific first."),
                 ],
             }
@@ -75,6 +76,10 @@ fn ShareDemo() -> Element {
     let mut dropped = use_signal(String::new);
     #[cfg(feature = "serde")]
     let mut typed_received = use_signal(|| None::<ShareCard>);
+    #[cfg(feature = "serde")]
+    let has_received = !dropped.read().is_empty() || typed_received().is_some();
+    #[cfg(not(feature = "serde"))]
+    let has_received = !dropped.read().is_empty();
     rsx! {
         div { class: "space-y-4",
             div { class: "grid grid-cols-1 gap-4 sm:grid-cols-2",
@@ -150,6 +155,23 @@ fn ShareDemo() -> Element {
                             "Run with --features web,serde to try TypedDragSource and TypedDropZone live."
                         }
                     }
+                }
+            }
+            div { class: "flex min-h-7 items-center justify-between px-0.5 text-[11.5px] text-zinc-400 dark:text-zinc-500",
+                if has_received {
+                    span { class: "font-mono", "Drop received" }
+                    button {
+                        r#type: "button",
+                        onclick: move |_| {
+                            dropped.set(String::new());
+                            #[cfg(feature = "serde")]
+                            typed_received.set(None);
+                        },
+                        class: "rounded-md border border-zinc-200 bg-white px-2 py-0.5 text-[11px] font-medium text-zinc-600 transition hover:border-zinc-300 hover:text-zinc-950 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-zinc-700 dark:hover:text-zinc-100",
+                        "Reset"
+                    }
+                } else {
+                    span { class: "font-mono", "Ready for drops" }
                 }
             }
         }

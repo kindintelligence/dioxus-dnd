@@ -8,19 +8,21 @@
 [![MSRV 1.88](https://img.shields.io/badge/rustc-1.88%2B-orange.svg)](https://releases.rs/docs/1.88.0/)
 [![CI](https://github.com/kindintelligence/dioxus-dnd/actions/workflows/ci.yml/badge.svg)](https://github.com/kindintelligence/dioxus-dnd/actions/workflows/ci.yml)
 
-![Dark-mode multi-window showcase: live charts streaming across two windows](https://raw.githubusercontent.com/kindintelligence/dioxus-dnd/main/assets/showcase.gif)
+![Dark-mode multi-window showcase: live charts streaming across two windows](assets/showcase.gif)
 
 **Pick it up. Put it anywhere.** Headless, accessible drag-and-drop primitives for
 [Dioxus](https://dioxuslabs.com) - pure Rust, zero JavaScript, typed payloads, pointer, touch, and
 keyboard support, FLIP motion, and multi-window desktop drags.
 
-- **[Live gallery](https://kindintelligence.github.io/dioxus-dnd/)**: 19 interactive demos with code
+- **[Live gallery](https://kindintelligence.github.io/dioxus-dnd/)**: 21 interactive demos with code
   and prop tables.
 - **[Documentation](docs/README.md)**: concept guides and API references (mirrored on docs.rs).
 - **[LLM references](https://kindintelligence.github.io/dioxus-dnd/llms.txt)**: hosted
   [llms.txt](https://kindintelligence.github.io/dioxus-dnd/llms.txt) and
   [llms-full.txt](https://kindintelligence.github.io/dioxus-dnd/llms-full.txt) (also in-repo as
   [llms.txt](llms.txt)).
+
+> **Note:** This project is not affiliated with or endorsed by Dioxus Labs.
 
 ## Why dioxus-dnd
 
@@ -110,10 +112,24 @@ fn App() -> Element {
 | File drops | `FileDropZone`, `FileFilter`, `FileDrop` | [file-drops](docs/concepts/file-drops.md) | [api](docs/api/file-drops.md) |
 | External in / Drag out | `ExternalDropZone`, `ExternalDragSource`, `TypedDragSource` | [external](docs/concepts/external-content.md) · [drag-out](docs/concepts/drag-out.md) | [in](docs/api/external-content.md) · [out](docs/api/drag-out.md) |
 | Multi-window desktop | `DndWorld`, `MultiWindowProvider`, `use_dnd_model`, `DndScope` | [multi-window](docs/concepts/multi-window.md) | [api](docs/api/multi-window.md) |
+| Virtualized lists | `DropZone`, `SortableGroup`, `AutoScroll`, `use_rect_refresh` | [virtualized-lists](docs/concepts/virtualized-lists.md) | [core](docs/api/core.md) |
 | Mixing payload types | `BridgeDropZone`, `bridge_drop_zone!`, `use_bridge_world` | [mixing-types](docs/concepts/mixing-payload-types.md) | [api](docs/api/mixing-payload-types.md) |
 | Motion & auto-scroll | `FlipItem`, `AutoScroll`, `use_rect_refresh` | [animation](docs/concepts/animation.md) · [autoscroll](docs/concepts/autoscroll.md) | [flip](docs/api/animation.md) · [scroll](docs/api/autoscroll.md) |
 | Accessibility & i18n | `LiveRegion`, `ReorderButtons`, `DndStrings`, `Direction::Rtl` | [accessibility](docs/concepts/accessibility.md) · [i18n](docs/concepts/localization.md) | [a11y](docs/api/accessibility.md) · [i18n](docs/api/localization.md) |
 | Testing & debugging | `DragSim`, `DragSimProbe`, `SortSim`, `SortSimProbe`, `DndDebugOverlay` | [testing](docs/concepts/testing.md) · [debugging](docs/concepts/debugging.md) | [test](docs/api/testing.md) · [debug](docs/api/debugging.md) |
+
+### In action
+
+A few highlights from the [live gallery](https://kindintelligence.github.io/dioxus-dnd/) (all 21
+demos include source code and prop tables):
+
+| Boards (`SortableGroup` · FLIP · WIP caps) | Native `<table>` (`ElementTag::Tr` · `Th`) |
+|:---:|:---:|
+| ![Sprint board: multi-column Kanban with FLIP reflow and WIP limits](assets/components/sprint-board.gif) | ![Data table: native HTML table row and column reordering](assets/components/data-table.gif) |
+| **Scheduling (`accepts_query` · `DropEffect` · overtime rules)** | **Canvas (`CanvasDropZone` · snap · zoom & pan)** |
+| ![Shift roster: dynamic acceptance rules, overtime highlights, and drop-settle](assets/components/roster.gif) | ![Workflow builder: node canvas with snap-to-grid and live edges](assets/components/workflow.gif) |
+| **Nested trees (`TreeNodeTarget` · `DropIntent`)** | **Multi-select stacks (`SelectableDraggable` · `SelectionCount`)** |
+| ![Project files: hierarchical tree reordering and spring-loaded folders](assets/components/project-files.gif) | ![Mailbox: multi-select email stacks dragged into triage zones](assets/components/mailbox.gif) |
 
 ## Styling contract
 
@@ -136,6 +152,8 @@ plain CSS `[data-*]` selectors:
 
 Full styling guide: [docs/concepts/styling.md](docs/concepts/styling.md).
 
+![Inspector: collision modes, hover states, and event log](assets/components/inspector.gif)
+
 ## Accessibility
 
 Built into every `Draggable` and `DropZone`:
@@ -153,6 +171,8 @@ Built into every `Draggable` and `DropZone`:
 
 Details and WCAG 2.2 compliance table:
 [docs/concepts/accessibility.md](docs/concepts/accessibility.md).
+
+![Reading list: settle overlay and aria-live announcements](assets/components/reading-list.gif)
 
 ## Multi-window desktop drags
 

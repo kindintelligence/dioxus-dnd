@@ -84,14 +84,29 @@ fn App() -> Element {
                                         id: card.id,
                                         position: ix,
                                         label: card.title.clone(),
-                                        class: "card-wrap",
-                                        div { class: "card", "{card.title}" }
+                                        class: "card",
+                                        "{card.title}"
                                     }
                                 }
                             }
                         }
                     }
                 }
+            }
+            SortableOverlay::<u32> {
+                match_source: true,
+                settle: SettleConfig::default(),
+                class: "card ghost",
+                render: move |p: SortablePayload<u32>| {
+                    let title = board
+                        .read()
+                        .values()
+                        .flat_map(|col| col.iter())
+                        .find(|c| c.id == p.item)
+                        .map(|c| c.title.clone())
+                        .unwrap_or_default();
+                    rsx! { "{title}" }
+                },
             }
         }
 
@@ -140,23 +155,24 @@ body { font-family: sans-serif; margin: 2rem; }
 .column { background: #f0f0f4; border-radius: 8px; padding: .75rem; width: 220px; }
 .column-scroll { max-height: 300px; overflow-y: auto; }
 .column-items { min-height: 120px; display: flex; flex-direction: column; gap: 6px; }
-.card-wrap[data-edge] { position: relative; }
-.card-wrap[data-edge="top"]:not([data-dragging="true"])::before,
-.card-wrap[data-edge="bottom"]:not([data-dragging="true"])::after {
+.card { background: white; border-radius: 6px; padding: .6rem .8rem;
+        box-shadow: 0 1px 3px rgba(0,0,0,.15); cursor: grab; }
+.card[data-dragging] { opacity: 0; }
+.card[data-edge] { position: relative; }
+.card[data-edge="top"]:not([data-dragging])::before,
+.card[data-edge="bottom"]:not([data-dragging])::after {
     content: ""; position: absolute; left: 2px; right: 2px; height: 2px;
     background: #18181b; z-index: 10; pointer-events: none;
 }
-.card-wrap[data-edge="top"]:not([data-dragging="true"])::before { top: -4px; }
-.card-wrap[data-edge="bottom"]:not([data-dragging="true"])::after { bottom: -4px; }
-.card { background: white; border-radius: 6px; padding: .6rem .8rem;
-        box-shadow: 0 1px 3px rgba(0,0,0,.15); cursor: grab; }
-.card-wrap:focus-visible > .card,
-.card-wrap:focus-within > .card { outline: 2px solid #4a7dff; outline-offset: 2px; }
+.card[data-edge="top"]:not([data-dragging])::before { top: -4px; }
+.card[data-edge="bottom"]:not([data-dragging])::after { bottom: -4px; }
+.card:focus-visible { outline: 2px solid #4a7dff; outline-offset: 2px; }
+.card.ghost { box-shadow: 0 10px 24px rgba(0,0,0,.2); pointer-events: none; }
 .filezone { border: 2px dashed #aaa; border-radius: 8px; padding: 2rem; margin-top: .5rem; }
 .grid { gap: 8px; max-width: 400px; }
 .tile { background: #dfe7ff; border-radius: 6px; padding: 1rem; text-align: center; cursor: grab; }
 .tile:hover { background: #cdd9ff; }
-[data-drop-target="true"] > .tile { outline: 2px solid #4a7dff; }
-[data-dragging="true"] > .tile { opacity: .4; }
+[data-drop-target] > .tile { outline: 2px solid #4a7dff; }
+[data-dragging] > .tile { opacity: .4; }
 .dragout { display: inline-block; background: #ffe9c7; border-radius: 6px; padding: .6rem 1rem; cursor: grab; }
 "#;

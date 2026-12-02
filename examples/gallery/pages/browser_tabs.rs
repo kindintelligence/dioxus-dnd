@@ -108,14 +108,14 @@ fn BrowserTabsDemo() -> Element {
                     transition: Duration::from_millis(180),
                     item_key: move |ix: usize| tabs.read()[ix].id.to_string(),
                     on_sort: move |ev: SortEvent| apply_sort(&mut tabs.write(), ev),
-                    class: "flex min-w-0 flex-1 items-end gap-1 overflow-x-auto pb-0 [&>[data-dnd-motion]]:shrink-0 [&>[data-dnd-motion]]:cursor-grab [&>[data-dnd-motion]]:select-none [&>[data-dnd-motion]]:rounded-t-lg [&>[data-dnd-motion]]:transition-colors [&>[data-dnd-motion][data-dragging]]:relative [&>[data-dnd-motion][data-dragging]]:z-10 [&>[data-dnd-motion][data-dragging]]:cursor-grabbing [&>[data-dnd-motion][data-dragging]]:bg-zinc-200/90 [&>[data-dnd-motion][data-dragging]]:shadow-sm dark:[&>[data-dnd-motion][data-dragging]]:bg-zinc-800",
+                    class: "dnd-tabs-rail flex min-w-0 flex-1 items-end gap-1 overflow-x-auto pb-0 [&>[data-dnd-motion]]:shrink-0 [&>[data-dnd-motion]]:cursor-grab [&>[data-dnd-motion]]:select-none [&>[data-dnd-motion]]:rounded-t-lg [&>[data-dnd-motion]]:transition-colors [&>[data-dnd-motion][data-dragging]]:cursor-grabbing",
                     render: move |ix: usize| {
                         let tab = tabs.read()[ix];
                         let is_active = tab.id == active_id();
                         let tab_cls = if is_active {
-                            "flex items-center gap-1.5 rounded-t-lg border border-b-0 border-zinc-200/90 bg-white px-3 py-1.5 text-[12px] font-medium text-zinc-900 dark:border-zinc-800 dark:bg-[#111113] dark:text-zinc-100"
+                            "dnd-tab-item flex items-center gap-1.5 rounded-t-lg border border-b-0 border-zinc-200/90 bg-white px-3 py-1.5 text-[12px] font-medium text-zinc-900 dark:border-zinc-800 dark:bg-[#111113] dark:text-zinc-100"
                         } else {
-                            "flex items-center gap-1.5 rounded-t-lg border border-transparent px-3 py-1.5 text-[12px] text-zinc-500 transition hover:bg-zinc-950/[0.05] hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-200"
+                            "dnd-tab-item flex items-center gap-1.5 rounded-t-lg border border-transparent px-3 py-1.5 text-[12px] text-zinc-500 transition hover:bg-zinc-950/[0.05] hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-200"
                         };
                         rsx! {
                             div {

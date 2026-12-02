@@ -839,3 +839,67 @@ fn merge_with_drop_zone_chains_onmounted_and_composes_sorted_tr_attrs() {
     assert_eq!(sim.release(&dom), Some(TR_ZONE));
     assert_eq!(delivered.borrow().len(), 1);
 }
+
+#[test]
+fn semantic_table_and_th_tags_preserve_roles_and_valid_table_nesting() {
+    use crate::prelude::{DndProvider, DropZone};
+
+    fn app() -> Element {
+        rsx! {
+            DndProvider::<u32> {
+                DropZone::<u32> {
+                    as_tag: ElementTag::Table,
+                    on_drop: move |_| {},
+                    DropZone::<u32> {
+                        as_tag: ElementTag::Thead,
+                        on_drop: move |_| {},
+                        tr {
+                            Draggable::<u32> {
+                                payload: 10u32,
+                                as_tag: ElementTag::Th,
+                                label: "Name",
+                                "Name"
+                            }
+                            Draggable::<u32> {
+                                payload: 11u32,
+                                as_tag: ElementTag::Th,
+                                label: "Status",
+                                "Status"
+                            }
+                        }
+                    }
+                    tbody {
+                        tr {
+                            td { "Alpha" }
+                            td { "Active" }
+                        }
+                    }
+                    DropZone::<u32> {
+                        as_tag: ElementTag::Tfoot,
+                        on_drop: move |_| {},
+                        tr {
+                            td { colspan: "2", "Footer" }
+                        }
+                    }
+                }
+                crate::sortable::SortableList {
+                    len: 2,
+                    axis: crate::core::Axis::Horizontal,
+                    as_tag: ElementTag::Tr,
+                    item_tag: ElementTag::Th,
+                    render: move |ix| rsx! { "Col {ix}" },
+                    on_sort: move |_| {},
+                }
+            }
+        }
+    }
+
+    let mut dom = VirtualDom::new(app);
+    dom.rebuild_in_place();
+    let html = dioxus_ssr::render(&dom);
+    assert!(html.contains("<table"), "{html}");
+    assert!(html.contains("<thead"), "{html}");
+    assert!(html.contains("<tfoot"), "{html}");
+    assert!(html.contains("<th"), "{html}");
+    assert!(!html.contains(r#"role="button""#), "{html}");
+}

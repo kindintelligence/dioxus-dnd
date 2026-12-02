@@ -876,8 +876,12 @@ macro_rules! bridge_drop_zone {
                 $crate::core::ElementTag::Li => rsx! { li { ..merged_attrs, {children} } },
                 $crate::core::ElementTag::Ul => rsx! { ul { ..merged_attrs, {children} } },
                 $crate::core::ElementTag::Ol => rsx! { ol { ..merged_attrs, {children} } },
-                $crate::core::ElementTag::Tr => rsx! { tr { ..merged_attrs, {children} } },
+                $crate::core::ElementTag::Table => rsx! { table { ..merged_attrs, {children} } },
+                $crate::core::ElementTag::Thead => rsx! { thead { ..merged_attrs, {children} } },
                 $crate::core::ElementTag::Tbody => rsx! { tbody { ..merged_attrs, {children} } },
+                $crate::core::ElementTag::Tfoot => rsx! { tfoot { ..merged_attrs, {children} } },
+                $crate::core::ElementTag::Tr => rsx! { tr { ..merged_attrs, {children} } },
+                $crate::core::ElementTag::Th => rsx! { th { ..merged_attrs, {children} } },
                 $crate::core::ElementTag::Td => rsx! { td { ..merged_attrs, {children} } },
                 $crate::core::ElementTag::Section => {
                     rsx! { section { ..merged_attrs, {children} } }
@@ -1243,10 +1247,8 @@ mod tests {
         sim.place(&dom, ZoneId::new(1), Rect::new(0.0, 0.0, 100.0, 50.0));
         sim.place(&dom, ZoneId::new(2), Rect::new(200.0, 0.0, 100.0, 50.0));
 
-        // Idle: neither zone emits data-rejected.
         assert!(!dioxus_ssr::render(&dom).contains("data-rejected"));
 
-        // Pick up payload `1` (accepted by zone 1, rejected by zone 2).
         sim.pick_up(&dom, RejectPayload(1));
         rerender(&mut dom);
         assert!(
@@ -1254,7 +1256,6 @@ mod tests {
             "not hovered yet -> data-rejected must be absent"
         );
 
-        // Hover over accepting zone 1 -> data-over="true", no data-rejected.
         sim.move_to(&dom, Point::new(50.0, 25.0));
         rerender(&mut dom);
         let html_accept = dioxus_ssr::render(&dom);
@@ -1264,7 +1265,6 @@ mod tests {
             "accepted hover must not emit data-rejected: {html_accept}"
         );
 
-        // Hover over rejecting zone 2 -> data-rejected="true", no data-over.
         sim.move_to(&dom, Point::new(250.0, 25.0));
         rerender(&mut dom);
         let html_reject = dioxus_ssr::render(&dom);
@@ -1277,7 +1277,6 @@ mod tests {
             "rejected hover must not emit data-over: {html_reject}"
         );
 
-        // Leave zone 2 -> data-rejected clears.
         sim.move_to(&dom, Point::new(500.0, 500.0));
         rerender(&mut dom);
         assert!(
@@ -1356,7 +1355,6 @@ mod tests {
         assert!(html.contains("<section"), "expected <section> tag: {html}");
 
         let mut sim = drag_sim::<TagPayload>();
-        // Overlap headless zone 3 (priority 20) and later/earlier zones at the same rect.
         let shared = Rect::new(0.0, 0.0, 100.0, 100.0);
         sim.place(&dom, ZoneId::new(1), shared);
         sim.place(&dom, ZoneId::new(2), shared);
@@ -1474,13 +1472,11 @@ mod tests {
         sim.place(&dom, MACRO, Rect::new(150.0, 0.0, 100.0, 50.0));
         sim.place(&dom, WORLD, Rect::new(300.0, 0.0, 100.0, 50.0));
 
-        // Higher priority BridgeDropZone beats later DropZone.
         sim.pick_up(&dom, 20u32);
         sim.move_to(&dom, Point::new(50.0, 25.0));
         assert_eq!(sim.release(&dom), Some(BRIDGE));
         assert_eq!(dropped.get(), Some("bridge"));
 
-        // Rejecting payload lights up data-rejected on BridgeDropZone, macro bridge, and BridgeWorld.
         sim.pick_up(&dom, 1u32);
         sim.move_to(&dom, Point::new(50.0, 25.0));
         rerender(&mut dom);

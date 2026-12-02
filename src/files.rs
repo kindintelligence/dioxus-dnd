@@ -631,6 +631,9 @@ pub fn FileDropZone(
         TagContentModel::List => rsx! {
             li { hidden: true, {file_input} }
         },
+        TagContentModel::Table => rsx! {
+            tfoot { hidden: true, tr { hidden: true, td { hidden: true, {file_input} } } }
+        },
         TagContentModel::TableRow => rsx! {
             td { hidden: true, {file_input} }
         },

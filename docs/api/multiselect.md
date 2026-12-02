@@ -43,7 +43,9 @@ fn FileBrowser() -> Element {
                 },
                 "Trash"
             }
-            DragOverlay::<Vec<FileId>> { SelectionCount::<FileId> {} }
+            DragOverlay::<Vec<FileId>> {
+                render: move |_| rsx! { SelectionCount::<FileId> {} },
+            }
         }
     }
 }

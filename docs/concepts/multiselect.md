@@ -37,7 +37,9 @@ rsx! {
             },
             "Archive"
         }
-        DragOverlay::<Vec<u32>> { SelectionCount::<u32> {} }
+        DragOverlay::<Vec<u32>> {
+            render: move |_| rsx! { SelectionCount::<u32> {} },
+        }
     }
 }
 ```

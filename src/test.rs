@@ -900,7 +900,7 @@ impl SortSim {
 /// The handle captured by the most recently mounted [`SortSimProbe`].
 ///
 /// # Panics
-/// Panics when no [`SortSimProbe`] is currently mounted — wrap your
+/// Panics when no [`SortSimProbe`] is currently mounted: wrap your
 /// `SortableList` or `SortableGrid` in `SortSimProbe { ... }` and call
 /// `rebuild_in_place` first.
 #[must_use]
@@ -1449,12 +1449,10 @@ mod tests {
         let parent = sim.place_by_label(&dom, "Parent", Rect::new(0.0, 0.0, 200.0, 100.0));
         let child = sim.place_by_label(&dom, "Child", Rect::new(10.0, 20.0, 180.0, 40.0));
 
-        // Idle calls are no-ops.
         assert_eq!(sim.key_next(&dom), None);
         assert_eq!(sim.drop_keyboard(&dom), None);
         sim.cancel_keyboard(&dom);
 
-        // No acceptable targets for payload 99.
         sim.pick_up_keyboard(&dom, KbPayload(99), None);
         assert_eq!(
             sim.announcement(&dom),
@@ -1475,7 +1473,6 @@ mod tests {
             vec![DragCompletion::Cancelled(CancelReason::User)]
         );
 
-        // Ascending from accepting Child to rejecting Parent rejects drop and keeps drag active.
         sim.pick_up_keyboard(&dom, KbPayload(2), None);
         // Enter without arrow navigation falls back to first acceptable zone (Child).
         assert_eq!(sim.drop_keyboard(&dom), Some(child));
@@ -1492,7 +1489,6 @@ mod tests {
         assert!(sim.dragging(&dom));
         sim.cancel_keyboard(&dom);
 
-        // Pointer drag ignores keyboard helpers.
         sim.pick_up(&dom, KbPayload(1));
         assert_eq!(sim.key_next(&dom), None);
         assert_eq!(sim.drop_keyboard(&dom), None);
@@ -1591,7 +1587,6 @@ mod tests {
         let alpha = html.find("Alpha").expect("Alpha rendered");
         assert!(beta < gamma && gamma < alpha, "unexpected order: {html}");
 
-        // No-op and out-of-bounds indices return false without panicking.
         assert!(!simulate_sort(&mut dom, 1, 1));
         assert!(!simulate_sort(&mut dom, 0, 3));
         assert!(!simulate_sort(&mut dom, 5, 0));
@@ -1667,7 +1662,6 @@ mod tests {
         assert!(sim.sort(&mut dom, 1, 2));
         assert_eq!(*grid_out.borrow(), vec!["G3", "G2", "G1", "G0"]);
 
-        // Out-of-range instance index returns false.
         assert!(!sim.sort_at(&mut dom, 2, 0, 1));
     }
 
@@ -1712,7 +1706,6 @@ mod tests {
             .unwrap_or("");
         assert!(msg.contains("SortSimProbe"), "unexpected panic: {msg}");
 
-        // Dynamic child unmount removes the list from the registry.
         #[derive(Clone, Props)]
         struct ToggleProps {
             show: Rc<Cell<bool>>,

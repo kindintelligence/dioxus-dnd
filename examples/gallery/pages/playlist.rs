@@ -30,6 +30,7 @@ pub fn PlaylistPage() -> Element {
                     ("on_sort", "EventHandler<SortEvent>", "Fires on drop with from and to indices."),
                     ("overlay", "Option<Callback<usize, Element>>", "Optional pointer-following ghost; omit to keep dragged rows inside the list rail."),
                     ("axis", "Axis = Vertical", "Vertical list or Horizontal strip."),
+                    ("as_tag / item_tag", "ElementTag = Div", "Semantic HTML tags (e.g. ElementTag::Ul and ElementTag::Li)."),
                     ("live_preview", "bool = true", "Slides neighboring rows to preview the landing slot."),
                     ("apply_sort / apply_swap", "helpers", "Applies SortEvent to any &mut [T] by insert or swap."),
                 ],
@@ -50,6 +51,8 @@ pub fn PlaylistPage() -> Element {
 
 const SNIPPET: &str = r#"SortableList {
     len: items.read().len(),
+    as_tag: ElementTag::Ul,
+    item_tag: ElementTag::Li,
     item_key: move |ix: usize| items.read()[ix].title.to_string(),
     on_sort: move |ev: SortEvent| apply_sort(&mut items.write(), ev),
     render: move |ix: usize| rsx! {
@@ -105,6 +108,8 @@ fn PlaylistDemo() -> Element {
         div { class: "mx-auto w-full max-w-lg",
             SortableList {
                 len: items.read().len(),
+                as_tag: ElementTag::Ul,
+                item_tag: ElementTag::Li,
                 transition: Duration::from_millis(200),
                 item_key: move |ix: usize| items.read()[ix].title.to_string(),
                 on_sort: move |ev: SortEvent| apply_sort(&mut items.write(), ev),

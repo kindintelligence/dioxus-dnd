@@ -1,5 +1,5 @@
-//! Wave 7 locked red-phase API parity tests covering semantic `as_tag` support
-//! on OS-boundary and `AutoScroll` components plus `DraggableAttrs::merge_with_drop_zone`.
+//! API parity tests covering semantic `as_tag` support on OS-boundary and
+//! `AutoScroll` components plus `DraggableAttrs::merge_with_drop_zone`.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -258,9 +258,7 @@ fn open_tag_with<'a>(html: &'a str, tag: &str, marker: &str) -> &'a str {
         .unwrap_or_else(|| panic!("missing <{tag} ...> containing {marker:?} in:\n{html}"))
 }
 
-// ============================================================================
-// 1. Semantic `as_tag` parity on OS-boundary and AutoScroll components
-// ============================================================================
+// --- Semantic `as_tag` parity on OS-boundary and AutoScroll -----------------
 
 #[test]
 fn os_boundary_and_autoscroll_components_support_as_tag() {
@@ -348,9 +346,7 @@ fn os_boundary_and_autoscroll_components_support_as_tag() {
     }
 }
 
-// ============================================================================
-// 2. DraggableAttrs::merge_with_drop_zone composes sorted <tr> attrs
-// ============================================================================
+// --- DraggableAttrs::merge_with_drop_zone on <tr> ---------------------------
 
 #[test]
 fn draggable_attrs_merge_with_drop_zone_composes_sorted_tr_attrs() {
@@ -441,7 +437,6 @@ fn draggable_attrs_merge_with_drop_zone_composes_sorted_tr_attrs() {
     let registry = registry_out.get().expect("ZoneRegistry captured");
     let mut sim = drag_sim::<u32>();
 
-    // Idle markup verification: clean <tr> inside <tbody>, base style present, no role="button".
     let idle_html = dioxus_ssr::render(&dom);
     let tbody_slice = &idle_html[idle_html.find("<tbody>").expect("<tbody>")
         ..idle_html.find("</tbody>").expect("</tbody>")];
@@ -459,8 +454,6 @@ fn draggable_attrs_merge_with_drop_zone_composes_sorted_tr_attrs() {
         "merged <tr> must not emit role=\"button\": <tr {idle_tr}>"
     );
 
-    // Mounted dispatch must reach BOTH `drop.on_mounted` (registers handle + rect)
-    // and `drag.on_mounted` (claims pending refocus for payload 1u32).
     let expected_rect = Rect::new(10.0, 20.0, 200.0, 40.0);
     dom.in_runtime(|| dnd.request_refocus(1u32));
     assert!(
@@ -489,7 +482,6 @@ fn draggable_attrs_merge_with_drop_zone_composes_sorted_tr_attrs() {
         "chained onmounted must invoke drag.on_mounted to claim pending refocus"
     );
 
-    // Active + dragging + hovered state attributes on the single merged <tr>.
     sim.pick_up(&dom, 1u32);
     flush_dom(&mut dom, &mut ids);
     let active_html = dioxus_ssr::render(&dom);

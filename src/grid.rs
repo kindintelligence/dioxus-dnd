@@ -178,7 +178,7 @@ fn grid_preview_slot(ix: usize, from: usize, over: usize, mode: ReorderMode) -> 
 }
 
 const IDLE_TILE_STYLE: &str =
-    "touch-action: none; transform: translate(0px, 0px); transition: none;";
+    "touch-action: none; z-index: auto; transform: translate(0px, 0px); transition: none;";
 
 #[must_use]
 fn grid_tile_style_with(
@@ -202,7 +202,11 @@ fn grid_tile_style_with(
             } else {
                 (0.0, 0.0)
             };
-            let z = if ix == from { " z-index: 10;" } else { "" };
+            let z = if ix == from {
+                " z-index: 10;"
+            } else {
+                " z-index: auto;"
+            };
             let ms = duration_ms(transition);
             Cow::Owned(format!(
                 "touch-action: none; transform: translate({dx}px, {dy}px); transition: transform {ms}ms cubic-bezier(0.2, 0, 0, 1);{z}"
@@ -298,7 +302,7 @@ pub fn SortableGrid(
     let cols = cols.max(1);
     let style = merge_style_user_last(
         &mut attributes,
-        &format!("display: grid; grid-template-columns: repeat({cols}, 1fr);"),
+        &format!("display: grid; grid-template-columns: repeat({cols}, minmax(0, 1fr));"),
     );
 
     let rects = use_signal(HashMap::<RenderKey, Rect>::new);
@@ -540,6 +544,33 @@ pub fn SortableGrid(
         })
         .collect();
 
+    let show_shield = current_drag.is_dragging() && !captured();
+    let has_aux = reduced_motion_css.is_some() || show_shield;
+    let grid_aux = rsx! {
+        {reduced_motion_css.clone()}
+        if show_shield {
+            CaptureShield {
+                on_pointer_move,
+                on_pointer_up,
+                on_pointer_cancel,
+                on_context_menu,
+            }
+        }
+    };
+    let table_inline_aux = (as_tag == ElementTag::Table && has_aux).then(|| {
+        rsx! {
+            tfoot {
+                aria_hidden: true,
+                style: "position: absolute; width: 0; height: 0; border: 0; padding: 0; margin: 0; overflow: hidden;",
+                tr {
+                    td {
+                        style: "padding: 0; border: 0;",
+                        {grid_aux.clone()}
+                    }
+                }
+            }
+        }
+    });
     let grid_node = render_element_tag!(as_tag, {
         style: style,
         "data-mode": mode_str,
@@ -551,38 +582,59 @@ pub fn SortableGrid(
         oncontextmenu: on_context_menu,
         ..attributes,
         {tiles.into_iter()}
+        {table_inline_aux}
     });
 
-    let show_shield = current_drag.is_dragging() && !captured();
-    if as_tag.content_model() == TagContentModel::TableBody {
-        let has_aux = reduced_motion_css.is_some() || show_shield;
-        // Inside `<table>`, wrap auxiliary `<style>`/`<div>` elements in a hidden
-        // `<tfoot><tr><td>` so neither `<tbody>` nor `<table>` receives invalid children.
-        rsx! {
+    match as_tag.content_model() {
+        TagContentModel::Table => rsx! { {grid_node} },
+        TagContentModel::TableRow => rsx! {
             {grid_node}
             if has_aux {
-                tfoot {
+                tr {
                     aria_hidden: true,
-                    style: "position: absolute; width: 0; height: 0; border: 0; padding: 0; margin: 0;",
+                    style: "position: absolute; width: 0; height: 0; border: 0; padding: 0; margin: 0; overflow: hidden;",
+                    td {
+                        style: "padding: 0; border: 0;",
+                        {grid_aux}
+                    }
+                }
+            }
+        },
+        TagContentModel::TableBody if as_tag == ElementTag::Tfoot => rsx! {
+            {grid_node}
+            if has_aux {
+                tbody {
+                    aria_hidden: true,
+                    style: "position: absolute; width: 0; height: 0; border: 0; padding: 0; margin: 0; overflow: hidden;",
                     tr {
                         td {
                             style: "padding: 0; border: 0;",
-                            {reduced_motion_css}
-                            if show_shield {
-                                CaptureShield {
-                                    on_pointer_move,
-                                    on_pointer_up,
-                                    on_pointer_cancel,
-                                    on_context_menu,
-                                }
+                            {grid_aux}
+                        }
+                    }
+                }
+            }
+        },
+        TagContentModel::TableBody => {
+            // Inside `<table>`, wrap auxiliary `<style>`/`<div>` elements in a hidden
+            // `<tfoot><tr><td>` so neither `<tbody>`/`<thead>` nor `<table>` receives invalid children.
+            rsx! {
+                {grid_node}
+                if has_aux {
+                    tfoot {
+                        aria_hidden: true,
+                        style: "position: absolute; width: 0; height: 0; border: 0; padding: 0; margin: 0;",
+                        tr {
+                            td {
+                                style: "padding: 0; border: 0;",
+                                {grid_aux}
                             }
                         }
                     }
                 }
             }
         }
-    } else {
-        rsx! {
+        TagContentModel::Flow | TagContentModel::List => rsx! {
             // Placed outside the grid container so <style> is not counted as a grid child
             // or injected into restricted parent tags (<ul>, <ol>, <tbody>).
             {reduced_motion_css}
@@ -595,7 +647,7 @@ pub fn SortableGrid(
                     on_context_menu,
                 }
             }
-        }
+        },
     }
 }
 
@@ -683,12 +735,12 @@ mod tests {
         dom.rebuild_in_place();
         let html = dioxus_ssr::render(&dom);
         assert!(
-            html.contains("grid-template-columns: repeat(1, 1fr);"),
-            "cols == 0 must clamp to repeat(1, 1fr): {html}"
+            html.contains("grid-template-columns: repeat(1, minmax(0, 1fr));"),
+            "cols == 0 must clamp to repeat(1, minmax(0, 1fr)): {html}"
         );
         assert!(
-            !html.contains("repeat(0, 1fr)"),
-            "invalid repeat(0, 1fr) must not be emitted: {html}"
+            !html.contains("repeat(0,"),
+            "invalid repeat(0, ...) must not be emitted: {html}"
         );
     }
 
@@ -760,7 +812,7 @@ mod tests {
         dom.rebuild_in_place();
         let html = dioxus_ssr::render(&dom);
         assert!(
-            html.contains(r#"<ul style="display: grid; grid-template-columns: repeat(2, 1fr);" data-mode="insert" class="tile-grid">"#),
+            html.contains(r#"<ul style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));" data-mode="insert" class="tile-grid">"#),
             "root container must render <ul> with grid style, mode, and forwarded class: {html}"
         );
         assert_eq!(

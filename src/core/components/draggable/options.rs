@@ -545,6 +545,18 @@ impl DraggableAttrs {
             // `dnd.dragging()` so external completion never strands an input shield.
             if show_shield {
                 match as_tag.content_model() {
+                    TagContentModel::Table => rsx! {
+                        tfoot {
+                            style: "position: absolute; width: 0; height: 0; border: 0; padding: 0; margin: 0; overflow: hidden;",
+                            aria_hidden: true,
+                            tr {
+                                td {
+                                    style: "position: fixed; inset: 0; z-index: {CAPTURE_SHIELD_Z_INDEX}; touch-action: none;",
+                                    aria_hidden: true,
+                                }
+                            }
+                        }
+                    },
                     TagContentModel::TableRow => rsx! {
                         td {
                             style: "position: fixed; inset: 0; z-index: {CAPTURE_SHIELD_Z_INDEX}; touch-action: none;",

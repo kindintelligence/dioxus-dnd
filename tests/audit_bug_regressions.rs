@@ -1,8 +1,7 @@
-//! Red-phase audit regression tests covering every behavioral bug and
-//! documentation/workflow gap identified during the crate code review.
-//!
-//! Each test asserts the specification-level contract using only public crate
-//! APIs so fixes can be validated without brittle markup coupling.
+//! Regression tests covering overlay modifiers, multi-window DPI and rejection
+//! tracking, collision recovery, semantic table/list roles, sortable live
+//! preview and multi-select batching, tree outdent/expand invariants, and
+//! documentation parity.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -541,7 +540,7 @@ fn assert_no_direct_div_or_style_outside_cells(fragment: &str, label: &str) {
     }
 }
 
-// --- 1. Overlay modifiers: HiDPI viewport clamps in CSS px ----------------
+// --- Overlay modifiers: HiDPI viewport clamps in CSS px -------------------
 
 #[test]
 fn overlay_modifiers_hidpi_viewport_clamps_in_css_px() {
@@ -611,7 +610,7 @@ fn overlay_modifiers_hidpi_viewport_clamps_in_css_px() {
     );
 }
 
-// --- 2. Overlay modifiers: cross-DPI element uses scaled dimensions -------
+// --- Overlay modifiers: cross-DPI element uses scaled dimensions ----------
 
 #[test]
 fn overlay_modifiers_cross_dpi_element_uses_scaled_dimensions() {
@@ -709,7 +708,7 @@ fn overlay_modifiers_cross_dpi_element_uses_scaled_dimensions() {
     );
 }
 
-// --- 3. Overlay modifiers: foreign window does not bleed origin/container --
+// --- Overlay modifiers: foreign window does not bleed origin/container -----
 
 #[test]
 fn overlay_modifiers_foreign_window_does_not_bleed_origin_or_same_zone_id_container() {
@@ -826,7 +825,7 @@ fn overlay_modifiers_foreign_window_does_not_bleed_origin_or_same_zone_id_contai
     );
 }
 
-// --- 4. Overlay modifiers: KeepInside does not jump on settle unmount -----
+// --- Overlay modifiers: KeepInside does not jump on settle unmount --------
 
 #[test]
 fn overlay_modifiers_keep_inside_does_not_jump_on_settle_when_source_zone_unmounts() {
@@ -909,7 +908,6 @@ fn overlay_modifiers_keep_inside_does_not_jump_on_settle_when_source_zone_unmoun
         "precondition: expected clamped left: 150px during drag, got: {drag_tag}"
     );
 
-    // Release over target zone 2; its on_drop unmounts source zone 1.
     assert_eq!(sim.release(&dom), Some(ZoneId::new(2)));
     rerender(&mut dom);
 
@@ -925,7 +923,7 @@ fn overlay_modifiers_keep_inside_does_not_jump_on_settle_when_source_zone_unmoun
     );
 }
 
-// --- 5. Overlay modifiers: single-window desktop uses WindowGeometry ------
+// --- Overlay modifiers: single-window desktop uses WindowGeometry ---------
 
 #[test]
 fn overlay_modifiers_single_window_desktop_uses_window_geometry_context() {
@@ -997,7 +995,7 @@ fn overlay_modifiers_single_window_desktop_uses_window_geometry_context() {
     );
 }
 
-// --- 6. RestrictToAxis ignores non-finite origin --------------------------
+// --- RestrictToAxis ignores non-finite origin -----------------------------
 
 #[test]
 fn restrict_to_axis_ignores_non_finite_origin() {
@@ -1019,7 +1017,7 @@ fn restrict_to_axis_ignores_non_finite_origin() {
     assert_eq!(vert, Point::new(0.0, 25.0));
 }
 
-// --- 7. Overlay render_snapshot handles same-tick & replacement settle ----
+// --- Overlay render_snapshot handles same-tick & replacement settle -------
 
 #[test]
 fn overlay_render_snapshot_handles_same_tick_settle_and_replacement_settle() {
@@ -1064,7 +1062,6 @@ fn overlay_render_snapshot_handles_same_tick_settle_and_replacement_settle() {
     dom.rebuild_in_place();
     let mut dnd = dnd_slot.get().expect("dnd captured");
 
-    // Part A: start + take_settling in the same tick before any dragging render.
     dom.in_runtime(|| {
         dnd.start(
             10u32,
@@ -1085,12 +1082,9 @@ fn overlay_render_snapshot_handles_same_tick_settle_and_replacement_settle() {
         "Part A: same-tick start + take_settling must render `snap-10`, got: {html_a}"
     );
 
-    // Clean up Part A before running Part B.
     dom.in_runtime(|| dnd.finish_settle());
     rerender(&mut dom);
 
-    // Part B: drag 1 renders a dragging frame, then drag 2 starts and settles in
-    // the same tick before rendering any dragging frame for drag 2.
     dom.in_runtime(|| {
         dnd.start(
             10u32,
@@ -1129,7 +1123,7 @@ fn overlay_render_snapshot_handles_same_tick_settle_and_replacement_settle() {
     );
 }
 
-// --- 8. DndWorld track_global / update_modifiers sync rejected_locations ---
+// --- DndWorld track_global / update_modifiers sync rejected_locations -----
 
 #[test]
 fn dnd_world_track_global_and_update_modifiers_sync_rejected_locations_and_clear_on_lifecycle() {
@@ -1202,7 +1196,6 @@ fn dnd_world_track_global_and_update_modifiers_sync_rejected_locations_and_clear
         (rec_a.key, rec_b.key)
     });
 
-    // Start a Move drag from Window A and track over Window B's copy-only zone.
     dom_a.in_runtime(|| {
         let mut ctx = world.context();
         ctx.start(
@@ -1235,7 +1228,6 @@ fn dnd_world_track_global_and_update_modifiers_sync_rejected_locations_and_clear
     );
     assert!(!tag_b.contains("data-over"), "{tag_b}");
 
-    // Hold Ctrl -> Move upgrades to Copy -> flips from data-rejected to data-over.
     dom_a.in_runtime(|| world.update_modifiers(Modifiers::CONTROL));
     rerender(&mut dom_b);
     assert!(
@@ -1249,7 +1241,6 @@ fn dnd_world_track_global_and_update_modifiers_sync_rejected_locations_and_clear
         "Ctrl modifier must flip zone to data-over=\"true\": {tag_b}"
     );
 
-    // Release Ctrl -> flips back to data-rejected="true".
     dom_a.in_runtime(|| world.update_modifiers(Modifiers::empty()));
     rerender(&mut dom_b);
     assert_eq!(dom_a.in_runtime(|| world.rejected_locations()).len(), 1);
@@ -1260,7 +1251,6 @@ fn dnd_world_track_global_and_update_modifiers_sync_rejected_locations_and_clear
         "releasing Ctrl must flip zone back to data-rejected=\"true\": {tag_b}"
     );
 
-    // Track outside all windows -> clears data-rejected.
     dom_a.in_runtime(|| world.track_global(GlobalPoint::new(900.0, 900.0)));
     rerender(&mut dom_b);
     assert!(dom_a.in_runtime(|| world.rejected_locations()).is_empty());
@@ -1271,8 +1261,6 @@ fn dnd_world_track_global_and_update_modifiers_sync_rejected_locations_and_clear
         "leaving all windows must clear data-rejected: {tag_b}"
     );
 
-    // Move back over rejecting zone, then cancel_drag -> clears rejected_locations
-    // and starting a new drag does not inherit stale data-rejected.
     dom_a.in_runtime(|| {
         world.track_global(GlobalPoint::new(550.0, 50.0));
         assert!(!world.rejected_locations().is_empty());
@@ -1281,7 +1269,6 @@ fn dnd_world_track_global_and_update_modifiers_sync_rejected_locations_and_clear
     });
     rerender(&mut dom_b);
 
-    // Replacement begin_from without moving pointer must not leave stale rejected state.
     dom_a.in_runtime(|| {
         let mut ctx = world.context();
         ctx.start(
@@ -1296,7 +1283,6 @@ fn dnd_world_track_global_and_update_modifiers_sync_rejected_locations_and_clear
         world.track_global(GlobalPoint::new(550.0, 50.0));
         assert!(!world.rejected_locations().is_empty());
 
-        // Start drag 3 right away via begin_from (pointer still in Window A, before moving).
         ctx.start(
             3u32,
             None,
@@ -1319,7 +1305,6 @@ fn dnd_world_track_global_and_update_modifiers_sync_rejected_locations_and_clear
         "new drag must not show stale data-rejected before moving: {tag_b}"
     );
 
-    // Rejected drop_at_global also clears rejected_locations cleanly.
     dom_a.in_runtime(|| {
         world.track_global(GlobalPoint::new(550.0, 50.0));
         assert!(!world.rejected_locations().is_empty());
@@ -1332,7 +1317,7 @@ fn dnd_world_track_global_and_update_modifiers_sync_rejected_locations_and_clear
     assert!(!tag_b.contains("data-rejected"), "{tag_b}");
 }
 
-// --- 9. FirstMatch prefers strategy-2 exact hit over strategy-1 recovery ---
+// --- FirstMatch prefers strategy-2 exact hit over strategy-1 recovery ------
 
 #[test]
 fn first_match_with_default_recovery_radius_prefers_strategy_two_exact_hit_over_strategy_one_recovery(
@@ -1360,7 +1345,6 @@ fn first_match_with_default_recovery_radius_prefers_strategy_two_exact_hit_over_
         let drop_b = props.dropped_to.clone();
         rsx! {
             DndProvider::<u32> {
-                // Default recovery_radius is 48.0.
                 release: ReleasePolicy::first_match([
                     CollisionStrategy::PointerWithin,
                     CollisionStrategy::RectIntersection,
@@ -1424,11 +1408,10 @@ fn first_match_with_default_recovery_radius_prefers_strategy_two_exact_hit_over_
     assert_eq!(dropped_to.get(), Some(ZoneId::new(2)));
 }
 
-// --- 10. HoldTimer inside <tr Draggable / SortableItem> emits valid HTML --
+// --- HoldTimer inside <tr Draggable / SortableItem> emits valid HTML ------
 
 #[test]
 fn hold_timer_inside_tr_draggable_and_sortable_item_emits_no_div_or_bare_style() {
-    // Part A: Draggable with as_tag: ElementTag::Tr.
     fn draggable_table_app() -> Element {
         rsx! {
             DndProvider::<u32> {
@@ -1468,7 +1451,6 @@ fn hold_timer_inside_tr_draggable_and_sortable_item_emits_no_div_or_bare_style()
     );
     assert_no_direct_div_or_style_outside_cells(drag_tr, "Draggable(Tr) HoldTimer");
 
-    // Part B: SortableItem with as_tag: ElementTag::Tr inside SortableGroup(Tbody).
     fn sortable_table_app() -> Element {
         rsx! {
             SortableProvider::<u32> {
@@ -1512,7 +1494,7 @@ fn hold_timer_inside_tr_draggable_and_sortable_item_emits_no_div_or_bare_style()
     assert_no_direct_div_or_style_outside_cells(sort_tr, "SortableItem(Tr) HoldTimer");
 }
 
-// --- 11. SortableList/Grid(Tbody) inside <table> emits no bare div/style ---
+// --- SortableList/Grid(Tbody) inside <table> emits no bare div/style ------
 
 #[test]
 fn sortable_list_and_grid_tbody_inside_table_emit_no_div_or_style_direct_children_of_table() {
@@ -1560,7 +1542,7 @@ fn sortable_list_and_grid_tbody_inside_table_emit_no_div_or_style_direct_childre
     assert_no_direct_div_or_style_outside_cells(grid_table, "SortableGrid(Tbody) inside <table>");
 }
 
-// --- 12. Draggable & SortableItem on Tr/Li do not clobber native role -----
+// --- Draggable & SortableItem on Tr/Li do not clobber native role ---------
 
 #[test]
 fn draggable_and_sortable_item_on_tr_and_li_do_not_clobber_native_role_with_button() {
@@ -1655,7 +1637,7 @@ fn draggable_and_sortable_item_on_tr_and_li_do_not_clobber_native_role_with_butt
     );
 }
 
-// --- 13. SortableItem preserves caller onclick handler --------------------
+// --- SortableItem preserves caller onclick handler ------------------------
 
 #[test]
 fn sortable_item_preserves_caller_onclick_handler() {
@@ -1741,7 +1723,7 @@ fn sortable_item_preserves_caller_onclick_handler() {
     );
 }
 
-// --- 14. SortableItem does not inject visibility: inherit when idle -------
+// --- SortableItem does not inject visibility: inherit when idle -----------
 
 #[test]
 fn sortable_item_does_not_inject_visibility_inherit_or_strip_caller_visibility_when_not_settling() {
@@ -1785,7 +1767,7 @@ fn sortable_item_does_not_inject_visibility_inherit_or_strip_caller_visibility_w
     );
 }
 
-// --- 15. SortableItem auto-settle with duplicate key across groups --------
+// --- SortableItem auto-settle with duplicate key across groups ------------
 
 #[test]
 fn sortable_item_auto_settle_with_duplicate_key_across_groups_only_hides_target_group() {
@@ -1845,8 +1827,7 @@ fn sortable_item_auto_settle_with_duplicate_key_across_groups_only_hides_target_
     sim.place_by_label(&dom, "group-2", Rect::new(200.0, 0.0, 120.0, 120.0));
     sim.place_by_label(&dom, "g2-10", Rect::new(200.0, 0.0, 120.0, 40.0));
 
-    // Deliver a pointer drop of item 42 from G1 into G2 (copy/mirror scenario
-    // where G1 retains its item 42 and G2 now also mounts item 42).
+    // Copy/mirror scenario: G1 retains item 42 while G2 also mounts item 42.
     sim.pick_up(&dom, SortablePayload::new(G1, 42, 0));
     sim.move_to(&dom, Point::new(260.0, 35.0));
     assert!(sim.release(&dom).is_some(), "drop into G2 must succeed");
@@ -1866,7 +1847,7 @@ fn sortable_item_auto_settle_with_duplicate_key_across_groups_only_hides_target_
     );
 }
 
-// --- 16. SortableGroup live_preview gap hover does not flash Append -------
+// --- SortableGroup live_preview gap hover does not flash Append -----------
 
 #[test]
 fn sortable_group_live_preview_gap_hover_does_not_flash_append() {
@@ -1908,7 +1889,6 @@ fn sortable_group_live_preview_gap_hover_does_not_flash_append() {
 
     sim.pick_up(&dom, SortablePayload::new(GROUP, 1, 0));
 
-    // Hover item 2's bottom half (y=80) -> item 2 shifts -48px, item 3 stays at 0px.
     sim.move_to(&dom, Point::new(100.0, 80.0));
     rerender(&mut dom);
     let html_over_2 = dioxus_ssr::render(&dom);
@@ -1917,7 +1897,7 @@ fn sortable_group_live_preview_gap_hover_does_not_flash_append() {
     assert_eq!(css_translate3d_y(item2_over_2), Some(-48.0));
     assert_eq!(css_translate3d_y(item3_over_2).unwrap_or(0.0), 0.0);
 
-    // Move into the 8px gap between item 2 (y=48..88) and item 3 (y=96..136).
+    // 8px gap between item 2 (y=48..88) and item 3 (y=96..136).
     sim.move_to(&dom, Point::new(100.0, 92.0));
     rerender(&mut dom);
     let html_gap = dioxus_ssr::render(&dom);
@@ -1927,7 +1907,6 @@ fn sortable_group_live_preview_gap_hover_does_not_flash_append() {
         "hovering inter-item gap must not flash DropPlacement::Append on item 3: {item3_gap}"
     );
 
-    // Moving into empty tail space BELOW item 3 (y=138) must project Append.
     sim.move_to(&dom, Point::new(100.0, 138.0));
     rerender(&mut dom);
     let html_tail = dioxus_ssr::render(&dom);
@@ -1939,7 +1918,7 @@ fn sortable_group_live_preview_gap_hover_does_not_flash_append() {
     );
 }
 
-// --- 17. SortableGroup live_preview multi-select batch displacement -------
+// --- SortableGroup live_preview multi-select batch displacement -----------
 
 #[test]
 fn sortable_group_live_preview_multi_select_projects_full_batch_displacement() {
@@ -1984,7 +1963,6 @@ fn sortable_group_live_preview_multi_select_projects_full_batch_displacement() {
     sim.place_by_label(&dom, "ms-lp-2", Rect::new(0.0, 50.0, 200.0, 40.0));
     sim.place_by_label(&dom, "ms-lp-3", Rect::new(0.0, 100.0, 200.0, 40.0));
 
-    // Drag batch [1, 2] over item 3's bottom half (After(3)).
     sim.pick_up(
         &dom,
         SortablePayload::new(GROUP, 1, 0).with_selected(vec![1, 2]),
@@ -2001,7 +1979,7 @@ fn sortable_group_live_preview_multi_select_projects_full_batch_displacement() {
     );
 }
 
-// --- 18. SortableGroup live_preview survives mid-drag RectRefresh ---------
+// --- SortableGroup live_preview survives mid-drag RectRefresh -------------
 
 #[test]
 fn sortable_group_live_preview_survives_mid_drag_rect_refresh_without_corrupting_offsets() {
@@ -2096,7 +2074,6 @@ fn sortable_group_live_preview_survives_mid_drag_rect_refresh_without_corrupting
     dom.in_runtime(|| refresh.refresh_all());
     flush_tracked(&mut dom, &mut ids);
 
-    // Move slightly inside item 3's base bottom half (y=136) and re-render.
     sim.move_to(&dom, Point::new(100.0, 136.0));
     flush_tracked(&mut dom, &mut ids);
 
@@ -2115,7 +2092,7 @@ fn sortable_group_live_preview_survives_mid_drag_rect_refresh_without_corrupting
     );
 }
 
-// --- 19. Multi-select pointer drop on selected peer does not Append -------
+// --- Multi-select pointer drop on selected peer does not Append -----------
 
 #[test]
 fn multi_select_sortable_pointer_drop_on_selected_peer_does_not_fall_through_to_append() {
@@ -2190,7 +2167,6 @@ fn multi_select_sortable_pointer_drop_on_selected_peer_does_not_fall_through_to_
         &dom,
         SortablePayload::new(GROUP, 1, 0).with_selected(vec![1, 3]),
     );
-    // Drop directly on selected peer 3 (y=100..140).
     sim.move_to(&dom, Point::new(100.0, 120.0));
     let _ = sim.release(&dom);
     rerender(&mut dom);
@@ -2207,7 +2183,7 @@ fn multi_select_sortable_pointer_drop_on_selected_peer_does_not_fall_through_to_
     );
 }
 
-// --- 20. Multi-select refreshes batch order after unmoved item's siblings --
+// --- Multi-select refreshes batch order after unmoved item's siblings -----
 
 #[test]
 fn multi_select_sortable_refreshes_batch_order_when_siblings_reorder_after_unmoved_item() {
@@ -2271,12 +2247,10 @@ fn multi_select_sortable_refreshes_batch_order_when_siblings_reorder_after_unmov
     dom.rebuild(&mut ids);
     flush_tracked(&mut dom, &mut ids);
 
-    // Reorder siblings after item 1 while item 1 stays at position 0.
     let mut items = items_sig.get().expect("items signal captured");
     dom.in_runtime(|| items.set(vec![1, 4, 2, 3]));
     flush_tracked(&mut dom, &mut ids);
 
-    // Start a real pointer drag on item 1 (exceeds default 8px activation distance).
     let item1 = ids.id("batch-item-1");
     dispatch_pointer(
         &mut dom,
@@ -2303,14 +2277,12 @@ fn multi_select_sortable_refreshes_batch_order_when_siblings_reorder_after_unmov
     );
 }
 
-// --- 21. apply_multi_reorder dedups singleton & checks MissingActive first -
+// --- apply_multi_reorder dedups singleton & checks MissingActive first ----
 
 #[test]
 fn apply_multi_reorder_dedups_before_singleton_delegation_and_checks_missing_active_first() {
     let g = SortableGroupId::new(1);
 
-    // Part A: duplicate singleton batch `[1, 1]` on `DropPlacement::On(3)` must
-    // delegate to singleton swap (`[3, 2, 1]`), matching `[1]`.
     let mut items_a = vec![1u32, 2, 3];
     let ev_a = ReorderEvent::new(1, g, g, DropPlacement::On(3)).with_selected(vec![1, 1]);
     assert_eq!(
@@ -2323,8 +2295,6 @@ fn apply_multi_reorder_dedups_before_singleton_delegation_and_checks_missing_act
         "deduped singleton batch [1, 1] with On(3) must swap 1 and 3"
     );
 
-    // Part B: missing active AND missing target must report MissingActive first,
-    // matching `apply_reorder`.
     let mut items_b = vec![1u32, 2];
     let ev_b = ReorderEvent::new(99, g, g, DropPlacement::Before(88)).with_selected(vec![99, 100]);
     assert_eq!(
@@ -2334,7 +2304,7 @@ fn apply_multi_reorder_dedups_before_singleton_delegation_and_checks_missing_act
     assert_eq!(items_b, vec![1, 2]);
 }
 
-// --- 22. apply_tree_drop preserves DFS pre-order subtrees & sibling no-ops -
+// --- apply_tree_drop preserves DFS pre-order subtrees & sibling no-ops ----
 
 #[test]
 fn apply_tree_drop_preserves_dfs_preorder_subtrees_and_detects_sibling_noops() {
@@ -2384,7 +2354,6 @@ fn apply_tree_drop_preserves_dfs_preorder_subtrees_and_detects_sibling_noops() {
         )
     }
 
-    // 1. `5 After(2)`: 5 is already immediately after 2's subtree [2, 3, 4].
     let mut nodes = base_tree();
     let expected = nodes.clone();
     assert_eq!(
@@ -2397,7 +2366,6 @@ fn apply_tree_drop_preserves_dfs_preorder_subtrees_and_detects_sibling_noops() {
     );
     assert_eq!(nodes, expected);
 
-    // 2. `2 Before(5)`: 2's subtree [2, 3, 4] is already immediately before 5.
     let mut nodes = base_tree();
     let expected = nodes.clone();
     assert_eq!(
@@ -2410,7 +2378,6 @@ fn apply_tree_drop_preserves_dfs_preorder_subtrees_and_detects_sibling_noops() {
     );
     assert_eq!(nodes, expected);
 
-    // 3. `5 Into(1)`: 5 is already the last child of 1.
     let mut nodes = base_tree();
     let expected = nodes.clone();
     assert_eq!(
@@ -2423,7 +2390,6 @@ fn apply_tree_drop_preserves_dfs_preorder_subtrees_and_detects_sibling_noops() {
     );
     assert_eq!(nodes, expected);
 
-    // 4. `2 After(5)`: subtree [2, 3, 4] must move intact after 5.
     let mut nodes = base_tree();
     assert_eq!(
         run_drop(
@@ -2442,8 +2408,7 @@ fn apply_tree_drop_preserves_dfs_preorder_subtrees_and_detects_sibling_noops() {
     assert_eq!(nodes[3].parent, Some(NodeId(2)));
     assert_eq!(nodes[4].parent, Some(NodeId(2)));
 
-    // 5. Outdent `3 After(4)` with target_depth Some(1): 4's depth-1 ancestor is 2
-    // (parent = Some(1)), so 3 moves right after 2's remaining subtree [2, 4].
+    // Depth-1 ancestor of 4 is 2 (parent 1), placing 3 after 2's remaining subtree [2, 4].
     let mut nodes = base_tree();
     assert_eq!(
         run_drop(
@@ -2462,11 +2427,10 @@ fn apply_tree_drop_preserves_dfs_preorder_subtrees_and_detects_sibling_noops() {
     assert_eq!(nodes[3].parent, Some(NodeId(1)));
 }
 
-// --- 23. TreeNodeTarget RTL X-offset, ExpandTimer order, post-render refresh
+// --- TreeNodeTarget RTL X-offset, ExpandTimer order, post-render refresh --
 
 #[test]
 fn tree_node_target_rtl_x_offset_and_expand_timer_ordering_and_post_render_refresh() {
-    // Part A: RTL X-offset depth projection.
     let dropped_depth = Rc::new(Cell::new(None::<Option<usize>>));
     #[derive(Clone, Props)]
     struct RtlProps {
@@ -2527,7 +2491,6 @@ fn tree_node_target_rtl_x_offset_and_expand_timer_ordering_and_post_render_refre
         "RTL hover near left edge (x=8 of 200) must project depth 2: {tag_left}"
     );
 
-    // Release near right edge -> TreeDropEvent::target_depth must also be Some(0).
     rtl_sim.move_to(&rtl_dom, Point::new(192.0, 35.0));
     assert!(rtl_sim.release(&rtl_dom).is_some());
     assert_eq!(
@@ -2536,7 +2499,6 @@ fn tree_node_target_rtl_x_offset_and_expand_timer_ordering_and_post_render_refre
         "RTL drop near right edge must emit target_depth Some(0)"
     );
 
-    // Part B: ExpandTimer must render AFTER {children} so :first-child is preserved.
     fn timer_order_app() -> Element {
         rsx! {
             DndProvider::<u64> {
@@ -2558,7 +2520,7 @@ fn tree_node_target_rtl_x_offset_and_expand_timer_ordering_and_post_render_refre
     let mut order_sim = drag_sim::<u64>();
     order_sim.place_by_label(&order_dom, "folder-row", Rect::new(0.0, 0.0, 200.0, 40.0));
     order_sim.pick_up(&order_dom, 1u64);
-    order_sim.move_to(&order_dom, Point::new(100.0, 20.0)); // middle band = Into
+    order_sim.move_to(&order_dom, Point::new(100.0, 20.0));
     rerender(&mut order_dom);
 
     let order_html = dioxus_ssr::render(&order_dom);
@@ -2573,7 +2535,6 @@ fn tree_node_target_rtl_x_offset_and_expand_timer_ordering_and_post_render_refre
         "TreeNodeTarget children must render BEFORE ExpandTimer: {order_html}"
     );
 
-    // Part C: Zero-delay expand must invoke RectRefresh AFTER the expanded child mounts.
     #[derive(Clone, Props)]
     struct RefreshOrderProps {
         events: Rc<RefCell<Vec<&'static str>>>,
@@ -2632,7 +2593,6 @@ fn tree_node_target_rtl_x_offset_and_expand_timer_ordering_and_post_render_refre
     ref_dom.rebuild(&mut ref_ids);
     flush_tracked(&mut ref_dom, &mut ref_ids);
 
-    // Mount observer zone so DndProvider's RectRefresh measures it.
     let refresh_events = events.clone();
     let observer_mounted =
         TestMounted::new(Rect::new(0.0, 100.0, 200.0, 40.0)).with_on_read(move |read_count| {
@@ -2673,7 +2633,7 @@ fn tree_node_target_rtl_x_offset_and_expand_timer_ordering_and_post_render_refre
     );
 }
 
-// --- 24. DragSim lights up data-dragging on mounted sources ---------------
+// --- DragSim lights up data-dragging on mounted sources -------------------
 
 #[test]
 fn drag_sim_lights_up_data_dragging_on_mounted_sources() {
@@ -2716,7 +2676,7 @@ fn drag_sim_lights_up_data_dragging_on_mounted_sources() {
     );
 }
 
-// --- 25. warn_if_unmounted fires in DragSim and DndWorld::drop_at_global ---
+// --- warn_if_unmounted fires in DragSim and DndWorld::drop_at_global ------
 
 struct RegistryWarnCounter {
     count: Arc<AtomicUsize>,
@@ -2752,7 +2712,6 @@ impl tracing::Subscriber for RegistryWarnCounter {
 
 #[test]
 fn warn_if_unmounted_fires_in_drag_sim_and_world_drop_at_global() {
-    // Case A: single-window DragSim with an unmounted/unplaced DropZone.
     let sim_warns = Arc::new(AtomicUsize::new(0));
     let subscriber_a = RegistryWarnCounter {
         count: sim_warns.clone(),
@@ -2783,7 +2742,6 @@ fn warn_if_unmounted_fires_in_drag_sim_and_world_drop_at_global() {
             "DragSim release against unmounted/unplaced DropZone must warn once"
         );
 
-        // One-shot latch: second release must not emit a duplicate warning.
         sim.pick_up(&dom, 2u32);
         assert_eq!(sim.release(&dom), None);
         assert_eq!(
@@ -2793,7 +2751,6 @@ fn warn_if_unmounted_fires_in_drag_sim_and_world_drop_at_global() {
         );
     });
 
-    // Case B: DndWorld::drop_at_global onto a foreign window with an unplaced DropZone.
     let world_warns = Arc::new(AtomicUsize::new(0));
     let subscriber_b = RegistryWarnCounter {
         count: world_warns.clone(),
@@ -2878,7 +2835,7 @@ fn warn_if_unmounted_fires_in_drag_sim_and_world_drop_at_global() {
     });
 }
 
-// --- 26. Strict docs, styling, testing, pages.yml, and llms.txt audit -----
+// --- Docs, styling, testing, pages.yml, and llms.txt parity ---------------
 
 fn strip_rust_comments(source: &str) -> String {
     let bytes = source.as_bytes();
@@ -3116,8 +3073,6 @@ fn identifier_tokens(doc: &str) -> HashSet<&str> {
 
 #[test]
 fn docs_styling_testing_pages_and_llms_strict_audit() {
-    // Check A: Every data-* attribute emitted in src/ (excluding debug.rs and tests)
-    // must be documented in docs/concepts/styling.md.
     let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut emitted_attrs = BTreeSet::new();
     collect_src_data_attributes(&src_dir, &mut emitted_attrs);
@@ -3140,7 +3095,6 @@ fn docs_styling_testing_pages_and_llms_strict_audit() {
         "docs/concepts/styling.md is missing emitted data-* attribute(s): {undocumented_attrs:?}"
     );
 
-    // Check B: docs/concepts/testing.md covers place_by_label, pick_up_keyboard, simulate_sort.
     let concepts_testing = include_str!("../docs/concepts/testing.md");
     for helper in ["place_by_label", "pick_up_keyboard", "simulate_sort"] {
         assert!(
@@ -3149,7 +3103,6 @@ fn docs_styling_testing_pages_and_llms_strict_audit() {
         );
     }
 
-    // Check C: docs/api/testing.md must not carry stale hardcoded 48px-only snap prose.
     let api_testing = include_str!("../docs/api/testing.md");
     assert!(
         !api_testing.contains("else snaps to the nearest within 48px")
@@ -3158,29 +3111,24 @@ fn docs_styling_testing_pages_and_llms_strict_audit() {
         "docs/api/testing.md must document ReleasePolicy / recovery_radius rather than stale hardcoded 48px prose"
     );
 
-    // Check D: docs/api/multiselect.md mentions apply_multi_group_reorder_by.
     let api_multiselect = include_str!("../docs/api/multiselect.md");
     assert!(
         api_multiselect.contains("apply_multi_group_reorder_by"),
         "docs/api/multiselect.md must mention `apply_multi_group_reorder_by`"
     );
 
-    // Check E: docs/concepts/boards.md uses ASCII hyphen/colon, never em dash.
     let concepts_boards = include_str!("../docs/concepts/boards.md");
     assert!(
         !concepts_boards.contains('—'),
         "docs/concepts/boards.md must not contain an em dash (`—`)"
     );
 
-    // Check F: .github/workflows/pages.yml guards missing directories before find.
     let pages_yml = include_str!("../.github/workflows/pages.yml");
     assert!(
         pages_yml.contains("[ -d") || pages_yml.contains("[[ -d") || pages_yml.contains("test -d"),
         ".github/workflows/pages.yml must guard missing directories before running `find`"
     );
 
-    // Check G: Every prelude export (>= 200) must appear inside llms.txt's
-    // `## Module & Type Reference` section (up to `## Canonical RSX Recipes`).
     let lib_rs = include_str!("../src/lib.rs");
     let llms_txt = include_str!("../llms.txt");
     let ref_start = llms_txt

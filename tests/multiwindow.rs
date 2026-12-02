@@ -1,4 +1,4 @@
-//! Cross-window drag tests (TODO 3.5): two headless `VirtualDom`s joined
+//! Cross-window drag tests: two headless `VirtualDom`s joined
 //! to one `DndWorld`, standing in for two desktop windows. Geometry is fed
 //! by hand (the headless stand-in for the desktop glue), zone rects are
 //! placed per window in that window's client px, and drags run through the

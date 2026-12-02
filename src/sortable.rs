@@ -958,49 +958,49 @@ impl RowHandleLayout {
     const fn idle_style(self, opacity: RowOpacity) -> &'static str {
         match (self, opacity) {
             (Self::WholeRow(TouchSense::Auto), RowOpacity::Inherit) => {
-                "touch-action: pan-y pinch-zoom; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; transform: translate(0px, 0px); transition: none;"
+                "touch-action: pan-y pinch-zoom; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; position: static; z-index: auto; transform: translate(0px, 0px); transition: none;"
             }
             (Self::WholeRow(TouchSense::Auto), RowOpacity::Visible) => {
-                "touch-action: pan-y pinch-zoom; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; transform: translate(0px, 0px); transition: none; opacity: 1;"
+                "touch-action: pan-y pinch-zoom; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; position: static; z-index: auto; transform: translate(0px, 0px); transition: none; opacity: 1;"
             }
             (Self::WholeRow(TouchSense::Auto), RowOpacity::Hidden) => {
-                "touch-action: pan-y pinch-zoom; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; transform: translate(0px, 0px); transition: none; opacity: 0;"
+                "touch-action: pan-y pinch-zoom; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; position: static; z-index: auto; transform: translate(0px, 0px); transition: none; opacity: 0;"
             }
             (Self::WholeRow(TouchSense::Immediate), RowOpacity::Inherit) => {
-                "touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; transform: translate(0px, 0px); transition: none;"
+                "touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; position: static; z-index: auto; transform: translate(0px, 0px); transition: none;"
             }
             (Self::WholeRow(TouchSense::Immediate), RowOpacity::Visible) => {
-                "touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; transform: translate(0px, 0px); transition: none; opacity: 1;"
+                "touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; position: static; z-index: auto; transform: translate(0px, 0px); transition: none; opacity: 1;"
             }
             (Self::WholeRow(TouchSense::Immediate), RowOpacity::Hidden) => {
-                "touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; transform: translate(0px, 0px); transition: none; opacity: 0;"
+                "touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; position: static; z-index: auto; transform: translate(0px, 0px); transition: none; opacity: 0;"
             }
             (Self::GripTableRow, RowOpacity::Inherit) => {
-                "transform: translate(0px, 0px); transition: none;"
+                "position: static; z-index: auto; transform: translate(0px, 0px); transition: none;"
             }
             (Self::GripTableRow, RowOpacity::Visible) => {
-                "transform: translate(0px, 0px); transition: none; opacity: 1;"
+                "position: static; z-index: auto; transform: translate(0px, 0px); transition: none; opacity: 1;"
             }
             (Self::GripTableRow, RowOpacity::Hidden) => {
-                "transform: translate(0px, 0px); transition: none; opacity: 0;"
+                "position: static; z-index: auto; transform: translate(0px, 0px); transition: none; opacity: 0;"
             }
             (Self::GripFlex(Axis::Vertical), RowOpacity::Inherit) => {
-                "display: flex; align-items: stretch; width: 100%; transform: translate(0px, 0px); transition: none;"
+                "display: flex; align-items: stretch; width: 100%; position: static; z-index: auto; transform: translate(0px, 0px); transition: none;"
             }
             (Self::GripFlex(Axis::Vertical), RowOpacity::Visible) => {
-                "display: flex; align-items: stretch; width: 100%; transform: translate(0px, 0px); transition: none; opacity: 1;"
+                "display: flex; align-items: stretch; width: 100%; position: static; z-index: auto; transform: translate(0px, 0px); transition: none; opacity: 1;"
             }
             (Self::GripFlex(Axis::Vertical), RowOpacity::Hidden) => {
-                "display: flex; align-items: stretch; width: 100%; transform: translate(0px, 0px); transition: none; opacity: 0;"
+                "display: flex; align-items: stretch; width: 100%; position: static; z-index: auto; transform: translate(0px, 0px); transition: none; opacity: 0;"
             }
             (Self::GripFlex(Axis::Horizontal), RowOpacity::Inherit) => {
-                "display: flex; align-items: stretch; transform: translate(0px, 0px); transition: none;"
+                "display: flex; align-items: stretch; position: static; z-index: auto; transform: translate(0px, 0px); transition: none;"
             }
             (Self::GripFlex(Axis::Horizontal), RowOpacity::Visible) => {
-                "display: flex; align-items: stretch; transform: translate(0px, 0px); transition: none; opacity: 1;"
+                "display: flex; align-items: stretch; position: static; z-index: auto; transform: translate(0px, 0px); transition: none; opacity: 1;"
             }
             (Self::GripFlex(Axis::Horizontal), RowOpacity::Hidden) => {
-                "display: flex; align-items: stretch; transform: translate(0px, 0px); transition: none; opacity: 0;"
+                "display: flex; align-items: stretch; position: static; z-index: auto; transform: translate(0px, 0px); transition: none; opacity: 0;"
             }
         }
     }
@@ -1058,7 +1058,7 @@ fn row_wrapper_style(ctx: RowStyleCtx) -> Cow<'static, str> {
             let z = if is_in_rail_dragged {
                 "position: relative; z-index: 10; "
             } else {
-                ""
+                "position: static; z-index: auto; "
             };
             let ms = duration_ms(ctx.transition);
             Cow::Owned(format!(
@@ -1863,26 +1863,8 @@ pub fn SortableList(
         })
         .collect();
 
-    let container_node = render_element_tag!(as_tag, {
-        onmounted: on_container_mounted,
-        onpointermove: on_pointer_move,
-        onpointerup: on_pointer_up,
-        // Deliberately no onpointerleave: without capture, leaving the list edge must not cancel drags.
-        onpointercancel: on_pointer_cancel,
-        onlostpointercapture: on_lost_pointer_capture,
-        ontouchmove: on_touch_move,
-        oncontextmenu: on_context_menu,
-        ..attributes,
-        {rows.into_iter()}
-    });
-
     let show_shield = current_drag.is_dragging() && !captured();
     let active_hold_pid = hold_pid();
-    let hold_timer_tag = if as_tag.content_model() == TagContentModel::TableBody {
-        ElementTag::Td
-    } else {
-        ElementTag::Div
-    };
     let drag_aux = rsx! {
         if show_shield {
             CaptureShield {
@@ -1896,7 +1878,7 @@ pub fn SortableList(
         if let Some(pid) = active_hold_pid {
             HoldTimer {
                 pointer_id: pid,
-                as_tag: hold_timer_tag,
+                as_tag: ElementTag::Div,
                 on_hold: move |pid| feed(GestureEvent::Hold { pointer_id: pid }),
             }
         }
@@ -1907,20 +1889,61 @@ pub fn SortableList(
             settling,
         }
     };
-
-    if as_tag.content_model() == TagContentModel::TableBody {
-        let has_aux = reduced_motion_css.is_some()
-            || show_shield
-            || active_hold_pid.is_some()
-            || !matches!(overlay_phase, SortOverlayPhase::Idle);
-        // Inside `<table>`, wrap auxiliary `<style>`/`<div>` elements in a hidden
-        // `<tfoot><tr><td>` so neither `<tbody>` nor `<table>` receives invalid children.
+    let has_aux = reduced_motion_css.is_some()
+        || show_shield
+        || active_hold_pid.is_some()
+        || !matches!(overlay_phase, SortOverlayPhase::Idle);
+    let table_inline_aux = (as_tag == ElementTag::Table && has_aux).then(|| {
         rsx! {
+            tfoot {
+                aria_hidden: true,
+                style: "position: absolute; width: 0; height: 0; border: 0; padding: 0; margin: 0; overflow: hidden;",
+                tr {
+                    td {
+                        style: "padding: 0; border: 0;",
+                        {reduced_motion_css.clone()}
+                        {drag_aux.clone()}
+                    }
+                }
+            }
+        }
+    });
+    let container_node = render_element_tag!(as_tag, {
+        onmounted: on_container_mounted,
+        onpointermove: on_pointer_move,
+        onpointerup: on_pointer_up,
+        // Deliberately no onpointerleave: without capture, leaving the list edge must not cancel drags.
+        onpointercancel: on_pointer_cancel,
+        onlostpointercapture: on_lost_pointer_capture,
+        ontouchmove: on_touch_move,
+        oncontextmenu: on_context_menu,
+        ..attributes,
+        {rows.into_iter()}
+        {table_inline_aux}
+    });
+
+    match as_tag.content_model() {
+        TagContentModel::Table => rsx! { {container_node} },
+        TagContentModel::TableRow => rsx! {
             {container_node}
             if has_aux {
-                tfoot {
+                tr {
                     aria_hidden: true,
-                    style: "position: absolute; width: 0; height: 0; border: 0; padding: 0; margin: 0;",
+                    style: "position: absolute; width: 0; height: 0; border: 0; padding: 0; margin: 0; overflow: hidden;",
+                    td {
+                        style: "padding: 0; border: 0;",
+                        {reduced_motion_css}
+                        {drag_aux}
+                    }
+                }
+            }
+        },
+        TagContentModel::TableBody if as_tag == ElementTag::Tfoot => rsx! {
+            {container_node}
+            if has_aux {
+                tbody {
+                    aria_hidden: true,
+                    style: "position: absolute; width: 0; height: 0; border: 0; padding: 0; margin: 0; overflow: hidden;",
                     tr {
                         td {
                             style: "padding: 0; border: 0;",
@@ -1930,9 +1953,28 @@ pub fn SortableList(
                     }
                 }
             }
+        },
+        TagContentModel::TableBody => {
+            // Inside `<table>`, wrap auxiliary `<style>`/`<div>` elements in a hidden
+            // `<tfoot><tr><td>` so neither `<tbody>`/`<thead>` nor `<table>` receives invalid children.
+            rsx! {
+                {container_node}
+                if has_aux {
+                    tfoot {
+                        aria_hidden: true,
+                        style: "position: absolute; width: 0; height: 0; border: 0; padding: 0; margin: 0;",
+                        tr {
+                            td {
+                                style: "padding: 0; border: 0;",
+                                {reduced_motion_css}
+                                {drag_aux}
+                            }
+                        }
+                    }
+                }
+            }
         }
-    } else {
-        rsx! {
+        TagContentModel::Flow | TagContentModel::List => rsx! {
             // Placed outside the list container so <style> does not shift :first-child/:nth-child indices
             // or violate restricted parent content models (<tbody>, <ul>, <ol>).
             {reduced_motion_css}
@@ -1940,7 +1982,7 @@ pub fn SortableList(
             // Keep shield, timer, and floating overlay outside the container so <tbody>/<ul>/<ol>
             // contain only semantic item children.
             {drag_aux}
-        }
+        },
     }
 }
 

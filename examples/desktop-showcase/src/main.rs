@@ -64,8 +64,8 @@ fn mission_control() -> Element {
 
     let joined = world.windows().len();
     let linked = match joined {
-        1 => "1 window linked".to_string(),
-        n => format!("{n} windows linked"),
+        1 => "1 linked".to_string(),
+        n => format!("{n} linked"),
     };
     rsx! {
         Chrome {
@@ -73,13 +73,14 @@ fn mission_control() -> Element {
                 div { class: "brand-group",
                     span { class: "brand-logo", DndMark {} }
                     span { class: "brand", "Mission Control" }
+                    span { class: "brand-sep", "/" }
                     span { class: "brand-sub", "DndWorld" }
                 }
                 span { class: "status-pill",
                     span { class: "status-node" }
                     "{linked}"
                 }
-                button { class: "spawn", onclick: open_satellite, "Open satellite" }
+                button { class: "spawn", onclick: open_satellite, "+ Satellite" }
             },
             WidgetZone {
                 zone: DOCK,
@@ -103,6 +104,8 @@ fn satellite_window() -> Element {
                 div { class: "brand-group",
                     span { class: "brand-logo", DndMark {} }
                     span { class: "brand", {format!("Satellite {:02}", satellite.n)} }
+                    span { class: "brand-sep", "/" }
+                    span { class: "brand-sub", "dock" }
                 }
                 span { class: "status-pill",
                     span { class: "status-node" }
@@ -124,8 +127,8 @@ fn satellite_window() -> Element {
 fn DndMark() -> Element {
     rsx! {
         svg {
-            width: "24",
-            height: "24",
+            width: "18",
+            height: "18",
             view_box: "0 0 28 28",
             fill: "none",
             "aria-hidden": "true",
@@ -136,7 +139,7 @@ fn DndMark() -> Element {
                 height: "15",
                 rx: "3.5",
                 stroke: "#52525B",
-                stroke_width: "1.4",
+                stroke_width: "1.5",
                 stroke_dasharray: "3 2.5",
             }
             rect {
@@ -145,10 +148,10 @@ fn DndMark() -> Element {
                 width: "15.5",
                 height: "15.5",
                 rx: "3.5",
-                fill: "#FAFAFA",
+                fill: "#E4E4E7",
             }
             rect { x: "14", y: "7", width: "2.2", height: "2.2", rx: "0.5", fill: "#09090B" }
-            rect { x: "18.3", y: "7", width: "2.2", height: "2.2", rx: "0.5", fill: "#09090B" }
+            rect { x: "18.3", y: "7", width: "2.2", height: "2.2", rx: "0.5", fill: "#2563EB" }
             rect { x: "14", y: "11.3", width: "2.2", height: "2.2", rx: "0.5", fill: "#09090B" }
             rect { x: "18.3", y: "11.3", width: "2.2", height: "2.2", rx: "0.5", fill: "#09090B" }
         }
@@ -202,21 +205,11 @@ fn Chrome(header: Element, children: Element) -> Element {
                 settle: SettleConfig::new(Duration::from_millis(200))
                     .with_easing("cubic-bezier(0.22, 1, 0.36, 1)"),
                 class: "ghost",
-                GhostCard {}
+                // Payload is a live Signal handle, so the ghost keeps animating across windows.
+                render: move |widget: Widget| rsx! { WidgetCard { widget } },
             }
             LiveRegion::<Widget> {}
         }
-    }
-}
-
-/// The ghost mirrors the in-flight widget - live, because the payload IS the
-/// live signal handle, not a snapshot.
-#[component]
-fn GhostCard() -> Element {
-    let dnd = use_dnd::<Widget>();
-    match dnd.payload() {
-        Some(widget) => rsx! { WidgetCard { widget } },
-        None => rsx! {},
     }
 }
 

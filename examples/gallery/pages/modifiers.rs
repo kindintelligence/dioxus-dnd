@@ -75,48 +75,54 @@ enum AxisLock {
     Vertical,
 }
 
+fn build_modifiers(
+    axis_lock: AxisLock,
+    snap_grid: bool,
+    keep_inside: bool,
+    overlay_mode: bool,
+) -> Vec<DragModifier> {
+    let mut chain = Vec::with_capacity(4);
+    match axis_lock {
+        AxisLock::Free => {}
+        AxisLock::Horizontal => chain.push(DragModifier::RestrictToAxis(Axis::Horizontal)),
+        AxisLock::Vertical => chain.push(DragModifier::RestrictToAxis(Axis::Vertical)),
+    }
+    if snap_grid {
+        chain.push(DragModifier::Snap { x: 24.0, y: 24.0 });
+    }
+    if keep_inside {
+        chain.push(DragModifier::KeepInside);
+        if overlay_mode {
+            chain.push(DragModifier::KeepInsideWindow);
+        }
+    }
+    chain
+}
+
 fn constrain_point(
     proposed: Point,
     origin: Point,
+    stage_w: f64,
     axis_lock: AxisLock,
     snap_grid: bool,
     keep_inside: bool,
 ) -> Point {
     let ctx = ModifierCtx::new()
-        .with_container(Rect::new(0.0, 0.0, STAGE_W, STAGE_H))
+        .with_container(Rect::new(0.0, 0.0, stage_w, STAGE_H))
         .with_element(Rect::new(0.0, 0.0, PUCK_W, PUCK_H))
         .with_origin(origin);
-
-    let mut chain = [DragModifier::KeepInside; 3];
-    let mut len = 0;
-    match axis_lock {
-        AxisLock::Free => {}
-        AxisLock::Horizontal => {
-            chain[len] = DragModifier::RestrictToAxis(Axis::Horizontal);
-            len += 1;
-        }
-        AxisLock::Vertical => {
-            chain[len] = DragModifier::RestrictToAxis(Axis::Vertical);
-            len += 1;
-        }
-    }
-    if snap_grid {
-        chain[len] = DragModifier::Snap { x: 24.0, y: 24.0 };
-        len += 1;
-    }
-    if keep_inside {
-        chain[len] = DragModifier::KeepInside;
-        len += 1;
-    }
-    apply_modifiers(&chain[..len], proposed, &ctx)
+    let chain = build_modifiers(axis_lock, snap_grid, keep_inside, false);
+    apply_modifiers(&chain, proposed, &ctx)
 }
 
 #[component]
 fn ModifiersDemo() -> Element {
+    let mut stage_w = use_signal(|| STAGE_W);
     let mut pos = use_signal(|| INITIAL_POS);
     let mut axis_lock = use_signal(|| AxisLock::Free);
     let mut snap_grid = use_signal(|| true);
     let mut keep_inside = use_signal(|| true);
+    let mut overlay_mode = use_signal(|| false);
 
     let chip_btn = |active: bool| {
         if active {
@@ -125,30 +131,48 @@ fn ModifiersDemo() -> Element {
             "rounded-md border border-zinc-200/90 bg-white px-2.5 py-1 text-[11.5px] font-medium text-zinc-600 transition hover:border-transparent hover:bg-zinc-100 hover:text-zinc-950 dark:border-zinc-800/90 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-transparent dark:hover:bg-zinc-800/85 dark:hover:text-zinc-100"
         }
     };
+    let is_overlay = overlay_mode();
+    let overlay_modifiers = build_modifiers(axis_lock(), snap_grid(), keep_inside(), true);
 
     rsx! {
         DndProvider::<u32> {
             LiveRegion::<u32> {}
             div { class: "mx-auto w-full max-w-[480px] space-y-3",
                 div { class: "flex flex-wrap items-center justify-between gap-2",
-                    div { class: SEG_TRACK,
-                        button {
-                            r#type: "button",
-                            class: seg_tab(axis_lock() == AxisLock::Free),
-                            onclick: move |_| axis_lock.set(AxisLock::Free),
-                            "Free"
+                    div { class: "flex flex-wrap items-center gap-2",
+                        div { class: SEG_TRACK,
+                            button {
+                                r#type: "button",
+                                class: seg_tab(axis_lock() == AxisLock::Free),
+                                onclick: move |_| axis_lock.set(AxisLock::Free),
+                                "Free"
+                            }
+                            button {
+                                r#type: "button",
+                                class: seg_tab(axis_lock() == AxisLock::Horizontal),
+                                onclick: move |_| axis_lock.set(AxisLock::Horizontal),
+                                "Lock X"
+                            }
+                            button {
+                                r#type: "button",
+                                class: seg_tab(axis_lock() == AxisLock::Vertical),
+                                onclick: move |_| axis_lock.set(AxisLock::Vertical),
+                                "Lock Y"
+                            }
                         }
-                        button {
-                            r#type: "button",
-                            class: seg_tab(axis_lock() == AxisLock::Horizontal),
-                            onclick: move |_| axis_lock.set(AxisLock::Horizontal),
-                            "Lock X"
-                        }
-                        button {
-                            r#type: "button",
-                            class: seg_tab(axis_lock() == AxisLock::Vertical),
-                            onclick: move |_| axis_lock.set(AxisLock::Vertical),
-                            "Lock Y"
+                        div { class: SEG_TRACK,
+                            button {
+                                r#type: "button",
+                                class: seg_tab(!is_overlay),
+                                onclick: move |_| overlay_mode.set(false),
+                                "In-place"
+                            }
+                            button {
+                                r#type: "button",
+                                class: seg_tab(is_overlay),
+                                onclick: move |_| overlay_mode.set(true),
+                                "Overlay"
+                            }
                         }
                     }
                     div { class: "flex items-center gap-1.5",
@@ -167,27 +191,63 @@ fn ModifiersDemo() -> Element {
                     }
                 }
 
-                CanvasDropZone::<u32> {
-                    id: STAGE_ZONE,
-                    label: "Modifier stage",
-                    on_drop: move |d: CanvasDrop<u32>| {
-                        let next = constrain_point(
-                            d.position,
-                            pos(),
-                            axis_lock(),
-                            snap_grid(),
-                            keep_inside(),
-                        );
-                        pos.set(next);
+                div {
+                    class: "w-full",
+                    onmounted: move |evt| {
+                        let data = evt.data();
+                        spawn(async move {
+                            if let Ok(r) = data.get_client_rect().await {
+                                let w = Rect::from(r).width;
+                                if w > 0.0 {
+                                    stage_w.set(w);
+                                    let max_x = (w - PUCK_W).max(0.0);
+                                    let cur = pos();
+                                    if cur.x > max_x - 16.0 {
+                                        let centered = (((w - PUCK_W) * 0.5) / 24.0).floor() * 24.0;
+                                        pos.set(Point::new(centered.clamp(0.0, max_x), cur.y));
+                                    }
+                                }
+                            }
+                        });
                     },
-                    class: "relative overflow-hidden rounded-xl border border-zinc-200/85 bg-white shadow-[0_1px_2px_rgba(9,9,11,0.03)] dark:border-zinc-800/85 dark:bg-[#111113] dark:shadow-none",
-                    style: format!("width: 100%; height: {STAGE_H}px;"),
-                    ModifierStageBody {
-                        pos,
-                        axis_lock: axis_lock(),
-                        snap_grid: snap_grid(),
-                        keep_inside: keep_inside(),
+                    CanvasDropZone::<u32> {
+                        id: STAGE_ZONE,
+                        label: "Modifier stage",
+                        on_drop: move |d: CanvasDrop<u32>| {
+                            let next = constrain_point(
+                                d.position,
+                                pos(),
+                                stage_w(),
+                                axis_lock(),
+                                snap_grid(),
+                                keep_inside(),
+                            );
+                            pos.set(next);
+                        },
+                        class: "relative overflow-hidden rounded-xl border border-zinc-200/85 bg-white shadow-[0_1px_2px_rgba(9,9,11,0.03)] dark:border-zinc-800/85 dark:bg-[#111113] dark:shadow-none",
+                        style: format!("width: 100%; height: {STAGE_H}px;"),
+                        ModifierStageBody {
+                            pos,
+                            stage_w: stage_w(),
+                            axis_lock: axis_lock(),
+                            snap_grid: snap_grid(),
+                            keep_inside: keep_inside(),
+                            overlay_mode: is_overlay,
+                        }
                     }
+                }
+            }
+            if is_overlay {
+                DragOverlay::<u32> {
+                    match_source: true,
+                    modifiers: overlay_modifiers,
+                    class: "pointer-events-none flex items-center justify-between gap-2 rounded-lg border border-zinc-200/90 bg-white px-3 text-[12px] font-medium text-zinc-900 shadow-[0_12px_30px_-8px_rgba(9,9,11,0.16),0_2px_6px_rgba(9,9,11,0.06)] dark:border-zinc-700/80 dark:bg-zinc-800 dark:text-zinc-100 dark:shadow-[0_14px_32px_-6px_rgba(0,0,0,0.75)]",
+                    render: move |_: u32| rsx! {
+                        GripIcon {}
+                        span { class: "font-mono text-[11px] tabular-nums text-zinc-600 dark:text-zinc-300",
+                            "DragOverlay"
+                        }
+                    },
                 }
             }
         }
@@ -197,29 +257,43 @@ fn ModifiersDemo() -> Element {
 #[component]
 fn ModifierStageBody(
     pos: Signal<Point>,
+    stage_w: f64,
     axis_lock: AxisLock,
     snap_grid: bool,
     keep_inside: bool,
+    overlay_mode: bool,
 ) -> Element {
     let dnd = use_dnd::<u32>();
     let registry = use_zone_registry::<u32>();
 
     let is_dragging = dnd.dragging() && dnd.mode().is_pointer();
-    let current = if is_dragging {
+    let current = if is_dragging && !overlay_mode {
         if let Some(rect) = registry.cached_rect(STAGE_ZONE) {
             let pointer = client_to_canvas(dnd.pointer(), rect);
             let proposed = pointer - dnd.grab();
-            constrain_point(proposed, pos(), axis_lock, snap_grid, keep_inside)
+            constrain_point(
+                proposed,
+                pos(),
+                rect.width.max(1.0),
+                axis_lock,
+                snap_grid,
+                keep_inside,
+            )
         } else {
-            pos()
+            constrain_point(pos(), pos(), stage_w, axis_lock, snap_grid, keep_inside)
         }
     } else {
         pos()
     };
-    let will_change = if is_dragging {
+    let will_change = if is_dragging && !overlay_mode {
         " will-change: transform;"
     } else {
         ""
+    };
+    let puck_cls = if overlay_mode {
+        "group flex cursor-grab select-none items-center justify-between gap-2 rounded-lg border border-zinc-200/90 bg-white px-3 text-[12px] font-medium text-zinc-900 shadow-[0_2px_8px_-2px_rgba(9,9,11,0.08)] transition active:cursor-grabbing data-dragging:opacity-30 dark:border-zinc-700/80 dark:bg-zinc-900 dark:text-zinc-100"
+    } else {
+        "group flex cursor-grab select-none items-center justify-between gap-2 rounded-lg border border-zinc-200/90 bg-white px-3 text-[12px] font-medium text-zinc-900 shadow-[0_2px_8px_-2px_rgba(9,9,11,0.08)] transition-shadow active:cursor-grabbing data-dragging:z-10 data-dragging:bg-zinc-50 data-dragging:shadow-[0_12px_28px_-6px_rgba(9,9,11,0.18)] dark:border-zinc-700/80 dark:bg-zinc-900 dark:text-zinc-100 dark:data-dragging:bg-zinc-800 dark:data-dragging:shadow-[0_14px_32px_-6px_rgba(0,0,0,0.75)]"
     };
 
     rsx! {
@@ -244,13 +318,14 @@ fn ModifierStageBody(
 
         Draggable::<u32> {
             payload: 1u32,
+            zone: STAGE_ZONE,
             touch: TouchSense::Immediate,
             label: "Constrained handle",
             style: format!(
                 "position: absolute; left: 0; top: 0; width: {PUCK_W}px; height: {PUCK_H}px; transform: translate3d({:.1}px, {:.1}px, 0);{will_change}",
                 current.x, current.y
             ),
-            class: "group flex cursor-grab select-none items-center justify-between gap-2 rounded-lg border border-zinc-200/90 bg-white px-3 text-[12px] font-medium text-zinc-900 shadow-[0_2px_8px_-2px_rgba(9,9,11,0.08)] transition-shadow active:cursor-grabbing data-dragging:z-10 data-dragging:bg-zinc-50 data-dragging:shadow-[0_12px_28px_-6px_rgba(9,9,11,0.18)] dark:border-zinc-700/80 dark:bg-zinc-900 dark:text-zinc-100 dark:data-dragging:bg-zinc-800 dark:data-dragging:shadow-[0_14px_32px_-6px_rgba(0,0,0,0.75)]",
+            class: puck_cls,
             GripIcon {}
             span { class: "font-mono text-[11px] tabular-nums text-zinc-600 dark:text-zinc-300",
                 {format!("{:.0}, {:.0}", current.x, current.y)}

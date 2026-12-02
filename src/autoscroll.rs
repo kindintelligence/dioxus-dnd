@@ -390,6 +390,23 @@ fn ScrollClockSentinel(
                 }
             }
         },
+        TagContentModel::Table => rsx! {
+            for (epoch, generation) in [tick] {
+                tfoot {
+                    key: "{epoch}-{generation}",
+                    style: "position: absolute; width: 0; height: 0; border: 0; padding: 0; margin: 0; overflow: hidden;",
+                    aria_hidden: true,
+                    tr {
+                        td {
+                            style: "position: absolute; width: 0; height: 0; padding: 0; border: 0; \
+                                    overflow: hidden; animation: dnd-scroll-clock 16ms linear forwards;",
+                            aria_hidden: true,
+                            onanimationend: on_end,
+                        }
+                    }
+                }
+            }
+        },
         TagContentModel::TableRow => rsx! {
             for (epoch, generation) in [tick] {
                 td {
@@ -831,7 +848,23 @@ pub fn AutoScroll(
     });
     let (before_css, inside_css, after_css) = match (as_tag, as_tag.content_model(), keyframes) {
         (_, _, None) => (None, None, None),
-        (ElementTag::Li | ElementTag::Td, _, Some(css)) => (None, Some(css), None),
+        (ElementTag::Li | ElementTag::Th | ElementTag::Td, _, Some(css)) => (None, Some(css), None),
+        (_, TagContentModel::Table, Some(css)) => (
+            None,
+            Some(rsx! {
+                tfoot {
+                    aria_hidden: true,
+                    style: "position: absolute; width: 0; height: 0; border: 0; padding: 0; margin: 0; overflow: hidden;",
+                    tr {
+                        td {
+                            style: "padding: 0; border: 0;",
+                            {css}
+                        }
+                    }
+                }
+            }),
+            None,
+        ),
         (_, TagContentModel::TableRow, Some(css)) => (
             None,
             Some(rsx! {
@@ -839,6 +872,20 @@ pub fn AutoScroll(
                     style: "position: absolute; width: 0; height: 0; padding: 0; border: 0; overflow: hidden;",
                     aria_hidden: true,
                     {css}
+                }
+            }),
+            None,
+        ),
+        (ElementTag::Tfoot, TagContentModel::TableBody, Some(css)) => (
+            None,
+            Some(rsx! {
+                tr {
+                    aria_hidden: true,
+                    style: "position: absolute; width: 0; height: 0; overflow: hidden;",
+                    td {
+                        style: "padding: 0; border: 0;",
+                        {css}
+                    }
                 }
             }),
             None,

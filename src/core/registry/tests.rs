@@ -383,7 +383,6 @@ fn priority_and_first_match_fallthrough_and_rejected_under() {
     let mut dom = VirtualDom::new(|| {
         let mut registry = ZoneRegistry::<u8>::new();
 
-        // Priority test: dock (priority 10, earlier) beats canvas (priority 0, later).
         let mut dock = ZoneRecord::new(ZoneId::new(1), Callback::new(|_| {}));
         dock.priority = 10;
         let dock_reg = registry.register(dock);
@@ -402,7 +401,6 @@ fn priority_and_first_match_fallthrough_and_rejected_under() {
             Some((ZoneId::new(1), crate::core::DropEffect::Move))
         );
 
-        // Sync priority lower than canvas -> later canvas now wins.
         registry.sync_registration(dock_reg, None, None, -1, None, ZonePolicy::default());
         assert_eq!(
             registry.hit_test(Point::new(50.0, 50.0)),
@@ -413,7 +411,6 @@ fn priority_and_first_match_fallthrough_and_rejected_under() {
             Some((ZoneId::new(2), crate::core::DropEffect::Move))
         );
 
-        // FirstMatch fallback when strategy 1 hits a rejecting zone -> falls through to strategy 2!
         let mut fm_registry = ZoneRegistry::<u8>::new();
         fm_registry.set_release_policy(ReleasePolicy::first_match([
             CollisionStrategy::PointerWithin,
@@ -444,7 +441,7 @@ fn priority_and_first_match_fallthrough_and_rejected_under() {
         let r30 = fm_registry.register(far_zone);
         fm_registry.set_rect_if_present(r30, Rect::new(400.0, 400.0, 50.0, 50.0));
 
-        // Pointer is inside zone 10 (which rejects), active_rect overlaps zone 20 (which accepts).
+        // Pointer is inside rejecting zone 10; active_rect overlaps accepting zone 20.
         let active_rect = Some(Rect::new(20.0, 10.0, 60.0, 30.0));
         let res = fm_registry.resolve_hover_and_rejected(
             &DropQuery::new(1),
@@ -478,8 +475,6 @@ fn priority_and_first_match_fallthrough_and_rejected_under() {
         );
         assert_eq!(far_observed.get(), 0);
 
-        // FirstMatch with recovery_radius > 0: strategy 2 exact hit beats strategy 1 recovery,
-        // and rejecting exact hits are cached across exact and recovery passes.
         let mut exact_vs_rec = ZoneRegistry::<u8>::new();
         exact_vs_rec.set_release_policy(ReleasePolicy::first_match([
             CollisionStrategy::PointerWithin,
@@ -496,7 +491,6 @@ fn priority_and_first_match_fallthrough_and_rejected_under() {
             "exact RectIntersection hit must beat PointerWithin recovery"
         );
 
-        // When strategy 2's exact hit rejects, fall back to strategy 1 recovery and evaluate B once.
         let b_calls = Rc::new(Cell::new(0usize));
         let b_observed = b_calls.clone();
         let mut rej_b = ZoneRecord::new(ZoneId::new(2), Callback::new(|_| {}));
@@ -517,8 +511,6 @@ fn priority_and_first_match_fallthrough_and_rejected_under() {
             "rejected zone must only be evaluated once across exact and recovery passes"
         );
 
-        // FirstMatch([PointerWithin, ClosestCorners]) uses ClosestCorners during recovery
-        // while still preserving PointerWithin for exact hits and caching rejections once.
         let mut prox_reg = ZoneRegistry::<u8>::new();
         prox_reg.set_release_policy(ReleasePolicy::first_match([
             CollisionStrategy::PointerWithin,
@@ -547,17 +539,14 @@ fn priority_and_first_match_fallthrough_and_rejected_under() {
 fn warn_if_unmounted_trips_once_only_when_zones_have_no_handles_or_rects() {
     let mut dom = VirtualDom::new(|| {
         let mut registry = ZoneRegistry::<u8>::new();
-        // Empty registry never warns.
         registry.warn_if_unmounted(UnmountedWarnContext::DragStarted);
         assert!(!*registry.warned_unmounted.read());
 
-        // Measured zone never warns.
         let reg1 = registry.register(ZoneRecord::new(ZoneId::new(1), Callback::new(|_| {})));
         registry.set_rect_if_present(reg1, Rect::new(0.0, 0.0, 20.0, 20.0));
         registry.warn_if_unmounted(UnmountedWarnContext::DragStarted);
         assert!(!*registry.warned_unmounted.read());
 
-        // Unmeasured registry with at least one zone warns once and latches.
         let mut unmeasured = ZoneRegistry::<u8>::new();
         unmeasured.register(ZoneRecord::new(ZoneId::new(2), Callback::new(|_| {})));
         unmeasured.warn_if_unmounted(UnmountedWarnContext::DragStarted);
@@ -618,7 +607,6 @@ fn lazy_hover_skips_query_construction_for_unconditional_zones() {
             "unconditional zones must never materialize DropQuery"
         );
 
-        // Unregistering middle zone preserves O(1) index for remaining entries.
         registry.unregister(ZoneId::new(1));
         assert!(!registry.contains(ZoneId::new(1)));
         assert!(registry.contains(ZoneId::new(2)));

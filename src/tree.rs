@@ -1243,7 +1243,6 @@ mod tests {
 
     #[test]
     fn target_depth_from_offset_handles_intents_clamping_and_invalid_inputs() {
-        // Into always returns row_depth + 1 (saturating).
         assert_eq!(
             target_depth_from_offset(0.0, 0, 16.0, DropIntent::Into),
             Some(1)
@@ -1257,7 +1256,6 @@ mod tests {
             Some(usize::MAX)
         );
 
-        // Before always preserves row_depth.
         assert_eq!(
             target_depth_from_offset(0.0, 3, 16.0, DropIntent::Before),
             Some(3)
@@ -1267,7 +1265,6 @@ mod tests {
             Some(0)
         );
 
-        // After floors x / indent_width and clamps to 0..=row_depth.
         assert_eq!(
             target_depth_from_offset(-20.0, 2, 16.0, DropIntent::After),
             Some(0)
@@ -1305,7 +1302,6 @@ mod tests {
             Some(0)
         );
 
-        // Non-finite x or non-positive/non-finite indent_width returns None for all intents.
         for intent in [DropIntent::Before, DropIntent::Into, DropIntent::After] {
             assert_eq!(target_depth_from_offset(f64::NAN, 2, 16.0, intent), None);
             assert_eq!(
@@ -1355,7 +1351,6 @@ mod tests {
         assert!(!TreeDropOutcome::MissingDragged.is_applied());
         assert!(!TreeDropOutcome::MissingTarget.is_applied());
 
-        // Before: reparents and places immediately before target.
         let mut nodes = vec![
             test_node(1, None),
             test_node(2, Some(1)),
@@ -1376,7 +1371,6 @@ mod tests {
                 test_node(3, Some(1)),
             ]
         );
-        // Repeating the exact same Before drop is a NoOp.
         let before_repeat = nodes.clone();
         assert_eq!(
             run_apply(
@@ -1387,7 +1381,6 @@ mod tests {
         );
         assert_eq!(nodes, before_repeat);
 
-        // After: reparents and places immediately after target.
         let outcome = run_apply(
             &mut nodes,
             &TreeDropEvent::new(4, NodeId(3), DropIntent::After),
@@ -1410,7 +1403,6 @@ mod tests {
             TreeDropOutcome::NoOp
         );
 
-        // Into: appends after last existing child (and returns NoOp if already last child).
         assert_eq!(
             run_apply(
                 &mut nodes,
@@ -1433,7 +1425,6 @@ mod tests {
             ]
         );
 
-        // Into a childless target inserts right after the target.
         let outcome = run_apply(
             &mut nodes,
             &TreeDropEvent::new(2, NodeId(3), DropIntent::Into),
@@ -1468,7 +1459,6 @@ mod tests {
             test_node(6, None),
         ];
 
-        // Outdent node 3 from depth 2 to depth 1 (lands after node 2's subtree [2, 4], parent 1).
         let mut nodes = base.clone();
         let ev = TreeDropEvent::new(3, NodeId(4), DropIntent::After).with_target_depth(Some(1));
         assert_eq!(run_apply(&mut nodes, &ev), TreeDropOutcome::Applied);
@@ -1484,7 +1474,6 @@ mod tests {
             ]
         );
 
-        // Outdent node 3 from depth 2 to depth 0 (lands after node 1's subtree at root).
         let mut nodes = base.clone();
         let ev = TreeDropEvent::new(3, NodeId(4), DropIntent::After).with_target_depth(Some(0));
         assert_eq!(run_apply(&mut nodes, &ev), TreeDropOutcome::Applied);
@@ -1500,7 +1489,6 @@ mod tests {
             ]
         );
 
-        // Outdenting a folder (2) onto its own descendant (4) at depth 0 lifts subtree [2, 3, 4] to root after 1's subtree.
         let mut nodes = base.clone();
         let ev = TreeDropEvent::new(2, NodeId(4), DropIntent::After).with_target_depth(Some(0));
         assert_eq!(run_apply(&mut nodes, &ev), TreeDropOutcome::Applied);
@@ -1516,13 +1504,13 @@ mod tests {
             ]
         );
 
-        // Outdenting node 2 onto its descendant 4 at depth 1 resolves effective_target == 2 -> NoOp.
+        // Depth 1 resolves effective_target == 2 (self) -> NoOp.
         let mut nodes = base.clone();
         let ev = TreeDropEvent::new(2, NodeId(4), DropIntent::After).with_target_depth(Some(1));
         assert_eq!(run_apply(&mut nodes, &ev), TreeDropOutcome::NoOp);
         assert_eq!(nodes, base);
 
-        // Outdenting root 1 onto descendant 4 at depth 1 targets node 2 (still under 1) -> Cycle.
+        // Depth 1 resolves effective_target == 2 (still under root 1) -> Cycle.
         let mut nodes = base.clone();
         let ev = TreeDropEvent::new(1, NodeId(4), DropIntent::After).with_target_depth(Some(1));
         assert_eq!(run_apply(&mut nodes, &ev), TreeDropOutcome::Cycle);
@@ -1537,7 +1525,6 @@ mod tests {
             test_node(3, Some(2)),
         ];
 
-        // Self-drop -> NoOp.
         let mut nodes = base.clone();
         assert_eq!(
             run_apply(
@@ -1548,7 +1535,6 @@ mod tests {
         );
         assert_eq!(nodes, base);
 
-        // Missing dragged -> MissingDragged.
         let mut nodes = base.clone();
         assert_eq!(
             run_apply(
@@ -1559,7 +1545,6 @@ mod tests {
         );
         assert_eq!(nodes, base);
 
-        // Missing target -> MissingTarget.
         let mut nodes = base.clone();
         assert_eq!(
             run_apply(
@@ -1570,7 +1555,6 @@ mod tests {
         );
         assert_eq!(nodes, base);
 
-        // Ancestor onto descendant -> Cycle (for Into, Before, After).
         for intent in [DropIntent::Into, DropIntent::Before, DropIntent::After] {
             let mut nodes = base.clone();
             assert_eq!(
@@ -1580,7 +1564,7 @@ mod tests {
             assert_eq!(nodes, base);
         }
 
-        // Pre-existing cycle in caller parent pointers is rejected safely.
+        // Pre-existing parent-pointer cycle (2 <-> 3) must terminate cleanly.
         let cyclic = vec![
             test_node(1, None),
             test_node(2, Some(3)),
@@ -1690,7 +1674,6 @@ mod tests {
                 DropEffect::Move,
                 DragMode::default(),
             );
-            // Hovering Before band must NOT expand or mount sentinel.
             ctx.enter(instant_zone);
             ctx.update_pointer(Point::new(50.0, 10.0));
         });
@@ -1698,7 +1681,6 @@ mod tests {
         assert!(EXPANDED.with_borrow(|v| v.is_empty()));
         assert_eq!(pings.get(), 0);
 
-        // Enter Into band on zero-delay folder -> expands once and pings RectRefresh.
         dom.in_runtime(|| {
             ctx.update_pointer(Point::new(50.0, 50.0));
         });
@@ -1714,14 +1696,12 @@ mod tests {
             "zero-delay expand must not mount a CSS animation sentinel: {instant_html}"
         );
 
-        // Moving inside Into band must NOT double-fire on_expand.
         dom.in_runtime(|| {
             ctx.update_pointer(Point::new(60.0, 55.0));
         });
         flush_effects(&mut dom);
         assert_eq!(EXPANDED.with_borrow(|v| v.clone()), vec![NodeId(10)]);
 
-        // Leaving Into (to Before) resets state; re-entering Into fires once more.
         dom.in_runtime(|| {
             ctx.update_pointer(Point::new(50.0, 10.0));
         });
@@ -1735,7 +1715,6 @@ mod tests {
             vec![NodeId(10), NodeId(10)]
         );
 
-        // Hover Into on delayed folder -> renders CSS @keyframes sentinel for 500ms.
         dom.in_runtime(|| {
             ctx.enter(delayed_zone);
             ctx.update_pointer(Point::new(50.0, 150.0));
@@ -1756,7 +1735,6 @@ mod tests {
             "sentinel must be aria-hidden: {delayed_html}"
         );
 
-        // Moving to After band unmounts the sentinel cleanly.
         dom.in_runtime(|| {
             ctx.update_pointer(Point::new(50.0, 190.0));
         });
@@ -1767,7 +1745,6 @@ mod tests {
             "leaving Into band must unmount the CSS sentinel: {after_html}"
         );
 
-        // Hover Into on ElementTag::Tr row -> uses valid hidden <td> inside <tr>.
         dom.in_runtime(|| {
             ctx.enter(table_zone);
             ctx.update_pointer(Point::new(50.0, 250.0));
@@ -1813,7 +1790,6 @@ mod tests {
                             as_tag: ElementTag::Li,
                             depth: Some(2),
                             indent_width: Some(16.0),
-                            // Caller-supplied data-target-depth must be stripped by protect_attributes.
                             "data-target-depth": "99",
                             on_drop: move |ev| DROPS.with_borrow_mut(|d| d.push(ev)),
                             "nested-item"
@@ -1828,7 +1804,6 @@ mod tests {
         let mut dom = VirtualDom::new(app);
         dom.rebuild_in_place();
 
-        // Idle: renders <li> with no data-intent or data-target-depth (caller override stripped).
         let idle_html = dioxus_ssr::render(&dom);
         assert!(
             idle_html.contains("<li>nested-item</li>"),
@@ -1850,7 +1825,7 @@ mod tests {
                 DragMode::default(),
             );
             ctx.enter(row_zone);
-            // Pointer at local (x = 18.0, y = 90.0) -> After band, floor(18 / 16) = 1.
+            // Local (18, 90) inside (10, 20, 200, 100): After band, floor(18 / 16) = 1.
             ctx.update_pointer(Point::new(28.0, 110.0));
         });
         dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
@@ -1860,7 +1835,6 @@ mod tests {
             "After hover at x=18 (indent 16) on depth-2 row should emit data-target-depth=1 on <li>: {after_html}"
         );
 
-        // Pointer at local (x = 4.0, y = 90.0) -> After band, floor(4 / 16) = 0 (outdent to root).
         dom.in_runtime(|| {
             ctx.update_pointer(Point::new(14.0, 110.0));
         });
@@ -1871,7 +1845,6 @@ mod tests {
             "After hover near left edge should emit data-target-depth=0: {outdent_html}"
         );
 
-        // Pointer drop populates TreeDropEvent::target_depth from o.element.x.
         let delivered = dom.in_runtime(|| {
             deliver_drop(
                 reg,
@@ -1885,7 +1858,6 @@ mod tests {
         });
         assert_eq!(delivered, DropDelivery::Delivered);
 
-        // Keyboard drop leaves target_depth as None.
         dom.in_runtime(|| {
             zones[0].on_drop.call(
                 DropOutcome::new("kb-item", row_zone)
@@ -1961,7 +1933,6 @@ mod tests {
         let mut dom = VirtualDom::new(app);
         dom.rebuild_in_place();
 
-        // Idle: caller-supplied `data-rejected` must be stripped and no row is rejected.
         let idle_html = dioxus_ssr::render(&dom);
         assert!(
             !idle_html.contains("data-rejected"),
@@ -1986,7 +1957,6 @@ mod tests {
                 DropEffect::Move,
                 DragMode::default(),
             );
-            // 1. Hover cycle-rejected node.
             let p = Point::new(50.0, 50.0);
             ctx.update_pointer(p);
             update_drag_hover(reg, &mut ctx, None, p, DropEffect::Move);
@@ -2003,7 +1973,6 @@ mod tests {
             "rejected row must not emit data-intent: {cycle_html}"
         );
 
-        // 2. Hover disallowed Before band (top 25%) on Into-only node.
         dom.in_runtime(|| {
             let p = Point::new(50.0, 110.0);
             ctx.update_pointer(p);
@@ -2022,7 +1991,6 @@ mod tests {
             "leaving cycle row must clear its data-rejected: {disallowed_band_html}"
         );
 
-        // 3. Move into accepted Into band on Into-only node -> data-intent="into", no data-rejected.
         dom.in_runtime(|| {
             let p = Point::new(50.0, 150.0);
             ctx.update_pointer(p);
@@ -2039,7 +2007,6 @@ mod tests {
             "accepted band must clear data-rejected: {accepted_html}"
         );
 
-        // 4. Hover open node with DropEffect::None -> rejected; moving off clears it.
         dom.in_runtime(|| {
             let p = Point::new(50.0, 250.0);
             ctx.update_pointer(p);

@@ -27,15 +27,12 @@ fn open_tag_with<'a>(html: &'a str, tag: &str, marker: &str) -> &'a str {
         .unwrap_or_else(|| panic!("missing <{tag} ...> containing {marker:?} in:\n{html}"))
 }
 
-// ============================================================================
-// 1. ID-space safety (`ZoneId`, `DragId`, `WindowKey`, `NodeId`)
-// ============================================================================
+// --- ID-space safety (`ZoneId`, `DragId`, `WindowKey`, `NodeId`) -------------
 
 #[test]
 fn id_space_safety_boundaries_and_disjoint_auto_ids() {
     const AUTO_BASE: u64 = 1u64 << 32;
 
-    // ZoneId boundaries and auto space
     let z_zero = ZoneId::new(0);
     let z_max = ZoneId::new(u32::MAX);
     assert!(!z_zero.is_auto());
@@ -56,7 +53,6 @@ fn id_space_safety_boundaries_and_disjoint_auto_ids() {
     assert!(z_auto_2.as_u64() > z_auto_1.as_u64());
     assert_ne!(z_auto_1, z_max);
 
-    // DragId boundaries and auto space
     let d_zero = DragId::new(0);
     let d_max = DragId::new(u32::MAX);
     assert!(!d_zero.is_auto());
@@ -77,7 +73,6 @@ fn id_space_safety_boundaries_and_disjoint_auto_ids() {
     assert!(d_auto_2.as_u64() > d_auto_1.as_u64());
     assert_ne!(d_auto_1, d_max);
 
-    // WindowKey boundaries and auto space
     let w_zero = WindowKey::new(0);
     let w_max = WindowKey::new(u32::MAX);
     assert!(!w_zero.is_auto());
@@ -98,7 +93,6 @@ fn id_space_safety_boundaries_and_disjoint_auto_ids() {
     assert!(w_auto_2.as_u64() > w_auto_1.as_u64());
     assert_ne!(w_auto_1, w_max);
 
-    // SortableGroupId shares the same explicit u32 / auto >= 2^32 partition
     assert_eq!(
         SortableGroupId::try_new(u32::MAX as u64),
         Some(SortableGroupId::new(u32::MAX))
@@ -106,17 +100,13 @@ fn id_space_safety_boundaries_and_disjoint_auto_ids() {
     assert_eq!(SortableGroupId::try_new(AUTO_BASE), None);
     assert!(SortableGroupId::auto().get() >= AUTO_BASE);
 
-    // NodeId preserves the full u64 range
     assert_eq!(NodeId::new(0).as_u64(), 0);
     assert_eq!(NodeId::new(AUTO_BASE).as_u64(), AUTO_BASE);
     assert_eq!(NodeId::new(u64::MAX).as_u64(), u64::MAX);
     assert_eq!(NodeId::from(u64::MAX), NodeId::new(u64::MAX));
 }
 
-// ============================================================================
-// 2. `DragOverlay` `render` / `render_snapshot` / `data-settling` / `modifiers`
-//    + `DndProvider { on_event }`
-// ============================================================================
+// --- DragOverlay render / render_snapshot / modifiers + DndProvider on_event -
 
 #[derive(Debug, Clone, PartialEq)]
 struct OverlayCard(u32);
@@ -138,9 +128,7 @@ fn provider_on_event_and_overlay_render_modifiers_settle_without_child_component
     }
 
     fn app(props: AppProps) -> Element {
-        // Provide a world and window geometry at the root so `KeepInsideWindow`
-        // has a deterministic viewport and the test can seed `source_rect`
-        // without mounting any extra child component for the ghost or monitor.
+        // Seed WindowGeometry at the root so KeepInsideWindow has a deterministic viewport.
         let world = use_dnd_world::<OverlayCard>();
         let _geom = use_context_provider(|| {
             let geom = WindowGeometry::new();
@@ -197,7 +185,6 @@ fn provider_on_event_and_overlay_render_modifiers_settle_without_child_component
     dom.rebuild_in_place();
     flush(&mut dom);
 
-    // Idle: no overlay and no data-settling attribute.
     let idle_html = dioxus_ssr::render(&dom);
     assert!(!idle_html.contains("rendered-card-"), "{idle_html}");
     assert!(!idle_html.contains("data-settling"), "{idle_html}");
@@ -214,9 +201,7 @@ fn provider_on_event_and_overlay_render_modifiers_settle_without_child_component
     });
     flush(&mut dom);
 
-    // Move beyond the right viewport edge and far below origin Y:
-    // RestrictToAxis(Horizontal) locks Y to source_rect.origin().y (125),
-    // KeepInsideWindow clamps X to 400 - 80 = 320.
+    // RestrictToAxis(Horizontal) locks Y to 125; KeepInsideWindow clamps X to 400 - 80 = 320.
     sim.move_to(&dom, Point::new(450.0, 260.0));
     flush(&mut dom);
     let clamped_html = dioxus_ssr::render(&dom);
@@ -234,7 +219,6 @@ fn provider_on_event_and_overlay_render_modifiers_settle_without_child_component
         "data-settling must be absent while dragging: <div {ghost_tag}>"
     );
 
-    // Move into target zone; Y stays locked to 125px, X tracks pointer at 150px.
     sim.move_to(&dom, Point::new(150.0, 130.0));
     flush(&mut dom);
     let over_html = dioxus_ssr::render(&dom);
@@ -248,7 +232,6 @@ fn provider_on_event_and_overlay_render_modifiers_settle_without_child_component
         "{over_ghost_tag}"
     );
 
-    // Release on target: enters settle phase, fires on_event lifecycle, emits data-settling="true".
     assert_eq!(sim.release(&dom), Some(target));
     flush(&mut dom);
 
@@ -301,7 +284,6 @@ fn provider_on_event_and_overlay_render_modifiers_settle_without_child_component
     assert_eq!(dropped.borrow()[0].to, target);
     assert_eq!(sim.completions(&dom), vec![DragCompletion::Dropped]);
 
-    // Finish settle and confirm overlay unmounts cleanly.
     let key = sim.window_key().expect("joined window key");
     assert!(dom.in_runtime(|| world.finish_settle_from(key)));
     flush(&mut dom);
@@ -367,9 +349,7 @@ fn overlay_render_snapshot_stays_populated_while_settling() {
     );
 }
 
-// ============================================================================
-// 3. Collision `priority`, `CollisionDetector::FirstMatch`, and `data-rejected`
-// ============================================================================
+// --- Collision `priority`, `CollisionDetector::FirstMatch`, `data-rejected` --
 
 #[derive(Debug, Clone, PartialEq)]
 struct PriorityPayload(u8);
@@ -399,14 +379,12 @@ fn collision_priority_beats_mount_order_under_pointer_within_and_rect_intersecti
             DndProvider::<PriorityPayload> {
                 release: ReleasePolicy::strategy(props.strategy).with_recovery_radius(0.0),
                 DragSimProbe::<PriorityPayload> {}
-                // Mounted EARLIER, smaller area, higher priority (10).
                 DropZone::<PriorityPayload> {
                     label: "FloatingHeader",
                     priority: 10,
                     on_drop: move |_| drops_header.borrow_mut().push("header"),
                     "Floating Header"
                 }
-                // Mounted LATER, full-bleed canvas, default priority (0).
                 DropZone::<PriorityPayload> {
                     label: "FullBleedCanvas",
                     priority: 0,
@@ -417,7 +395,6 @@ fn collision_priority_beats_mount_order_under_pointer_within_and_rect_intersecti
         }
     }
 
-    // 1. PointerWithin: higher-priority earlier-mounted header beats later-mounted canvas.
     {
         let drops = Rc::new(RefCell::new(Vec::new()));
         let world_slot = Rc::new(Cell::new(None));
@@ -445,7 +422,6 @@ fn collision_priority_beats_mount_order_under_pointer_within_and_rect_intersecti
         );
         assert_eq!(sim.release(&dom), Some(header));
 
-        // Outside the header, canvas still wins normally.
         sim.pick_up(&dom, PriorityPayload(2));
         sim.move_to(&dom, Point::new(50.0, 200.0));
         assert_eq!(sim.over(&dom), Some(canvas));
@@ -453,8 +429,6 @@ fn collision_priority_beats_mount_order_under_pointer_within_and_rect_intersecti
         assert_eq!(*drops.borrow(), vec!["header", "canvas"]);
     }
 
-    // 2. RectIntersection: higher-priority header beats later-mounted canvas even when
-    //    canvas has 10x greater intersection area with `active_rect`.
     {
         let drops = Rc::new(RefCell::new(Vec::new()));
         let world_slot = Rc::new(Cell::new(None));
@@ -481,8 +455,7 @@ fn collision_priority_beats_mount_order_under_pointer_within_and_rect_intersecti
                 .context()
                 .set_source_rect(Some(Rect::new(0.0, 0.0, 100.0, 100.0)));
         });
-        // active_rect = (50, 50, 100, 100): overlaps header by 100x10=1000 sq px
-        // and canvas by 100x100=10000 sq px; priority 10 header must still win.
+        // active_rect (50, 50, 100, 100) overlaps header by 1000 sq px vs canvas by 10000 sq px.
         sim.move_to(&dom, Point::new(50.0, 50.0));
         assert_eq!(
             sim.over(&dom),
@@ -583,24 +556,18 @@ fn first_match_hits_pointer_within_falls_back_to_closest_corners_and_skips_rejec
         });
     };
 
-    // Case 1: Pointer inside DirectZone -> PointerWithin hits immediately.
     sim.pick_up(&dom, FirstMatchPayload(1));
     set_active_shape();
     sim.move_to(&dom, Point::new(310.0, 20.0));
     assert_eq!(sim.over(&dom), Some(direct));
     assert_eq!(sim.release(&dom), Some(direct));
 
-    // Case 2: Pointer outside all zones at (90, 20), active_rect (90..170, 20..80)
-    // overlaps FallbackZone -> PointerWithin misses and ClosestCorners catches FallbackZone.
     sim.pick_up(&dom, FirstMatchPayload(1));
     set_active_shape();
     sim.move_to(&dom, Point::new(90.0, 20.0));
     assert_eq!(sim.over(&dom), Some(fallback));
     assert_eq!(sim.release(&dom), Some(fallback));
 
-    // Case 3: Pointer INSIDE RejectZone at (60, 20) while active_rect (60..140, 20..80)
-    // overlaps FallbackZone -> PointerWithin skips rejecting RejectZone and falls through
-    // to accepting FallbackZone via ClosestCorners!
     sim.pick_up(&dom, FirstMatchPayload(1));
     set_active_shape();
     sim.move_to(&dom, Point::new(60.0, 20.0));
@@ -661,11 +628,9 @@ fn drop_zone_data_rejected_present_only_while_hovered_by_rejecting_drag() {
     let _accepting = sim.place_by_label(&dom, "Accepting", Rect::new(0.0, 0.0, 100.0, 80.0));
     let _rejecting = sim.place_by_label(&dom, "Rejecting", Rect::new(150.0, 0.0, 100.0, 80.0));
 
-    // Idle: absent on both zones.
     let idle = dioxus_ssr::render(&dom);
     assert!(!idle.contains("data-rejected"), "{idle}");
 
-    // Dragging over empty space: still absent on both zones; accepting is active.
     sim.pick_up(&dom, RejectPayload(10));
     sim.move_to(&dom, Point::new(400.0, 400.0));
     flush(&mut dom);
@@ -678,7 +643,6 @@ fn drop_zone_data_rejected_present_only_while_hovered_by_rejecting_drag() {
         open_tag_with(&outside, "div", r#"class="zone-accept""#).contains(r#"data-active="true""#)
     );
 
-    // Move over rejecting zone: emits data-rejected="true" ONLY on rejecting zone.
     sim.move_to(&dom, Point::new(200.0, 40.0));
     flush(&mut dom);
     let over_reject = dioxus_ssr::render(&dom);
@@ -695,7 +659,6 @@ fn drop_zone_data_rejected_present_only_while_hovered_by_rejecting_drag() {
         "accepting zone must never emit data-rejected: <div {acc_tag}>"
     );
 
-    // Leave rejecting zone onto accepting zone: data-rejected disappears completely (never ="false").
     sim.move_to(&dom, Point::new(50.0, 40.0));
     flush(&mut dom);
     let over_accept = dioxus_ssr::render(&dom);
@@ -715,9 +678,7 @@ fn drop_zone_data_rejected_present_only_while_hovered_by_rejecting_drag() {
     assert!(!after_cancel.contains("data-rejected"), "{after_cancel}");
 }
 
-// ============================================================================
-// 4. Sortable Unification
-// ============================================================================
+// --- Sortable Unification ---------------------------------------------------
 
 #[test]
 fn sortable_item_single_dom_element_state_attrs_and_wip_cap_rejection() {
@@ -758,7 +719,6 @@ fn sortable_item_single_dom_element_state_attrs_and_wip_cap_rejection() {
                     id: CAPPED,
                     label: "Capped",
                     class: "group-capped",
-                    // WIP-capped: rejects incoming items from other groups.
                     accepts: move |p: SortablePayload<u32>| p.group == CAPPED,
                     on_reorder: move |_| {},
                     SortableItem::<u32> { id: 4, position: 0, label: "Item 4", class: "item-4", span { "Four" } }
@@ -777,8 +737,7 @@ fn sortable_item_single_dom_element_state_attrs_and_wip_cap_rejection() {
     dom.rebuild_in_place();
     flush(&mut dom);
 
-    // Assert SortableItem renders 1 single DOM element (not 3 nested wrapper divs):
-    // 2 groups + 4 items = 6 total <div>s; inside `group-open` there are exactly 3 <div>s.
+    // 2 groups + 4 single-element items = 6 total <div>s.
     let idle_html = dioxus_ssr::render(&dom);
     assert_eq!(
         idle_html.matches("<div").count(),
@@ -806,7 +765,6 @@ fn sortable_item_single_dom_element_state_attrs_and_wip_cap_rejection() {
     let _capped = sim.place_by_label(&dom, "Capped", Rect::new(200.0, 0.0, 160.0, 200.0));
     let _item4 = sim.place_by_label(&dom, "Item 4", Rect::new(210.0, 10.0, 140.0, 40.0));
 
-    // Verify `data-dragging="true"` renders on Item 1's single element when Item 1 is dragged.
     let mut dnd = dnd_slot.get().expect("sortable dnd mounted");
     dom.in_runtime(|| {
         dnd.start(
@@ -829,7 +787,6 @@ fn sortable_item_single_dom_element_state_attrs_and_wip_cap_rejection() {
     dom.in_runtime(|| dnd.cancel());
     flush(&mut dom);
 
-    // Drag Item 1 over top edge of Item 2 -> verify active/over/edge attrs on Item 2's single element.
     sim.pick_up_from(&dom, SortablePayload::new(OPEN, 1, 0), Some(open_zone));
     sim.move_to(&dom, Point::new(80.0, 65.0));
     flush(&mut dom);
@@ -848,7 +805,6 @@ fn sortable_item_single_dom_element_state_attrs_and_wip_cap_rejection() {
         );
     }
 
-    // Hover over Item 4 inside WIP-capped group -> BOTH Capped group AND Item 4 emit data-rejected="true"!
     sim.move_to(&dom, Point::new(280.0, 25.0));
     flush(&mut dom);
 
@@ -867,7 +823,6 @@ fn sortable_item_single_dom_element_state_attrs_and_wip_cap_rejection() {
         "SortableItem inside WIP-capped group must emit data-rejected=\"true\": <div {item4_tag}>"
     );
 
-    // Move away -> data-rejected clears from both group and item.
     sim.move_to(&dom, Point::new(500.0, 500.0));
     flush(&mut dom);
     let cleared = dioxus_ssr::render(&dom);
@@ -943,14 +898,11 @@ fn sortable_item_auto_settle_slot_hides_landing_item_without_manual_wrapper() {
     let _t2 = sim.place_by_label(&dom, "Task 2", Rect::new(0.0, 48.0, 200.0, 40.0));
     let t3 = sim.place_by_label(&dom, "Task 3", Rect::new(0.0, 96.0, 200.0, 40.0));
 
-    // Drag Task 1 onto lower half of Task 3 and release -> enters settle phase automatically.
     sim.pick_up(&dom, SortablePayload::new(GROUP, 1, 0));
     sim.move_to(&dom, Point::new(100.0, 130.0));
     assert_eq!(sim.release(&dom), Some(t3));
     flush(&mut dom);
 
-    // Auto-SettleSlot must hide landing Task 1 with data-settling="true" and visibility: hidden,
-    // without any manual SettleSlot wrapper, while keeping siblings visible.
     let settling_html = dioxus_ssr::render(&dom);
     assert!(
         settling_html.contains("ghost-task-1"),
@@ -969,13 +921,11 @@ fn sortable_item_auto_settle_slot_hides_landing_item_without_manual_wrapper() {
         );
     }
 
-    // Order in DOM already reflects `[2, 3, 1]`.
     let pos2 = settling_html.find("Task 2").expect("Task 2 rendered");
     let pos3 = settling_html.find("Task 3").expect("Task 3 rendered");
     let pos1 = settling_html.find("Task 1").expect("Task 1 rendered");
     assert!(pos2 < pos3 && pos3 < pos1, "{settling_html}");
 
-    // Finishing settle reveals Task 1 and unmounts the ghost.
     let mut dnd = dnd_slot.get().expect("sortable dnd context");
     dom.in_runtime(|| dnd.finish_settle());
     flush(&mut dom);
@@ -1004,7 +954,6 @@ fn sortable_overlay_provider_live_region_on_event_and_use_sortable_dnd_end_to_en
 
     #[component]
     fn SortableStateProbe(observed_active_item: Rc<Cell<Option<u32>>>) -> Element {
-        // Notice: `use_sortable_dnd::<u32>()` without naming `SortablePayload`.
         let dnd = use_sortable_dnd::<u32>();
         observed_active_item.set(dnd.payload().map(|p| p.item));
         rsx! {}
@@ -1035,7 +984,6 @@ fn sortable_overlay_provider_live_region_on_event_and_use_sortable_dnd_end_to_en
                     SortableItem::<u32> { id: 10, position: 0, label: "First", span { "First" } }
                     SortableItem::<u32> { id: 20, position: 1, label: "Second", span { "Second" } }
                 }
-                // `SortableOverlay::<u32>` avoids `DragOverlay::<SortablePayload<u32>>`.
                 SortableOverlay::<u32> {
                     render: move |p: SortablePayload<u32>| rsx! { span { "ov-card-{p.item}" } },
                 }
@@ -1055,7 +1003,6 @@ fn sortable_overlay_provider_live_region_on_event_and_use_sortable_dnd_end_to_en
     dom.rebuild_in_place();
     flush(&mut dom);
 
-    // `live_region: true` automatically mounts one `role="status"` live region.
     let idle_html = dioxus_ssr::render(&dom);
     assert_eq!(
         idle_html.matches(r#"role="status""#).count(),
@@ -1068,9 +1015,8 @@ fn sortable_overlay_provider_live_region_on_event_and_use_sortable_dnd_end_to_en
     let _layout = sim.auto_layout_vertical(&dom, Size::new(180.0, 40.0), 8.0);
     let second_zone = sim.zone_by_label(&dom, "Second").expect("Second zone");
 
-    // Pointer drag: SortableOverlay renders ghost, use_sortable_dnd observes item, on_event observes lifecycle.
     sim.pick_up(&dom, SortablePayload::new(GROUP, 10, 0));
-    // Item zones are laid out at y = 0 (group), 48 (First), 96 (Second).
+    // Auto-layout places zones at y = 0 (group), 48 (First), 96 (Second).
     sim.move_to(&dom, Point::new(90.0, 116.0));
     flush(&mut dom);
 
@@ -1091,7 +1037,6 @@ fn sortable_overlay_provider_live_region_on_event_and_use_sortable_dnd_end_to_en
     assert!(recorded.contains(&"dropped"), "{recorded:?}");
     drop(recorded);
 
-    // Keyboard drag announcement flows into the auto-mounted live region.
     sim.pick_up_keyboard_labeled(
         &dom,
         SortablePayload::new(GROUP, 10, 0),
@@ -1106,8 +1051,6 @@ fn sortable_overlay_provider_live_region_on_event_and_use_sortable_dnd_end_to_en
     );
     sim.cancel_keyboard(&dom);
 
-    // Also verify standalone `SortableLiveRegion::<u32>` (without naming `SortablePayload`)
-    // when `live_region` is left at its default (`false`).
     fn explicit_live_region_app() -> Element {
         rsx! {
             SortableProvider::<u32> {
@@ -1178,7 +1121,6 @@ fn sortable_group_live_preview_translates_displaced_siblings() {
     let _r2 = sim.place_by_label(&dom, "Row 2", Rect::new(0.0, 44.0, 200.0, 40.0));
     let _r3 = sim.place_by_label(&dom, "Row 3", Rect::new(0.0, 88.0, 200.0, 40.0));
 
-    // Drag Row 1 over bottom half of Row 3 -> Row 2 and Row 3 shift up by -44px.
     sim.pick_up_from(&dom, SortablePayload::new(GROUP, 1, 0), Some(group_zone));
     sim.move_to(&dom, Point::new(100.0, 120.0));
     flush(&mut dom);
@@ -1349,7 +1291,7 @@ fn sortable_group_multi_select_and_apply_multi_group_reorder_by_moves_batch_acro
     dom.rebuild_in_place();
     flush(&mut dom);
 
-    // Select 3 cards in non-visual order (4, 1, 3) -> SortableItem computes visual batch [1, 3, 4].
+    // Non-visual selection order (4, 1, 3) normalizes to visual batch [1, 3, 4].
     let mut dnd = dnd_slot.get().expect("sortable dnd mounted");
     let mut sel = sel_slot.get().expect("selection mounted");
     dom.in_runtime(|| {
@@ -1375,7 +1317,6 @@ fn sortable_group_multi_select_and_apply_multi_group_reorder_by_moves_batch_acro
         );
     }
 
-    // Confirm card 1's Draggable payload matches the visual-order batch [1, 3, 4].
     let batch_payload = SortablePayload::new(TODO, 1, 0).with_selected(vec![1, 3, 4]);
     dom.in_runtime(|| {
         dnd.start(
@@ -1407,7 +1348,6 @@ fn sortable_group_multi_select_and_apply_multi_group_reorder_by_moves_batch_acro
     let c5 = sim.place_by_label(&dom, "Epsilon", Rect::new(230.0, 10.0, 160.0, 40.0));
 
     sim.pick_up_from(&dom, batch_payload, Some(todo_zone));
-    // Hover selected peer card 3: must reject dropping a batch onto one of its own members.
     sim.move_to(&dom, Point::new(80.0, 120.0));
     flush(&mut dom);
 
@@ -1418,7 +1358,6 @@ fn sortable_group_multi_select_and_apply_multi_group_reorder_by_moves_batch_acro
         "selected member card 3 must reject self-batch drop: <div {card3_tag}>"
     );
 
-    // Move to lower half of Epsilon (card 5 in Doing) -> DropPlacement::After(5) and release.
     sim.move_to(&dom, Point::new(300.0, 42.0));
     assert_eq!(sim.release(&dom), Some(c5));
     flush(&mut dom);
@@ -1428,10 +1367,7 @@ fn sortable_group_multi_select_and_apply_multi_group_reorder_by_moves_batch_acro
     assert_eq!(final_board[&DOING], vec![5, 1, 3, 4]);
 }
 
-// ============================================================================
-// 5. Tree Primitives (`TreeNodeTarget`, spring-loaded expand, X-offset outdent,
-//    `apply_tree_drop`, `data-rejected`)
-// ============================================================================
+// --- Tree Primitives (`TreeNodeTarget`, spring expand, X-offset outdent) ----
 
 #[test]
 fn tree_node_target_cycle_rejection_spring_expand_x_offset_outdent_and_apply_tree_drop() {
@@ -1580,7 +1516,6 @@ fn tree_node_target_cycle_rejection_spring_expand_x_offset_outdent_and_apply_tre
     // rejects cleanly without snapping to ClosedFolder.
     let _closed = sim.place_by_label(&dom, "ClosedFolder", Rect::new(0.0, 200.0, 240.0, 32.0));
 
-    // 1. Cycle rejection: dragging RootFolder (1) onto descendant DeepLeaf (3) sets data-rejected="true".
     sim.pick_up(&dom, NodeId::new(1));
     sim.move_to(&dom, Point::new(40.0, 80.0));
     flush(&mut dom);
@@ -1594,8 +1529,6 @@ fn tree_node_target_cycle_rejection_spring_expand_x_offset_outdent_and_apply_tre
     assert_eq!(sim.release(&dom), None);
     assert!(events.borrow().is_empty());
 
-    // 2. Spring-loaded expansion: hovering ClosedFolder's Before band does NOT fire on_expand;
-    //    moving into its Into band fires on_expand exactly once.
     sim.pick_up(&dom, NodeId::new(4));
     sim.move_to(&dom, Point::new(40.0, 204.0)); // y = 4 / 32 -> Before
     flush(&mut dom);
@@ -1608,15 +1541,11 @@ fn tree_node_target_cycle_rejection_spring_expand_x_offset_outdent_and_apply_tre
     flush(&mut dom);
     assert_eq!(*expanded.borrow(), vec![NodeId::new(5)]);
 
-    // Continued movement inside Into band does not re-fire on_expand.
     sim.move_to(&dom, Point::new(60.0, 220.0));
     flush(&mut dom);
     assert_eq!(*expanded.borrow(), vec![NodeId::new(5)]);
     sim.cancel(&dom);
 
-    // 3. X-offset outdent: hover After band of DeepLeaf (depth=2, indent_width=16) at x=8.0
-    //    -> data-target-depth="0", TreeDropEvent::target_depth == Some(0),
-    //    and apply_tree_drop outdents SiblingFile (4) to root (parent == None)!
     sim.pick_up(&dom, NodeId::new(4));
     sim.move_to(&dom, Point::new(8.0, 92.0)); // y = 28 / 32 -> After, x = 8 -> floor(8/16) = 0
     flush(&mut dom);
@@ -1652,9 +1581,7 @@ fn tree_node_target_cycle_rejection_spring_expand_x_offset_outdent_and_apply_tre
     );
 }
 
-// ============================================================================
-// 6. Semantic HTML (`ElementTag`) & Headless Attribute Hooks
-// ============================================================================
+// --- Semantic HTML (`ElementTag`) & Headless Attribute Hooks ----------------
 
 #[test]
 fn semantic_table_sortable_group_tbody_and_item_tr_have_zero_div_wrappers() {
@@ -1723,7 +1650,6 @@ fn semantic_table_sortable_group_tbody_and_item_tr_have_zero_div_wrappers() {
         "{tbody_inner}"
     );
 
-    // Reorder Row 1 after Row 3 via DragSim and confirm valid table markup persists.
     let mut sim = drag_sim::<SortablePayload<u32>>();
     let _body = sim.place_by_label(&dom, "TableBody", Rect::new(0.0, 0.0, 300.0, 150.0));
     let _r1 = sim.place_by_label(&dom, "Row 1", Rect::new(0.0, 0.0, 300.0, 40.0));
@@ -1878,7 +1804,6 @@ fn headless_use_draggable_attrs_and_use_drop_zone_attrs_on_article_and_section()
     dom.rebuild_in_place();
     flush(&mut dom);
 
-    // Zero wrapper <div> elements: purely semantic <article> and <section> elements.
     let idle = dioxus_ssr::render(&dom);
     assert!(
         !idle.contains("<div"),
@@ -1896,7 +1821,6 @@ fn headless_use_draggable_attrs_and_use_drop_zone_attrs_on_article_and_section()
         "{idle}"
     );
 
-    // Verify `use_draggable_attrs` emits `data-dragging="true"` on the <article> for its drag_id.
     let world = world_slot.get().expect("world mounted");
     dom.in_runtime(|| {
         world.context().start_with_id(
@@ -1919,7 +1843,6 @@ fn headless_use_draggable_attrs_and_use_drop_zone_attrs_on_article_and_section()
     let _reject_zone =
         sim.place_by_label(&dom, "RejectSection", Rect::new(160.0, 0.0, 120.0, 80.0));
 
-    // Pick up payload 42 and hover RejectSection.
     sim.pick_up(&dom, HeadlessPayload(42));
     sim.move_to(&dom, Point::new(200.0, 40.0));
     flush(&mut dom);
@@ -1940,7 +1863,6 @@ fn headless_use_draggable_attrs_and_use_drop_zone_attrs_on_article_and_section()
         "<section {reject_tag}>"
     );
 
-    // Move onto AcceptSection and drop.
     sim.move_to(&dom, Point::new(60.0, 40.0));
     flush(&mut dom);
 
@@ -1967,9 +1889,7 @@ fn headless_use_draggable_attrs_and_use_drop_zone_attrs_on_article_and_section()
     assert_eq!(outcomes[0].to, accept_zone);
 }
 
-// ============================================================================
-// 7. Actionable Context Panics (`#[should_panic(expected = ...)]`)
-// ============================================================================
+// --- Actionable Context Panics (`#[should_panic(expected = ...)]`) ----------
 
 #[test]
 #[should_panic(
@@ -2070,9 +1990,7 @@ fn sortable_item_outside_sortable_group_panics_mentioning_sortable_group() {
     });
 }
 
-// ============================================================================
-// 8. `DragSim` label/auto-layout + keyboard traversal
-// ============================================================================
+// --- `DragSim` label/auto-layout + keyboard traversal -----------------------
 
 #[derive(Debug, Clone, PartialEq)]
 struct KbTask(u32);
@@ -2175,7 +2093,6 @@ fn drag_sim_auto_layout_vertical_and_keyboard_traversal_over_nested_zones() {
     assert_eq!(sim.key_ascend(&dom), Some(sprint));
     assert_eq!(sim.announcement(&dom), "Over:Sprint");
 
-    // Re-descend and land on Review.
     assert_eq!(sim.key_descend(&dom), Some(in_progress));
     assert_eq!(sim.key_next(&dom), Some(review));
     assert_eq!(sim.drop_keyboard(&dom), Some(review));

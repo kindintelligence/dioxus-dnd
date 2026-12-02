@@ -387,7 +387,6 @@ fn apply_group_reorder_handles_cross_group_and_atomic_errors() {
     let g3 = SortableGroupId::new(3);
     let mut groups = HashMap::from([(g1, vec![10u32, 20, 30]), (g2, vec![40, 50])]);
 
-    // Cross-group Before
     assert_eq!(
         apply_group_reorder(
             &mut groups,
@@ -398,7 +397,6 @@ fn apply_group_reorder_handles_cross_group_and_atomic_errors() {
     assert_eq!(groups[&g1], vec![10, 30]);
     assert_eq!(groups[&g2], vec![40, 20, 50]);
 
-    // Cross-group After
     assert_eq!(
         apply_group_reorder(
             &mut groups,
@@ -409,7 +407,6 @@ fn apply_group_reorder_handles_cross_group_and_atomic_errors() {
     assert_eq!(groups[&g1], vec![30]);
     assert_eq!(groups[&g2], vec![40, 10, 20, 50]);
 
-    // Cross-group Append creates missing group
     assert_eq!(
         apply_group_reorder(
             &mut groups,
@@ -420,7 +417,6 @@ fn apply_group_reorder_handles_cross_group_and_atomic_errors() {
     assert!(groups[&g1].is_empty());
     assert_eq!(groups[&g3], vec![30]);
 
-    // Missing target leaves map untouched (atomic)
     assert_eq!(
         apply_group_reorder(
             &mut groups,
@@ -431,7 +427,6 @@ fn apply_group_reorder_handles_cross_group_and_atomic_errors() {
     assert_eq!(groups[&g3], vec![30]);
     assert_eq!(groups[&g2], vec![40, 10, 20, 50]);
 
-    // Same-group reorder via apply_group_reorder
     assert_eq!(
         apply_group_reorder(
             &mut groups,
@@ -458,7 +453,6 @@ fn apply_group_reorder_cross_group_on_swaps_without_changing_lengths() {
     assert_eq!(groups[&g1], vec![10, 40, 30]);
     assert_eq!(groups[&g2], vec![20, 50]);
 
-    // Swapping the last element of g1 with the last element of g2.
     assert_eq!(
         apply_group_reorder(
             &mut groups,
@@ -469,7 +463,6 @@ fn apply_group_reorder_cross_group_on_swaps_without_changing_lengths() {
     assert_eq!(groups[&g1], vec![10, 40, 50]);
     assert_eq!(groups[&g2], vec![20, 30]);
 
-    // Missing target leaves both groups untouched.
     assert_eq!(
         apply_group_reorder(
             &mut groups,
@@ -634,13 +627,11 @@ fn sortable_group_accepts_gates_both_group_and_items() {
     dom.rebuild_in_place();
     let reg = REG.with_borrow(|slot| slot.expect("registry mounted"));
 
-    // Dragging from g1: g2 and g2's item must both reject.
     let mut from_g1 = DropQuery::new(SortablePayload::new(SortableGroupId::new(201), 1, 0));
     from_g1.proposed_effect = DropEffect::Move;
     let targets_from_g1 = dom.in_runtime(|| reg.acceptable_query(&from_g1));
-    assert_eq!(targets_from_g1.len(), 2); // only g1 group + g1 item 1
+    assert_eq!(targets_from_g1.len(), 2);
 
-    // Dragging from g2: g2 accepts same-group reorders (so all 4 zones accept).
     let mut from_g2 = DropQuery::new(SortablePayload::new(SortableGroupId::new(202), 2, 0));
     from_g2.proposed_effect = DropEffect::Move;
     let targets_from_g2 = dom.in_runtime(|| reg.acceptable_query(&from_g2));
@@ -768,7 +759,6 @@ fn sortable_item_renders_single_element_carrying_all_state_attrs_and_preserves_p
         "ProvideParentZone must preserve parent hierarchy without adding a DOM wrapper"
     );
 
-    // Select item 1, start dragging item 2, hover top edge of item 1 -> all attrs on the single element.
     dom.in_runtime(|| {
         sel.select_only(1);
         reg.set_rect(item1_zone, Rect::new(0.0, 0.0, 120.0, 40.0));
@@ -804,7 +794,6 @@ fn sortable_item_renders_single_element_carrying_all_state_attrs_and_preserves_p
         );
     }
 
-    // Now drag item 1 itself -> data-dragging="true" on that same single element.
     dom.in_runtime(|| {
         dnd.cancel();
         dnd.start(
@@ -828,7 +817,6 @@ fn sortable_item_renders_single_element_carrying_all_state_attrs_and_preserves_p
         "item 1 must carry data-dragging=\"true\" on its single element: <div {item1_drag_tag}>"
     );
 
-    // Transition to settling -> data-settling="true" and visibility: hidden on that same single element.
     dom.in_runtime(|| {
         let _ = dnd.take_settling(Rect::new(0.0, 0.0, 120.0, 40.0));
     });
@@ -895,7 +883,6 @@ fn sortable_item_auto_settles_and_retargets_without_manual_settle_slot() {
     flush_effects(&mut dom);
 
     let (mut dnd, _) = STATE.with_borrow(|s| s.expect("scene mounted"));
-    // Start a multi-item drag `[1, 2]` and enter settle with an initial coarse rect.
     let landed_rect = Rect::new(240.0, 320.0, 140.0, 48.0);
     let stale_rect = Rect::new(999.0, 999.0, 10.0, 10.0);
     dom.in_scope(ScopeId::APP, || {
@@ -927,7 +914,6 @@ fn sortable_item_auto_settles_and_retargets_without_manual_settle_slot() {
     });
     flush_effects(&mut dom);
 
-    // Auto-SettleSlot must hide items 1 and 2, keep item 3 untouched, and retarget settle rect to item-1.
     let html = dioxus_ssr::render(&dom);
     assert!(
         html.contains("ghost-1"),
@@ -1129,8 +1115,7 @@ fn sortable_item_auto_settle_scopes_visibility_and_mutations_to_settling_item() 
     });
     flush_effects(&mut dom);
 
-    // Entering settle must only mutate `style` on item 0 (plus the overlay),
-    // never injecting `visibility: inherit;` onto the 15 unrelated siblings.
+    // Entering settle mutates `style` only on item 0 and the overlay (<= 3 sets).
     let mut settle_start_muts = StyleMutationCounter::default();
     dom.in_runtime(|| {
         assert!(dnd
@@ -1152,7 +1137,6 @@ fn sortable_item_auto_settle_scopes_visibility_and_mutations_to_settling_item() 
         "entering settle must not inject visibility: inherit onto unrelated siblings: {settling_html}"
     );
 
-    // Retargeting settle must not re-render unrelated siblings at all.
     for counter in &per_key[1..] {
         counter.set(0);
     }
@@ -1166,7 +1150,6 @@ fn sortable_item_auto_settle_scopes_visibility_and_mutations_to_settling_item() 
         "unrelated sibling SortableItems must not re-render on settle retarget (observed {retarget_clones} clones)"
     );
 
-    // Finishing settle must only emit `visibility: inherit;` (mutating `style`) on item 0.
     let mut settle_end_muts = StyleMutationCounter::default();
     dom.in_runtime(|| dnd.finish_settle());
     for _ in 0..3 {
@@ -1191,7 +1174,6 @@ fn sortable_overlay_live_region_provider_props_and_hooks_hide_payload_wrapper() 
     use crate::core::DropEffect;
     use std::cell::RefCell;
 
-    // Outside SortableProvider: try_use_sortable_dnd returns None; use_sortable_dnd panics actionably.
     let outside_res = Rc::new(RefCell::new((None::<bool>, None::<String>)));
     let mut outside_dom = VirtualDom::new_with_props(
         |slot: Rc<RefCell<(Option<bool>, Option<String>)>>| {
@@ -1213,7 +1195,6 @@ fn sortable_overlay_live_region_provider_props_and_hooks_hide_payload_wrapper() 
         "expected actionable panic naming SortableProvider::<u32>, got: {msg}"
     );
 
-    // Inside SortableProvider { live_region: true, on_event } + SortableLiveRegion + SortableOverlay.
     thread_local! {
         static EVENTS: RefCell<Vec<DndEvent<SortablePayload<u32>>>> = const { RefCell::new(Vec::new()) };
         static CTX: RefCell<Option<DndContext<SortablePayload<u32>>>> = const { RefCell::new(None) };
@@ -1386,7 +1367,6 @@ fn sortable_group_live_preview_translates_displaced_items_and_clears_on_drop() {
     dom.rebuild_in_place();
     flush_effects(&mut dom);
 
-    // Idle: no live_preview transforms or data-dnd-motion.
     let idle_html = dioxus_ssr::render(&dom);
     assert!(
         !idle_html.contains("translate3d") && !idle_html.contains(r#"data-dnd-motion="true""#),
@@ -1414,7 +1394,7 @@ fn sortable_group_live_preview_translates_displaced_items_and_clears_on_drop() {
             DropEffect::Move,
             DragMode::default(),
         );
-        // Hover bottom half of item 3 -> DropPlacement::After(3) shifts items 2 and 3 up by -44px.
+        // Bottom half of item 3 resolves to After(3), shifting items 2 and 3 up by -44px.
         update_drag_hover(
             reg,
             &mut dnd,
@@ -1460,7 +1440,6 @@ fn sortable_group_live_preview_translates_displaced_items_and_clears_on_drop() {
         "items in other groups must not displace: <div {tag4}>"
     );
 
-    // Hover group background below items -> DropPlacement::Append still shifts items 2 and 3.
     dom.in_runtime(|| {
         let p = Point::new(50.0, 170.0);
         dnd.update_pointer(p);
@@ -1473,7 +1452,6 @@ fn sortable_group_live_preview_translates_displaced_items_and_clears_on_drop() {
         "hovering group background must project Append: {append_html}"
     );
 
-    // Ending drag clears transforms immediately.
     dom.in_runtime(|| dnd.cancel());
     flush_effects(&mut dom);
     let cleared_html = dioxus_ssr::render(&dom);
@@ -1481,6 +1459,16 @@ fn sortable_group_live_preview_translates_displaced_items_and_clears_on_drop() {
         !cleared_html.contains("translate3d")
             && !cleared_html.contains(r#"data-dnd-motion="true""#),
         "ending drag must clear live_preview transforms: {cleared_html}"
+    );
+    assert!(
+        tag_of(&cleared_html, "p-2").contains("transform: none; transition: none;")
+            && tag_of(&cleared_html, "p-3").contains("transform: none; transition: none;"),
+        "previously displaced items must emit explicit transform/transition reset: {cleared_html}"
+    );
+    assert!(
+        !tag_of(&cleared_html, "p-1").contains("transform:")
+            && !tag_of(&cleared_html, "p-4").contains("transform:"),
+        "items that never entered live_preview must not emit transform resets: {cleared_html}"
     );
 }
 
@@ -1557,7 +1545,7 @@ fn sortable_group_multi_select_emits_data_selected_batches_drag_rejects_self_and
     flush_effects(&mut dom);
 
     let (mut dnd, mut reg, mut sel) = STATE.with_borrow(|s| s.expect("board mounted"));
-    // Select in reverse visual order (3 then 1) plus item 5 from G2 -> visual order in G1 is [1, 3], then 5.
+    // Reverse selection order (3 then 1) must normalize to visual order [1, 3] in G1.
     dom.in_runtime(|| {
         sel.select_only(3);
         sel.toggle(1);
@@ -1586,8 +1574,6 @@ fn sortable_group_multi_select_emits_data_selected_batches_drag_rejects_self_and
         );
     }
 
-    // Verify item 1's Draggable payload carries `[1, 3, 5]` (visual order in G1 + cross-group key 5),
-    // while unselected item 2 carries an empty `selected` vec.
     dom.in_runtime(|| {
         dnd.start(
             SortablePayload::new(G1, 1, 0).with_selected(vec![1, 3, 5]),
@@ -1640,7 +1626,6 @@ fn sortable_group_multi_select_emits_data_selected_batches_drag_rejects_self_and
     let i4_zone = records[4].id;
     let g2_zone = records[5].id;
 
-    // Dropping batch [1, 3] onto 1 or 3 must be rejected for both pointer and keyboard queries.
     let batch_payload = SortablePayload::new(G1, 1, 0).with_selected(vec![1, 3]);
     for mode in [DragMode::default(), DragMode::Keyboard] {
         let mut query = DropQuery::new(batch_payload.clone());
@@ -1662,7 +1647,6 @@ fn sortable_group_multi_select_emits_data_selected_batches_drag_rejects_self_and
         );
     }
 
-    // deliver_drop onto item 3 is Rejected; direct on_drop onto item 3 is a no-op.
     dom.in_runtime(|| {
         reg.set_rect(i3_zone, Rect::new(0.0, 80.0, 100.0, 40.0));
         reg.set_rect(i4_zone, Rect::new(0.0, 120.0, 100.0, 40.0));
@@ -1686,14 +1670,12 @@ fn sortable_group_multi_select_emits_data_selected_batches_drag_rejects_self_and
         );
         assert_eq!(rejected, DropDelivery::Rejected);
 
-        // Direct on_drop invocation is also a no-op.
         records[3]
             .on_drop
             .call(DropOutcome::new(batch_payload.clone(), i3_zone));
     });
     assert!(REORDERS.with_borrow(|v| v.is_empty()));
 
-    // Drop batch onto item 4 (bottom edge -> After(4)) forwards `selected: [1, 3]`.
     dom.in_runtime(|| {
         let delivered = deliver_drop(
             reg,
@@ -1706,7 +1688,6 @@ fn sortable_group_multi_select_emits_data_selected_batches_drag_rejects_self_and
         );
         assert_eq!(delivered, DropDelivery::Delivered);
 
-        // Drop batch onto G2 group background (Append) also forwards `selected: [1, 3]`.
         dnd.start(
             batch_payload.clone(),
             None,
@@ -1744,7 +1725,6 @@ fn apply_multi_reorder_and_multi_group_reorder_handle_batches_atomically() {
     let g2 = SortableGroupId::new(2);
     let g3 = SortableGroupId::new(3);
 
-    // Single-item delegation (empty or len 1).
     let mut single = vec![1u32, 2, 3];
     assert_eq!(
         apply_multi_reorder(
@@ -1755,7 +1735,6 @@ fn apply_multi_reorder_and_multi_group_reorder_handle_batches_atomically() {
     );
     assert_eq!(single, vec![3, 2, 1]);
 
-    // Same-list batch Before, deduplicating batch keys in order.
     let mut list = vec![1u32, 2, 3, 4, 5];
     assert_eq!(
         apply_multi_reorder(
@@ -1766,7 +1745,6 @@ fn apply_multi_reorder_and_multi_group_reorder_handle_batches_atomically() {
     );
     assert_eq!(list, vec![2, 4, 1, 3, 5]);
 
-    // Same-list batch After.
     assert_eq!(
         apply_multi_reorder(
             &mut list,
@@ -1776,7 +1754,6 @@ fn apply_multi_reorder_and_multi_group_reorder_handle_batches_atomically() {
     );
     assert_eq!(list, vec![2, 1, 3, 4, 5]);
 
-    // Same-list batch On inserts contiguously before `over`.
     assert_eq!(
         apply_multi_reorder(
             &mut list,
@@ -1786,7 +1763,6 @@ fn apply_multi_reorder_and_multi_group_reorder_handle_batches_atomically() {
     );
     assert_eq!(list, vec![2, 4, 1, 3, 5]);
 
-    // Already-in-place -> NoOp.
     assert_eq!(
         apply_multi_reorder(
             &mut list,
@@ -1795,7 +1771,6 @@ fn apply_multi_reorder_and_multi_group_reorder_handle_batches_atomically() {
         ReorderOutcome::NoOp
     );
 
-    // Target inside batch -> NoOp untouched.
     let snapshot = list.clone();
     assert_eq!(
         apply_multi_reorder(
@@ -1806,7 +1781,6 @@ fn apply_multi_reorder_and_multi_group_reorder_handle_batches_atomically() {
     );
     assert_eq!(list, snapshot);
 
-    // Missing target -> MissingTarget untouched.
     assert_eq!(
         apply_multi_reorder(
             &mut list,
@@ -1816,7 +1790,6 @@ fn apply_multi_reorder_and_multi_group_reorder_handle_batches_atomically() {
     );
     assert_eq!(list, snapshot);
 
-    // Cross-group on same-list helper -> CrossGroup untouched.
     assert_eq!(
         apply_multi_reorder(
             &mut list,
@@ -1826,7 +1799,6 @@ fn apply_multi_reorder_and_multi_group_reorder_handle_batches_atomically() {
     );
     assert_eq!(list, snapshot);
 
-    // Non-Clone struct support with apply_multi_reorder_by and apply_multi_group_reorder_by.
     #[derive(Debug, PartialEq, Eq)]
     struct Item(u32);
     let mut owned = vec![Item(1), Item(2), Item(3), Item(4)];
@@ -1840,9 +1812,7 @@ fn apply_multi_reorder_and_multi_group_reorder_handle_batches_atomically() {
     );
     assert_eq!(owned, vec![Item(3), Item(4), Item(1), Item(2)]);
 
-    // Multi-group batch moves: same-group, cross-group, mixed-group selection, new group Append, atomic errors.
     let mut groups = HashMap::from([(g1, vec![1u32, 2, 3]), (g2, vec![4, 5])]);
-    // Mixed-group selection [1 (from g1), 5 (from g2)] moved After(4) in g2.
     assert_eq!(
         apply_multi_group_reorder(
             &mut groups,
@@ -1853,7 +1823,6 @@ fn apply_multi_reorder_and_multi_group_reorder_handle_batches_atomically() {
     assert_eq!(groups[&g1], vec![2, 3]);
     assert_eq!(groups[&g2], vec![4, 1, 5]);
 
-    // Missing target leaves all groups completely untouched (atomic).
     let before_err = groups.clone();
     assert_eq!(
         apply_multi_group_reorder(
@@ -1864,7 +1833,6 @@ fn apply_multi_reorder_and_multi_group_reorder_handle_batches_atomically() {
     );
     assert_eq!(groups, before_err);
 
-    // Target inside batch -> NoOp untouched.
     assert_eq!(
         apply_multi_group_reorder(
             &mut groups,
@@ -1874,7 +1842,6 @@ fn apply_multi_reorder_and_multi_group_reorder_handle_batches_atomically() {
     );
     assert_eq!(groups, before_err);
 
-    // Append batch into missing g3 creates g3.
     assert_eq!(
         apply_multi_group_reorder(
             &mut groups,
@@ -1886,7 +1853,6 @@ fn apply_multi_reorder_and_multi_group_reorder_handle_batches_atomically() {
     assert_eq!(groups[&g2], vec![4, 5]);
     assert_eq!(groups[&g3], vec![2, 1]);
 
-    // Struct variant `apply_multi_group_reorder_by` (non-Clone).
     let mut struct_groups = HashMap::from([
         (g1, vec![Item(10), Item(20), Item(30)]),
         (g2, vec![Item(40), Item(50)]),

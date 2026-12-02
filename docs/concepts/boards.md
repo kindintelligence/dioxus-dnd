@@ -81,7 +81,7 @@ fn Board() -> Element {
   nested `SortableItem`. Include `p.group == col` so full columns still allow internal reordering.
 - **Zero-reflow gap indicators:** Style `[data-sortable-item][data-edge="top"]::before` and
   `[data-sortable-item][data-edge="bottom"]::after` with `position: absolute; z-index: 20;` inside
-  the gap between cards, and suppress lines on the active card with `:not([data-dragging="true"])`.
+  the gap between cards, and suppress lines on the active card with `:not([data-dragging])`.
 - **Handles:** Pass `activation: ActivationPolicy::handle(ActivationConstraint::Distance(4.0))` on
   `SortableGroup` and render `SortableHandle` inside each card.
 - **Ghost & settle:** Render `SortableOverlay::<K> { settle: SettleConfig::default(), render }` -

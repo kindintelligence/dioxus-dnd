@@ -173,7 +173,6 @@ mod tests {
             "DndProvider with on_event: None must not subscribe to monitor"
         );
 
-        // Toggle on_event to Some and verify dynamic subscription + all lifecycle events.
         subscribe.set(true);
         dom.mark_dirty(ScopeId::APP);
         flush_effects(&mut dom);
@@ -217,7 +216,6 @@ mod tests {
         );
         drop(captured);
 
-        // Toggle back to None and verify unsubscribe restores zero-overhead state.
         subscribe.set(false);
         dom.mark_dirty(ScopeId::APP);
         flush_effects(&mut dom);

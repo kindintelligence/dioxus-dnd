@@ -51,6 +51,20 @@ AutoScroll {
 - **Screen-reader position:** Forward `aria-setsize` and `aria-posinset` alongside `label` and
   `role: "list"` / `role: "listitem"` ([Accessibility](accessibility.md)).
 
+## Virtualized sortable lists
+
+To reorder rows inside a windowed list rather than only dropping onto them, pair `SortableProvider`
+and `SortableGroup` with `SortableItem`:
+
+- **Full-list `position`:** Pass the row's index in the full backing `Vec` (`position: ix`, not
+  `ix - first`) and key by stable item identity (`key: "{item.id}"`) so `ReorderEvent` resolves
+  exact before/after placements across slices.
+- **Ghost survival across slices:** Mount `SortableOverlay<K>` at the provider level. `SortableItem`
+  drags stay live in `DndContext` even if auto-scroll moves the origin slice off-screen and unmounts
+  the source row (`CancelReason::SourceUnmounted` fires only if a gesture was still unpromoted).
+- **Late-measured `live_preview`:** When `SortableGroup { live_preview: true }` scrolls mid-drag,
+  newly mounted `SortableItem`s measure on mount and automatically backfill into layout projection.
+
 ## Gotchas
 
 - **Keyboard drags reach mounted rows only:** Scroll the target slice into view before picking up.

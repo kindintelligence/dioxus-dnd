@@ -249,7 +249,7 @@ assert!(matches!(fx, GestureEffect::Begin { .. }));
 | Type | Details |
 |---|---|
 | `DndPayload` | Blanket marker trait for `T: Clone + PartialEq + 'static` with actionable compiler diagnostics. |
-| `ElementTag` | Non-exhaustive semantic HTML tag enum (`Div` default, `Span`, `Li`, `Ul`, `Ol`, `Tr`, `Tbody`, `Td`, `Section`, `Article`, `Aside`, `Main`, `Nav`, `Header`, `Footer`) used by `as_tag` / `item_tag`. |
+| `ElementTag` | Non-exhaustive semantic HTML tag enum (`Div` default, `Span`, `Li`, `Ul`, `Ol`, `Table`, `Thead`, `Tbody`, `Tfoot`, `Tr`, `Th`, `Td`, `Section`, `Article`, `Aside`, `Main`, `Nav`, `Header`, `Footer`) used by `as_tag` / `item_tag`. |
 | `ZoneId` | Opaque drop zone id with private inner `u64`: `ZoneId::new(u32)` / `From<u32>` / `try_new(u64)` enforce `< 2^32`; `ZoneId::auto()` starts at `2^32` (use via `use_zone_id` / `use_hook`); helpers `as_u64()` and `is_auto()`. |
 | `DragId` | Opaque draggable id with private inner `u64`: `DragId::new(u32)` / `From<u32>` / `try_new(u64)` enforce `< 2^32`; `DragId::auto()` shares the `2^32+` sequence; helpers `as_u64()` and `is_auto()`. |
 | `DragSessionId` | Opaque fresh id per tracked gesture (`as_u64()`) for once-only completion. |

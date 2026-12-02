@@ -47,6 +47,10 @@ enum Route {
         PodcastQueuePage {},
         #[route("/sprint-board")]
         SprintBoardPage {},
+        #[route("/data-table")]
+        DataTablePage {},
+        #[route("/roster")]
+        RosterPage {},
         #[route("/project-files")]
         ProjectFilesPage {},
         #[route("/workflow")]
@@ -102,14 +106,14 @@ fn nav() -> Vec<(&'static str, Vec<NavItem>)> {
                 },
                 NavItem {
                     title: "Standup",
-                    primitive: "BridgeDropZone",
-                    blurb: "One drop target bridged across two payload types.",
+                    primitive: "bridge_drop_zone!",
+                    blurb: "Bridge two or three independent DndProvider worlds with bridge_drop_zone! and BridgeDropZone.",
                     route: Route::StandupPage {},
                 },
                 NavItem {
                     title: "Itinerary",
-                    primitive: "EdgeSet",
-                    blurb: "Closest-edge insertion indicators on drop zones.",
+                    primitive: "EdgeSet · Headless",
+                    blurb: "Closest-edge insertion lines on zero-wrapper <li> items via use_draggable_attrs and use_drop_zone_attrs.",
                     route: Route::ItineraryPage {},
                 },
                 NavItem {
@@ -154,20 +158,32 @@ fn nav() -> Vec<(&'static str, Vec<NavItem>)> {
             vec![
                 NavItem {
                     title: "Sprint board",
-                    primitive: "SortableGroup",
-                    blurb: "Multi-column kanban with WIP limits and gap insertion lines.",
+                    primitive: "SortableCollection",
+                    blurb: "Multi-column kanban with SortableCollection, SortableLiveRegion, WIP limits, live shift, and batch moves.",
                     route: Route::SprintBoardPage {},
                 },
                 NavItem {
+                    title: "Data table",
+                    primitive: "ElementTag::Tr",
+                    blurb: "Semantic HTML table with SortableGroup, SortableItem, reorderable columns, and multi-select rows.",
+                    route: Route::DataTablePage {},
+                },
+                NavItem {
+                    title: "Shift roster",
+                    primitive: "accepts_query",
+                    blurb: "Seven-day shift calendar with copy-from-bench staffing, move/Alt-copy rescheduling, capacity caps, and snapshot ghosts.",
+                    route: Route::RosterPage {},
+                },
+                NavItem {
                     title: "Project files",
-                    primitive: "TreeNodeTarget",
-                    blurb: "Before/into/after tree reparenting with cycle guard.",
+                    primitive: "TreeNodeTarget · RTL",
+                    blurb: "Before/into/after tree reparenting with Direction::Rtl outdent mirroring and cycle guard.",
                     route: Route::ProjectFilesPage {},
                 },
                 NavItem {
                     title: "Workflow",
                     primitive: "CanvasDropZone",
-                    blurb: "Node-graph workflow canvas with zoom viewport, live wires, and palette drops.",
+                    blurb: "Node-graph workflow canvas with zoom viewport, use_dnd_model state, live wires, and palette drops.",
                     route: Route::WorkflowBuilderPage {},
                 },
                 NavItem {
@@ -205,7 +221,7 @@ fn nav() -> Vec<(&'static str, Vec<NavItem>)> {
                 NavItem {
                     title: "Inspector",
                     primitive: "DndDebugOverlay",
-                    blurb: "Collision strategies, hover retention, debug overlay, and monitor.",
+                    blurb: "Built-in and custom CollisionDetector::Fn policies, hover retention, debug overlay, and on_event stream.",
                     route: Route::InspectorPage {},
                 },
             ],
@@ -221,6 +237,7 @@ const TAILWIND_CSS: &str = include_str!("tailwind.css");
 
 #[component]
 fn App() -> Element {
+    provide_workflow_model();
     rsx! {
         style { {TAILWIND_CSS} }
         style { {BASE_CSS} }
@@ -449,6 +466,7 @@ fn Sidebar(mut open: Signal<bool>) -> Element {
                     q.is_empty()
                         || item.title.to_lowercase().contains(&q)
                         || item.primitive.to_lowercase().contains(&q)
+                        || item.blurb.to_lowercase().contains(&q)
                         || group.to_lowercase().contains(&q)
                 })
                 .collect();
@@ -534,65 +552,135 @@ struct Chip {
 }
 
 const HERO_BOARD: ZoneId = ZoneId::new(4200);
-const HERO_BOUNDS: Bounds = Bounds {
-    width: 348.0,
-    height: 296.0,
-};
+const HERO_DEFAULT_W: f64 = 480.0;
+const HERO_HEIGHT: f64 = 296.0;
 
-fn initial_hero_chips() -> Vec<Chip> {
-    vec![
-        Chip {
-            id: 1,
-            label: "Draggable",
-            x: 48.0,
-            y: 44.0,
-            dot: "bg-blue-500",
-        },
-        Chip {
-            id: 2,
-            label: "SortableList",
-            x: 72.0,
-            y: 148.0,
-            dot: "bg-emerald-500",
-        },
-        Chip {
-            id: 3,
-            label: "SortableGroup",
-            x: 272.0,
-            y: 38.0,
-            dot: "bg-violet-500",
-        },
-        Chip {
-            id: 4,
-            label: "TreeNodeTarget",
-            x: 268.0,
-            y: 250.0,
-            dot: "bg-amber-500",
-        },
-        Chip {
-            id: 5,
-            label: "FlipItem",
-            x: 304.0,
-            y: 146.0,
-            dot: "bg-rose-500",
-        },
-        Chip {
-            id: 6,
-            label: "FileDropZone",
-            x: 48.0,
-            y: 252.0,
-            dot: "bg-sky-500",
-        },
-    ]
+fn hero_bounds_for(stage_w: f64) -> Bounds {
+    Bounds {
+        width: (stage_w - 140.0).max(160.0),
+        height: HERO_HEIGHT,
+    }
+}
+
+fn initial_hero_chips(stage_w: f64) -> Vec<Chip> {
+    if stage_w < 440.0 {
+        let right = |est_w: f64| (stage_w - est_w - 16.0).max(12.0);
+        vec![
+            Chip {
+                id: 1,
+                label: "Draggable",
+                x: 16.0,
+                y: 36.0,
+                dot: "bg-blue-500",
+            },
+            Chip {
+                id: 2,
+                label: "SortableList",
+                x: 16.0,
+                y: 142.0,
+                dot: "bg-emerald-500",
+            },
+            Chip {
+                id: 3,
+                label: "SortableGroup",
+                x: right(152.0),
+                y: 36.0,
+                dot: "bg-violet-500",
+            },
+            Chip {
+                id: 4,
+                label: "TreeNodeTarget",
+                x: right(160.0),
+                y: 248.0,
+                dot: "bg-amber-500",
+            },
+            Chip {
+                id: 5,
+                label: "FlipItem",
+                x: right(116.0),
+                y: 142.0,
+                dot: "bg-rose-500",
+            },
+            Chip {
+                id: 6,
+                label: "FileDropZone",
+                x: 16.0,
+                y: 248.0,
+                dot: "bg-sky-500",
+            },
+        ]
+    } else {
+        vec![
+            Chip {
+                id: 1,
+                label: "Draggable",
+                x: 48.0,
+                y: 44.0,
+                dot: "bg-blue-500",
+            },
+            Chip {
+                id: 2,
+                label: "SortableList",
+                x: 72.0,
+                y: 148.0,
+                dot: "bg-emerald-500",
+            },
+            Chip {
+                id: 3,
+                label: "SortableGroup",
+                x: 272.0,
+                y: 38.0,
+                dot: "bg-violet-500",
+            },
+            Chip {
+                id: 4,
+                label: "TreeNodeTarget",
+                x: 268.0,
+                y: 250.0,
+                dot: "bg-amber-500",
+            },
+            Chip {
+                id: 5,
+                label: "FlipItem",
+                x: 304.0,
+                y: 146.0,
+                dot: "bg-rose-500",
+            },
+            Chip {
+                id: 6,
+                label: "FileDropZone",
+                x: 48.0,
+                y: 252.0,
+                dot: "bg-sky-500",
+            },
+        ]
+    }
 }
 
 #[component]
 fn HeroPlayground() -> Element {
-    let mut chips = use_signal(initial_hero_chips);
+    let mut stage_w = use_signal(|| HERO_DEFAULT_W);
+    let mut chips = use_signal(|| initial_hero_chips(HERO_DEFAULT_W));
     let mut moved = use_signal(|| false);
+    let bounds = hero_bounds_for(stage_w());
 
     rsx! {
-        div { class: "w-full overflow-hidden rounded-xl border border-zinc-200/90 bg-white text-left shadow-[0_6px_24px_-8px_rgba(9,9,11,0.08)] dark:border-zinc-800/90 dark:bg-[#0D0D10] dark:shadow-[0_24px_56px_-22px_rgba(0,0,0,0.85)]",
+        div {
+            class: "w-full overflow-hidden rounded-xl border border-zinc-200/90 bg-white text-left shadow-[0_6px_24px_-8px_rgba(9,9,11,0.08)] dark:border-zinc-800/90 dark:bg-[#0D0D10] dark:shadow-[0_24px_56px_-22px_rgba(0,0,0,0.85)]",
+            onmounted: move |evt| {
+                let data = evt.data();
+                spawn(async move {
+                    if let Ok(r) = data.get_client_rect().await {
+                        let w = Rect::from(r).width;
+                        if w > 0.0 {
+                            stage_w.set(w);
+                            if !moved() {
+                                chips.set(initial_hero_chips(w));
+                            }
+                        }
+                    }
+                });
+            },
             div { class: "flex h-10 items-center justify-between border-b border-zinc-200/55 bg-zinc-50/70 px-3.5 dark:border-zinc-800/45 dark:bg-[#111114]",
                 div { class: "flex items-center gap-2",
                     svg {
@@ -616,7 +704,7 @@ fn HeroPlayground() -> Element {
                         button {
                             r#type: "button",
                             onclick: move |_| {
-                                chips.set(initial_hero_chips());
+                                chips.set(initial_hero_chips(stage_w()));
                                 moved.set(false);
                             },
                             class: "rounded px-1.5 py-0.5 text-[11px] font-medium text-zinc-500 transition hover:bg-zinc-950/[0.05] hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-100",
@@ -633,7 +721,7 @@ fn HeroPlayground() -> Element {
                 LiveRegion::<Chip> {}
                 CanvasDropZone::<Chip> {
                     id: HERO_BOARD,
-                    bounds: HERO_BOUNDS,
+                    bounds,
                     label: "Hero playground",
                     on_drop: move |d: CanvasDrop<Chip>| {
                         let mut list = chips.write();
@@ -646,7 +734,7 @@ fn HeroPlayground() -> Element {
                         }
                     },
                     class: "dnd-workflow-grid relative h-[340px] overflow-hidden transition data-over:bg-zinc-100/40 dark:data-over:bg-zinc-900/30",
-                    HeroChips { chips }
+                    HeroChips { chips, bounds }
                 }
             }
         }
@@ -654,14 +742,14 @@ fn HeroPlayground() -> Element {
 }
 
 #[component]
-fn HeroChips(chips: Signal<Vec<Chip>>) -> Element {
+fn HeroChips(chips: Signal<Vec<Chip>>, bounds: Bounds) -> Element {
     let dnd = use_dnd::<Chip>();
     let registry = use_zone_registry::<Chip>();
     let active_drag: Option<(u32, Point)> = if dnd.dragging() && dnd.mode().is_pointer() {
         dnd.payload().and_then(|p| {
             registry.cached_rect(HERO_BOARD).map(|rect| {
                 let pointer = client_to_canvas(dnd.pointer(), rect);
-                let pos = canvas_position(pointer, dnd.grab(), None, Some(HERO_BOUNDS));
+                let pos = canvas_position(pointer, dnd.grab(), None, Some(bounds));
                 (p.id, pos)
             })
         })

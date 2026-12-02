@@ -540,43 +540,33 @@ fn MusicLibraryDemo() -> Element {
             DragOverlay::<MusicDrag> {
                 match_source: true,
                 class: "pointer-events-none",
-                MusicDragGhost {}
-            }
-        }
-    }
-}
-
-#[component]
-fn MusicDragGhost() -> Element {
-    let dnd = use_dnd::<MusicDrag>();
-    rsx! {
-        if let Some(payload) = dnd.payload() {
-            match payload {
-                MusicDrag::Folder {
-                    name,
-                    subtitle,
-                    tracks,
-                    ..
-                } => rsx! {
-                    div { class: "flex h-full w-full flex-col overflow-hidden rounded-xl border border-zinc-300 bg-white shadow-[0_22px_48px_-12px_rgba(9,9,11,0.24),0_4px_12px_rgba(9,9,11,0.08)] dark:border-zinc-700 dark:bg-[#141418] dark:shadow-[0_24px_56px_-12px_rgba(0,0,0,0.88)]",
-                        FolderHeaderFace { name, subtitle, count: tracks.len() }
-                        div { class: "divide-y divide-zinc-100/90 dark:divide-zinc-800/75",
-                            for track in tracks {
-                                div {
-                                    key: "{track.id}",
-                                    class: "px-3.5 py-2.5",
-                                    TrackRowFace { track }
+                render: move |payload: MusicDrag| match payload {
+                    MusicDrag::Folder {
+                        name,
+                        subtitle,
+                        tracks,
+                        ..
+                    } => rsx! {
+                        div { class: "flex h-full w-full flex-col overflow-hidden rounded-xl border border-zinc-300 bg-white shadow-[0_22px_48px_-12px_rgba(9,9,11,0.24),0_4px_12px_rgba(9,9,11,0.08)] dark:border-zinc-700 dark:bg-[#141418] dark:shadow-[0_24px_56px_-12px_rgba(0,0,0,0.88)]",
+                            FolderHeaderFace { name, subtitle, count: tracks.len() }
+                            div { class: "divide-y divide-zinc-100/90 dark:divide-zinc-800/75",
+                                for track in tracks {
+                                    div {
+                                        key: "{track.id}",
+                                        class: "px-3.5 py-2.5",
+                                        TrackRowFace { track }
+                                    }
                                 }
                             }
                         }
-                    }
-                },
-                MusicDrag::Track { track, .. } => rsx! {
-                    div { class: "flex h-full w-full items-center rounded-lg border border-zinc-300 bg-white px-3.5 py-2.5 shadow-[0_14px_34px_-8px_rgba(9,9,11,0.22),0_2px_8px_rgba(9,9,11,0.08)] dark:border-zinc-700 dark:bg-[#16161A] dark:shadow-[0_18px_40px_-8px_rgba(0,0,0,0.85)]",
-                        div { class: "w-full",
-                            TrackRowFace { track }
+                    },
+                    MusicDrag::Track { track, .. } => rsx! {
+                        div { class: "flex h-full w-full items-center rounded-lg border border-zinc-300 bg-white px-3.5 py-2.5 shadow-[0_14px_34px_-8px_rgba(9,9,11,0.22),0_2px_8px_rgba(9,9,11,0.08)] dark:border-zinc-700 dark:bg-[#16161A] dark:shadow-[0_18px_40px_-8px_rgba(0,0,0,0.85)]",
+                            div { class: "w-full",
+                                TrackRowFace { track }
+                            }
                         }
-                    }
+                    },
                 },
             }
         }

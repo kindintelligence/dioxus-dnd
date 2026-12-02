@@ -1,4 +1,4 @@
-//! Multi-window desktop drags (TODO 3.5): a board window and N tear-off
+//! Multi-window desktop drags: a board window and N tear-off
 //! tray windows sharing one `DndWorld<Card>` - drag cards between any
 //! windows, with the ghost handing off between windows mid-drag.
 //!
@@ -236,8 +236,12 @@ fn Chrome(header: Element, children: Element) -> Element {
                 header { {header} }
                 {children}
             }
-            DragOverlay::<Card> { match_source: true, class: "ghost",
-                CardGhost {}
+            DragOverlay::<Card> {
+                match_source: true,
+                class: "ghost",
+                render: move |card: Card| rsx! {
+                    div { class: "card", "{card.label}" }
+                },
             }
             LiveRegion::<Card> {}
         }
@@ -254,17 +258,6 @@ fn WorldStatus(world: DndWorld<Card>) -> Element {
             "{windows_joined} window(s) joined - cross-window "
             if cross { "on" } else { "off (no geometry: Wayland?)" }
         }
-    }
-}
-
-/// The ghost mirrors whatever card is in flight - in whichever window is
-/// presenting it this frame.
-#[component]
-fn CardGhost() -> Element {
-    let dnd = use_dnd::<Card>();
-    let label = dnd.payload().map(|c| c.label).unwrap_or_default();
-    rsx! {
-        div { class: "card", "{label}" }
     }
 }
 

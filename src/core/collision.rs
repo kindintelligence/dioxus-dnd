@@ -918,8 +918,6 @@ mod tests {
         assert_eq!(pointer_ranked[0].zone, ZoneId::new(1));
         assert_eq!(pointer_ranked[1].zone, ZoneId::new(2));
 
-        // Even when the canvas has a much larger intersection area and later order,
-        // the higher-priority floating dock wins.
         let rect_ranked = rank_collisions(
             CollisionDetector::BuiltIn(CollisionStrategy::RectIntersection),
             CollisionRequest::new(Point::new(90.0, 90.0), (), vec![dock, canvas])
@@ -954,8 +952,7 @@ mod tests {
         ]);
         let target = ZoneCandidate::new(ZoneId::new(1), Rect::new(100.0, 0.0, 80.0, 80.0), 0);
 
-        // Pointer is outside `target`, so PointerWithin misses, but active_rect overlaps
-        // `target`, so FirstMatch falls back to RectIntersection.
+        // Pointer (90, 40) misses target; active_rect overlaps it via RectIntersection.
         let ranked = rank_collisions(
             policy.collision.clone(),
             CollisionRequest::new(Point::new(90.0, 40.0), (), vec![target])
@@ -964,7 +961,6 @@ mod tests {
         assert_eq!(ranked.len(), 1);
         assert_eq!(ranked[0].zone, ZoneId::new(1));
 
-        // When PointerWithin matches, earlier strategy wins immediately.
         let inside = ZoneCandidate::new(ZoneId::new(2), Rect::new(0.0, 0.0, 60.0, 60.0), 1);
         let ranked_inside = rank_collisions(
             policy.collision,
@@ -984,8 +980,7 @@ mod tests {
         let zone_a = ZoneCandidate::new(ZoneId::new(1), Rect::new(0.0, 0.0, 100.0, 100.0), 0);
         let zone_b = ZoneCandidate::new(ZoneId::new(2), Rect::new(120.0, 0.0, 100.0, 100.0), 1);
 
-        // Pointer at (108, 50) is 8px from A (within 48px recovery), while
-        // active_rect strictly overlaps B -> strategy 2 exact hit wins over strategy 1 recovery.
+        // Pointer is 8px outside A, while active_rect overlaps B: exact hit on B beats A recovery.
         let exact_wins = rank_collisions(
             policy.collision.clone(),
             CollisionRequest::new(Point::new(108.0, 50.0), (), vec![zone_a, zone_b])
@@ -995,7 +990,6 @@ mod tests {
         assert_eq!(exact_wins.len(), 1);
         assert_eq!(exact_wins[0].zone, ZoneId::new(2));
 
-        // When no strategy has an exact hit, falls back to strategy 1 recovery (A at 8px < B at 12px).
         let recovery_fallback = rank_collisions(
             policy.collision,
             CollisionRequest::new(Point::new(108.0, 50.0), (), vec![zone_a, zone_b])
@@ -1014,7 +1008,6 @@ mod tests {
         let wide_a = ZoneCandidate::new(ZoneId::new(1), Rect::new(0.0, 0.0, 200.0, 100.0), 0);
         let compact_b = ZoneCandidate::new(ZoneId::new(2), Rect::new(100.0, 115.0, 10.0, 10.0), 1);
 
-        // Near miss at (100, 105): ClosestCorners picks compact B (corner dist 10px < ~100px).
         let recovery = rank_collisions(
             detector.clone(),
             CollisionRequest::new(Point::new(100.0, 105.0), (), vec![wide_a, compact_b])
@@ -1022,7 +1015,6 @@ mod tests {
         );
         assert_eq!(recovery[0].zone, ZoneId::new(2));
 
-        // Exact hit inside A still wins via PointerWithin in Pass 1.
         let exact = rank_collisions(
             detector,
             CollisionRequest::new(Point::new(100.0, 50.0), (), vec![wide_a, compact_b])

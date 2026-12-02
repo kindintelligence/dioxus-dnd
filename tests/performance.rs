@@ -1173,10 +1173,6 @@ fn sortable_list_64_items_deterministic_boundaries_and_direction_reversal() {
     assert_eq!(*sorts.borrow(), vec![SortEvent::new(0, 9)]);
 }
 
-// =========================================================================
-// Wave 6A-1 — Performance, Reactivity & Scaling Regression Suite
-// =========================================================================
-
 fn has_pending_work(dom: &mut VirtualDom) -> bool {
     use std::future::Future;
     use std::pin::Pin;
@@ -1392,7 +1388,6 @@ fn drag_overlay_non_presenting_world_windows_do_not_rerender_on_pointer_moves() 
         windows[0].key
     });
 
-    // Start a pointer drag in Window A with a measured source rect.
     dom_a.in_runtime(|| {
         let mut ctx = world.context();
         ctx.start(
@@ -1422,7 +1417,6 @@ fn drag_overlay_non_presenting_world_windows_do_not_rerender_on_pointer_moves() 
     render_b.set(0);
     render_c.set(0);
 
-    // 30 pointer moves inside Window A must never wake Window B or Window C.
     for x in 51..=80 {
         dom_a.in_runtime(|| {
             world.track_global(GlobalPoint::new(f64::from(x), 50.0));
@@ -1441,7 +1435,6 @@ fn drag_overlay_non_presenting_world_windows_do_not_rerender_on_pointer_moves() 
     assert_eq!(render_b.get(), 0);
     assert_eq!(render_c.get(), 0);
 
-    // Cross into Window B -> Window B presents; subsequent moves inside B must not wake A or C.
     dom_a.in_runtime(|| {
         world.track_global(GlobalPoint::new(550.0, 50.0));
     });
@@ -1547,7 +1540,6 @@ fn sortable_group_live_preview_intra_slot_and_slot_crossing_minimize_work() {
         item_zones.push(zid);
     }
 
-    // Pick up item 0 and hover item 20's top half (`Before(20)`).
     sim.pick_up(&dom, SortablePayload::new(GROUP, keys[0].clone(), 0));
     rerender(&mut dom);
     sim.move_to(&dom, Point::new(100.0, 20.0 * ROW_H + 5.0));
@@ -1555,7 +1547,6 @@ fn sortable_group_live_preview_intra_slot_and_slot_crossing_minimize_work() {
     assert_eq!(sim.over(&dom), Some(item_zones[20]));
     assert!(!has_pending_work(&mut dom));
 
-    // Phase 1: 20 1px intra-slot moves staying within `Before(20)`.
     key_clones.set(0);
     let mut intra_muts = CountingMutations::default();
     let intra_ys: Vec<f64> = (806..=815)
@@ -1582,7 +1573,6 @@ fn sortable_group_live_preview_intra_slot_and_slot_crossing_minimize_work() {
         key_clones.get()
     );
 
-    // Phase 2: single slot crossing `Before(20) -> After(20)` (only item 20 shifts).
     let mut cross_muts = CountingMutations::default();
     sim.move_to(&dom, Point::new(100.0, 20.0 * ROW_H + 35.0));
     dom.process_events();
@@ -1644,7 +1634,6 @@ fn sortable_item_grid_swap_does_not_subscribe_to_pointer_moves_or_emit_data_edge
         tile_zones.push(zid);
     }
 
-    // Pick up tile 0 and hover tile 5's center (col 1, row 1 -> [80..160, 80..160]).
     sim.pick_up(&dom, SortablePayload::new(GROUP, 0u32, 0));
     rerender(&mut dom);
     sim.move_to(&dom, Point::new(120.0, 120.0));
@@ -1669,7 +1658,6 @@ fn sortable_item_grid_swap_does_not_subscribe_to_pointer_moves_or_emit_data_edge
         "GridSwap tile 5 must NOT emit data-edge: {tile_5_tag}"
     );
 
-    // 20 1px intra-tile moves must schedule 0 reactive work.
     for dx in 1..=20 {
         sim.move_to(&dom, Point::new(110.0 + f64::from(dx), 120.0));
         assert!(
@@ -1688,7 +1676,6 @@ fn sortable_select_all_and_unselected_sibling_mutation_avoid_cubic_batch_recompu
     const GROUP_A: SortableGroupId = SortableGroupId::new(30);
     const GROUP_B: SortableGroupId = SortableGroupId::new(31);
 
-    // Part A: Select All over N = 64 items avoids O(N^3) batch recomputation.
     {
         const N: usize = 64;
 
@@ -1768,7 +1755,6 @@ fn sortable_select_all_and_unselected_sibling_mutation_avoid_cubic_batch_recompu
         );
     }
 
-    // Part B: Mounting/unmounting an unselected sibling must not re-render selected items.
     {
         const BASE: usize = 32;
 
@@ -1880,7 +1866,6 @@ fn sortable_select_all_and_unselected_sibling_mutation_avoid_cubic_batch_recompu
         flush_until_settled(&mut dom, 6);
         assert!(!has_pending_work(&mut dom));
 
-        // Mount an unselected 33rd item via sibling component; selected items [1, 2] must not re-render.
         per_key[1].set(0);
         per_key[2].set(0);
         dom.in_runtime(|| show.set(true));
@@ -1896,7 +1881,6 @@ fn sortable_select_all_and_unselected_sibling_mutation_avoid_cubic_batch_recompu
             "selected item 2 must not re-render when unselected sibling mounts"
         );
 
-        // Unmount the 33rd item; selected items [1, 2] must still not re-render.
         per_key[1].set(0);
         per_key[2].set(0);
         dom.in_runtime(|| show.set(false));
@@ -2005,7 +1989,6 @@ fn apply_tree_drop_scales_linearly_over_1000_node_deep_tree() {
             );
         };
 
-    // Drop 1: `Into` deep node 180.
     let branch_1 = &movable_branches[0];
     let ev_into = TreeDropEvent::new(branch_1[0], NodeId(180), DropIntent::Into);
     let out_into = apply_tree_drop(
@@ -2029,7 +2012,6 @@ fn apply_tree_drop_scales_linearly_over_1000_node_deep_tree() {
     let pos_second_root = nodes.iter().position(|n| n.id == second_root).unwrap();
     assert!(pos_180 < pos_b1 && pos_b1 < pos_second_root);
 
-    // Drop 2: `After` deep node 195 (becomes sibling of 195 under NodeId(194)).
     let branch_2 = &movable_branches[1];
     let ev_after = TreeDropEvent::new(branch_2[0], NodeId(195), DropIntent::After);
     let out_after = apply_tree_drop(
@@ -2055,8 +2037,7 @@ fn apply_tree_drop_scales_linearly_over_1000_node_deep_tree() {
         "After 195 must land after 195's deep subtree"
     );
 
-    // Drop 3: Outdent `After` node 200 (depth 199) with `target_depth: Some(2)`.
-    // Ancestor at depth 2 is NodeId(3), whose parent is NodeId(2).
+    // Ancestor of 200 at depth 2 is NodeId(3) under parent NodeId(2).
     let branch_3 = &movable_branches[2];
     let ev_outdent =
         TreeDropEvent::new(branch_3[0], NodeId(200), DropIntent::After).with_target_depth(Some(2));
@@ -2094,7 +2075,6 @@ fn apply_tree_drop_scales_linearly_over_1000_node_deep_tree() {
 
 #[test]
 fn apply_multi_reorder_and_multi_group_reorder_scale_without_cubic_scans() {
-    // Part A: N = 1,000 items, S = 250 selected keys, DropPlacement::Before.
     {
         const GROUP: SortableGroupId = SortableGroupId::new(40);
         const N: u32 = 1_000;
@@ -2135,7 +2115,6 @@ fn apply_multi_reorder_and_multi_group_reorder_scale_without_cubic_scans() {
         );
     }
 
-    // Part B: 4 groups x 250 non-Clone records (N_total = 1,000), S = 200 selected across groups.
     {
         struct Record {
             key: PerfKey,
@@ -2189,7 +2168,6 @@ fn apply_multi_reorder_and_multi_group_reorder_scale_without_cubic_scans() {
         });
         assert_eq!(outcome, ReorderOutcome::Applied);
 
-        // Verify exact contents of all 4 groups after cross-group batch move.
         for (g_ix, &gid) in GROUP_IDS.iter().enumerate() {
             let base = g_ix as u32 * PER_GROUP;
             let actual: Vec<u32> = groups[&gid].iter().map(|r| r.key.id).collect();
@@ -2221,7 +2199,6 @@ fn apply_multi_reorder_and_multi_group_reorder_scale_without_cubic_scans() {
 
 #[test]
 fn rejecting_and_accepting_zones_isolate_over_and_rejected_over_subscriptions() {
-    // Subtest A: DropZone + BridgeDropZone isolate `over` vs `rejected_over`.
     {
         #[derive(Clone, Props)]
         struct ZoneIsoProps {
@@ -2342,7 +2319,6 @@ fn rejecting_and_accepting_zones_isolate_over_and_rejected_over_subscriptions() 
         accepts_rej.set(0);
         bridge_ok.set(0);
 
-        // Sweep across 10 rejecting zones: accepting DropZones & BridgeDropZones must not wake.
         for idx in 0..10u32 {
             sim.move_to(&dom, Point::new(f64::from(idx) * 50.0 + 20.0, 120.0));
             rerender(&mut dom);
@@ -2358,14 +2334,12 @@ fn rejecting_and_accepting_zones_isolate_over_and_rejected_over_subscriptions() 
             "accepting BridgeDropZones must never wake on rejected_over changes"
         );
 
-        // Move into empty space to clear rejected_over before sweeping accepting zones.
         sim.move_to(&dom, Point::new(5000.0, 5000.0));
         rerender(&mut dom);
         accepts_ok.set(0);
         accepts_rej.set(0);
         bridge_ok.set(0);
 
-        // Sweep across 10 accepting zones: rejecting DropZones must never subscribe to `over`.
         for idx in 0..10u32 {
             sim.move_to(&dom, Point::new(f64::from(idx) * 50.0 + 20.0, 20.0));
             rerender(&mut dom);
@@ -2379,7 +2353,6 @@ fn rejecting_and_accepting_zones_isolate_over_and_rejected_over_subscriptions() 
         sim.cancel(&dom);
     }
 
-    // Subtest B: TreeNodeTarget isolates rejected_over and skips horizontal intra-band moves.
     {
         const NODES: usize = 40;
         const ROW_H: f64 = 40.0;
@@ -2446,14 +2419,12 @@ fn rejecting_and_accepting_zones_isolate_over_and_rejected_over_subscriptions() 
             zones.push(zid);
         }
 
-        // Payload 1 is rejected by node 1 and accepted by nodes 2..=40.
         sim.pick_up(&dom, 1u32);
         flush_until_settled(&mut dom, 6);
         for c in counts.iter() {
             c.set(0);
         }
 
-        // Hover rejecting node 1, then move into empty space.
         sim.move_to(&dom, Point::new(100.0, 20.0));
         rerender(&mut dom);
         sim.move_to(&dom, Point::new(5000.0, 5000.0));
@@ -2465,7 +2436,6 @@ fn rejecting_and_accepting_zones_isolate_over_and_rejected_over_subscriptions() 
             "accepting TreeNodeTarget nodes 2..=40 must not run accepts when node 1 toggles rejected_over"
         );
 
-        // Hover node 10's middle band (`Into`), flush, then sweep 15 horizontal 1px moves (`indent_width: None`).
         sim.move_to(&dom, Point::new(50.0, 9.0 * ROW_H + 20.0));
         flush_until_settled(&mut dom, 6);
         assert_eq!(sim.over(&dom), Some(zones[9]));
@@ -2481,7 +2451,6 @@ fn rejecting_and_accepting_zones_isolate_over_and_rejected_over_subscriptions() 
         sim.cancel(&dom);
     }
 
-    // Subtest C: Cross-window check proving accepting TreeNodeTargets never subscribe to rejected_over.
     {
         #[derive(Clone, Props)]
         struct WorldSlotProps {
@@ -2569,7 +2538,6 @@ fn rejecting_and_accepting_zones_isolate_over_and_rejected_over_subscriptions() 
         flush_until_settled(&mut dom_b, 6);
         assert!(!has_pending_work(&mut dom_b));
 
-        // Hover Window A's rejecting node; Window B's accepting TreeNodeTargets must not wake.
         dom_a.in_runtime(|| {
             world.track_global(GlobalPoint::new(100.0, 20.0));
         });
@@ -2665,7 +2633,6 @@ fn tree_node_target_spring_expand_does_not_double_rerender_expanding_node() {
     sim.pick_up(&dom, 99u32);
     flush_until_settled(&mut dom, 6);
 
-    // Baseline: hover control node 10 (`expand_after: None`) and settle.
     for c in counts.iter() {
         c.set(0);
     }
@@ -2673,7 +2640,6 @@ fn tree_node_target_spring_expand_does_not_double_rerender_expanding_node() {
     flush_until_settled(&mut dom, 10);
     let control_calls = counts[10].get();
 
-    // Move back to empty space and reset counters.
     sim.move_to(&dom, Point::new(5000.0, 5000.0));
     flush_until_settled(&mut dom, 6);
     for c in counts.iter() {
@@ -2681,9 +2647,7 @@ fn tree_node_target_spring_expand_does_not_double_rerender_expanding_node() {
     }
     expanded.borrow_mut().clear();
 
-    // Hover expanding node 5 (`expand_after: Some(Duration::ZERO)`), `Into` band.
     sim.move_to(&dom, Point::new(100.0, 5.0 * ROW_H + 20.0));
-    // Run the initial render and its post-render effect so `on_expand` fires.
     dom.render_immediate(&mut NoOpMutations);
     dom.process_events();
     assert_eq!(
@@ -2692,7 +2656,6 @@ fn tree_node_target_spring_expand_does_not_double_rerender_expanding_node() {
         "on_expand must fire once when hovering node 5's Into band"
     );
 
-    // Measure any additional renders/evaluations after `on_expand` fired.
     let calls_at_expand = counts[5].get();
     let extra_passes = flush_until_settled(&mut dom, 10);
     let extra_calls_after_expand = counts[5].get() - calls_at_expand;
@@ -2713,8 +2676,7 @@ fn tree_node_target_spring_expand_does_not_double_rerender_expanding_node() {
         "non-hovered siblings must have 0 extra evaluations during spring expand"
     );
 
-    // `pending_refresh` must not force 2 extra full TreeNodeTarget re-renders:
-    // at most 1 extra hit-test callback from `RectRefresh::refresh_all()` is allowed.
+    // At most 1 extra hit-test callback from `RectRefresh::refresh_all()` is allowed.
     assert!(
         extra_calls_after_expand <= 1,
         "expanding node 5 suffered extra re-renders after on_expand: \
@@ -2737,7 +2699,6 @@ fn tree_node_target_spring_expand_does_not_double_rerender_expanding_node() {
 
 #[test]
 fn selectable_draggable_and_selection_count_avoid_broadcast_rerenders_and_clones() {
-    // Part A: SelectableDraggable avoids broadcast re-renders on no-op select_only and toggle.
     {
         const COUNT: usize = 40;
 
@@ -2802,7 +2763,6 @@ fn selectable_draggable_and_selection_count_avoid_broadcast_rerenders_and_clones
         flush_until_settled(&mut dom, 6);
         assert!(!has_pending_work(&mut dom));
 
-        // No-op re-select of already-selected item 0 must wake 0 scopes.
         dom.in_runtime(|| sel.select_only(keys[0].clone()));
         assert!(
             !has_pending_work(&mut dom),
@@ -2810,7 +2770,6 @@ fn selectable_draggable_and_selection_count_avoid_broadcast_rerenders_and_clones
         );
         flush_until_settled(&mut dom, 6);
 
-        // Toggling item 1 must not re-render unaffected items 2..40.
         for counter in &per_key {
             counter.set(0);
         }
@@ -2826,7 +2785,6 @@ fn selectable_draggable_and_selection_count_avoid_broadcast_rerenders_and_clones
         );
     }
 
-    // Part B: SelectionCount reads len without cloning the 200-item Vec payload.
     {
         #[derive(Clone, Props)]
         struct CountProps {
@@ -3015,7 +2973,6 @@ fn multiwindow_settle_retarget_does_not_rerender_sibling_sortable_items() {
         windows[0].key
     });
 
-    // Start drag on item 0 and transition into settle on item 0 in Window A.
     dom_a.in_runtime(|| {
         let mut ctx = world.context();
         ctx.start(
@@ -3068,7 +3025,6 @@ fn multiwindow_settle_retarget_does_not_rerender_sibling_sortable_items() {
 
 #[test]
 fn first_match_collision_dedups_rejects_and_skips_distant_callbacks_over_200_zones() {
-    // Part A: 200 DropZones in a 10x20 grid under FirstMatch + recovery_radius(20.0).
     {
         #[derive(Clone, Props)]
         struct GridProps {
@@ -3154,8 +3110,7 @@ fn first_match_collision_dedups_rejects_and_skips_distant_callbacks_over_200_zon
             }
         }
 
-        // Start drag with a 10x10 source rect (default grab (0, 0)) so
-        // `active_rect` extends +10px right and down from the pointer.
+        // 10x10 source rect with grab (0, 0) extends active_rect +10px right and down.
         let mut dnd = dnd_slot.get().expect("dnd captured");
         sim.pick_up(&dom, 7u32);
         dom.in_runtime(|| {
@@ -3163,7 +3118,6 @@ fn first_match_collision_dedups_rejects_and_skips_distant_callbacks_over_200_zon
         });
         rerender(&mut dom);
 
-        // Case 1: Strategy 1 (PointerWithin) hit on accepting even zone (row 0, col 0 -> id 1).
         accepts_calls.set(0);
         query_calls.set(0);
         sim.move_to(&dom, Point::new(20.0, 20.0));
@@ -3171,8 +3125,7 @@ fn first_match_collision_dedups_rejects_and_skips_distant_callbacks_over_200_zon
         assert_eq!(accepts_calls.get(), 1);
         assert_eq!(query_calls.get(), 1);
 
-        // Case 2: Strategy 1 miss (gap x=97) + Strategy 2 (RectIntersection) hit on accepting
-        // even zone (row 0, col 2 -> id 3, [100..140]). Active rect [97..107, 20..30] overlaps only zone 3.
+        // Gap at x=97 misses PointerWithin; active_rect [97..107, 20..30] overlaps zone 3 [100..140].
         accepts_calls.set(0);
         query_calls.set(0);
         sim.move_to(&dom, Point::new(97.0, 20.0));
@@ -3180,8 +3133,6 @@ fn first_match_collision_dedups_rejects_and_skips_distant_callbacks_over_200_zon
         assert_eq!(accepts_calls.get(), 1);
         assert_eq!(query_calls.get(), 1);
 
-        // Case 3: Strategy 1 + 2 hit on rejecting odd zone (row 0, col 1 -> id 2, [50..90]).
-        // Evaluated at most once across all strategies AND `rejected_under_with_cache`.
         accepts_calls.set(0);
         query_calls.set(0);
         sim.move_to(&dom, Point::new(70.0, 20.0));
@@ -3195,7 +3146,6 @@ fn first_match_collision_dedups_rejects_and_skips_distant_callbacks_over_200_zon
         sim.cancel(&dom);
     }
 
-    // Part B: SortableProvider { on_event: None } leaves monitor unsubscribed (0 monitor snapshot clones).
     {
         const GROUP: SortableGroupId = SortableGroupId::new(60);
 
@@ -3269,8 +3219,6 @@ fn first_match_collision_dedups_rejects_and_skips_distant_callbacks_over_200_zon
         );
     }
 
-    // Part C: ReleasePolicy::default() + 200 DropZones with accepts: None, accepts_query: None
-    // must perform 0 payload clones during 30 pointer sweeps.
     {
         fn app() -> Element {
             rsx! {
@@ -3409,7 +3357,6 @@ fn sortable_list_intra_slot_pointer_moves_do_not_rerender_all_rows() {
         dioxus::html::input_data::MouseButton::Primary,
     );
 
-    // Start a real pointer drag on row 0 and move past 8px threshold into row 5 (y in [200, 240]).
     dispatch_pointer(
         &mut dom,
         row_ids[0],
@@ -3454,7 +3401,6 @@ fn sortable_list_intra_slot_pointer_moves_do_not_rerender_all_rows() {
         "drag must hover row 5 before intra-slot sweep, got child: {child_preview}"
     );
 
-    // Dispatch 20 1px intra-slot pointermove events staying within row 5.
     render_calls.set(0);
     let ys: Vec<f64> = (226..=235)
         .chain((225..=234).rev())

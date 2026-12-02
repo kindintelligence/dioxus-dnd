@@ -4352,7 +4352,7 @@ fn grid_merges_user_style_after_layout_default() {
     );
     assert!(
         html.contains(
-            "display: grid; grid-template-columns: repeat(2, 1fr); grid-template-columns: 2fr 1fr;"
+            "display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-columns: 2fr 1fr;"
         ),
         "user tracks must land after the default: {html}"
     );

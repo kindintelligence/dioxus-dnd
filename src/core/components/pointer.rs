@@ -43,6 +43,21 @@ pub(crate) fn CssAnimationTimer(
     // restricted parents (`<tr>`, `<tbody>`, `<ul>`, `<ol>`) never receive invalid
     // `<span>`/`<div>` or bare `<style>` direct children.
     match as_tag.content_model() {
+        TagContentModel::Table => rsx! {
+            tfoot {
+                style: "position: absolute; width: 0; height: 0; border: 0; padding: 0; margin: 0; overflow: hidden;",
+                aria_hidden: true,
+                tr {
+                    td {
+                        style: "position: absolute; width: 0; height: 0; padding: 0; border: 0; overflow: hidden; \
+                                animation: {key_name} {delay_ms}ms linear forwards;",
+                        aria_hidden: true,
+                        onanimationend: move |_| on_fire.call(()),
+                        style { style: "display: none;", "{keyframes}" }
+                    }
+                }
+            }
+        },
         TagContentModel::TableRow => rsx! {
             td {
                 style: "position: absolute; width: 0; height: 0; padding: 0; border: 0; overflow: hidden; \
