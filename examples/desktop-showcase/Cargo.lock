@@ -839,7 +839,7 @@ dependencies = [
 
 [[package]]
 name = "dioxus-dnd"
-version = "4.0.0-alpha.2"
+version = "4.0.0"
 dependencies = [
  "dioxus",
  "dioxus-desktop",

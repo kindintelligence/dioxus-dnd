@@ -1,6 +1,6 @@
 [package]
 name = "dioxus-dnd"
-version = "4.0.0-alpha.2"
+version = "4.0.0"
 edition = "2021"
 rust-version = "1.88"
 description = "Modular, accessible drag-and-drop for Dioxus: sortable lists, kanban boards, trees, grids, file drops, multi-select, touch support and more"

@@ -1,7 +1,6 @@
 # dioxus-dnd documentation
 
-Targets dioxus-dnd `4.0.0-alpha.2` with Dioxus `0.8.0-alpha.1`
-(`cargo add dioxus-dnd@4.0.0-alpha.2`).
+Targets dioxus-dnd `4.0.0` with Dioxus `0.8.0-alpha.1` (`cargo add dioxus-dnd`).
 
 Two paired layers:
 
