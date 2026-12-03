@@ -1,6 +1,6 @@
 # dioxus-dnd
 
-[![Crates.io](https://img.shields.io/crates/v/dioxus-dnd.svg?include_prereleases)](https://crates.io/crates/dioxus-dnd)
+[![Crates.io](https://img.shields.io/crates/v/dioxus-dnd.svg)](https://crates.io/crates/dioxus-dnd)
 [![Documentation](https://docs.rs/dioxus-dnd/badge.svg)](https://docs.rs/dioxus-dnd)
 [![Downloads](https://img.shields.io/crates/d/dioxus-dnd.svg)](https://crates.io/crates/dioxus-dnd)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE-MIT)
@@ -45,12 +45,12 @@ keyboard support, FLIP motion, and multi-window desktop drags.
 ## Install
 
 ```sh
-cargo add dioxus-dnd@4.0.0-alpha.2 --features web
+cargo add dioxus-dnd --features web
 ```
 
 | dioxus-dnd | Dioxus | Rust |
 |---|---|---|
-| `4.0.0-alpha.2` | `=0.8.0-alpha.1` | 1.88+ |
+| `4.0` | `=0.8.0-alpha.1` | 1.88+ |
 | `2.1` - `3.x` | `0.7.x` | 1.85+ |
 
 Core has no renderer dependency. Enable `web` for native browser pointer capture and synchronous

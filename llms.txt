@@ -2,7 +2,7 @@
 
 > Headless, accessible, pure-Rust drag-and-drop primitives for Dioxus: typed in-memory payloads, pointer/touch/keyboard parity, FLIP and drop-settle animations, sortable lists and grids, kanban boards, trees, pan/zoom canvases, multi-select, OS file drops, native DataTransfer interop, headless unit testing, and multi-window desktop drags.
 
-- **Crate version**: `4.0.0-alpha.2` (4.0 API surface)
+- **Crate version**: `4.0.0` (4.0 API surface)
 - **Dioxus**: `dioxus = "=0.8.0-alpha.1"` (requires `document` and `mounted` features; `dioxus-desktop = "=0.8.0-alpha.1"` for `desktop`)
 - **MSRV**: Rust `1.88` (edition 2021)
 - **License**: MIT

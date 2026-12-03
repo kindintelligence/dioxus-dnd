@@ -124,7 +124,7 @@ fn MailboxDemo() -> Element {
             Email {
                 id: 3,
                 from: "GitHub",
-                subject: "dioxus-dnd v4.0-alpha released",
+                subject: "dioxus-dnd v4.0 released",
                 time: "8:02",
                 unread: false,
             },
