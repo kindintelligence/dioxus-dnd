@@ -256,8 +256,7 @@ pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> Dragg
         }
     }));
 
-    // A keyboard drop asks the dropped item to take focus back, wherever it
-    // rendered: a row that moved is not remounted.
+    // A moved row is not remounted, so a keyboard drop's refocus is also claimed reactively.
     let claim_refocus = use_callback(move |()| {
         if disabled || !dnd.has_refocus_peek() {
             return;

@@ -290,8 +290,7 @@ fn finish_drop<T: DndPayload>(mut rt: DraggableRuntime<T>, point: Point) {
     let effect = effective_effect(rt.effect, current_mods);
     rt.dnd.set_proposed_effect(effect);
     let own = ReceivingWindow::own(rt.registry, rt.settle_flag, rt.membership);
-    // The outcome already reached the source and the zone (`on_drop` /
-    // `on_drag_end`); the gesture has nothing left to do with it.
+    // The source and zone already got the outcome; the gesture has no use for it.
     let _ = release_pointer(rt.dnd, own, rt.membership, Some(id), point, effect);
 }
 
@@ -483,10 +482,8 @@ fn track_pointer_move<T: DndPayload>(
     }
 }
 
-/// The page or a scroll container moved under a still pointer, carrying the
-/// zones with it: re-measure them, then re-run the move at the same client
-/// point so hover, the drop target and views drawn from `pointer()` and cached
-/// zone rects all follow, as if the pointer had moved over the new content.
+/// The page scrolled under a still pointer: re-measure the zones and re-run
+/// the move at the same client point so hover and the drop target follow.
 fn handle_window_scroll<T: DndPayload>(mut rt: DraggableRuntime<T>) {
     if !matches!(*rt.phase.peek(), GesturePhase::Dragging { .. }) {
         return;

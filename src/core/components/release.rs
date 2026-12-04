@@ -1,15 +1,5 @@
-//! Pointer release: where a drop lands, chosen in one order on every release
-//! path (the gesture's own window, a foreign window under the pointer, and a
-//! host-reported release): re-measure the receiving window's zones, take an
-//! exact hit on those fresh rects, else the best acceptable zone within the
-//! release policy's recovery radius.
-//!
-//! The one way in is [`release`] ([`release_pointer`] picks the receiving
-//! window for a gesture first). It lands synchronously when every rect could
-//! be read now (web, or headless), and otherwise once the async rect reads
-//! finish, provided the same drag is still in flight. While a release waits,
-//! the drag is marked released (`DndContext::release_pending`): another
-//! release of it, or host tracking, does nothing.
+//! Pointer release: re-measure the receiving window's zones, then take an
+//! exact hit, else the nearest acceptable zone within the recovery radius.
 
 use dioxus::core::spawn_forever;
 use futures_util::future::abortable;
@@ -30,8 +20,7 @@ use super::delivery::{
 pub(crate) struct ReceivingWindow<T: Clone + 'static> {
     registry: ZoneRegistry<T>,
     settle: Option<SettleFlag<T>>,
-    /// The world this window joined and its key there; `None` for a
-    /// provider that joined no world.
+    /// The joined world and this window's key; `None` for a local provider.
     joined: Option<(DndWorld<T>, WindowKey)>,
 }
 
@@ -65,8 +54,8 @@ impl<T: Clone + 'static> ReceivingWindow<T> {
         }
     }
 
-    /// The dragged element's rect at `point`, in this window's CSS px:
-    /// scaled from the origin window's DPI when the world anchored the drag.
+    /// The dragged element's rect at `point` in this window's CSS px (scaled
+    /// from the origin window's DPI when the world anchored the drag).
     fn active_rect(self, dnd: &DndContext<T>, point: Point) -> Option<Rect> {
         self.joined
             .and_then(|(world, key)| world.active_rect_in(world.record(key)?, point))
@@ -138,9 +127,8 @@ pub(crate) enum Released {
     Idle,
 }
 
-/// Release a pointer gesture at `point` (its own window's client CSS px): into
-/// the joined window under the pointer when that is another window, else into
-/// `own`.
+/// Release a gesture at `point` (its own window's client CSS px) into the
+/// foreign window under the pointer, else into `own`.
 pub(crate) fn release_pointer<T: Clone + PartialEq + 'static>(
     dnd: DndContext<T>,
     own: ReceivingWindow<T>,
@@ -193,15 +181,13 @@ pub(crate) fn release<T: Clone + PartialEq + 'static>(
         reads,
     }));
     spawn_forever(async move {
-        // Aborted when the receiving window closes mid-measure
-        // (`DndContext::abandon_release_into`); the world cancels the drag.
+        // Aborted when the receiving window closes mid-measure; the world cancels the drag.
         if measured.await.is_err() {
             return;
         }
         if dnd.alive() && dnd.active_drag_token_peek() == Some(token) {
             dnd.set_pending_release(None);
-            // A release spawned from a pointer-up has no caller left to report
-            // to: delivery and cancellation already ran inside `land`.
+            // No caller is left to report to; `land` already delivered or cancelled.
             let _ = land(dnd, receiver, session, point, effect, token);
         }
     });

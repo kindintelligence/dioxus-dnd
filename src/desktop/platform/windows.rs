@@ -2,13 +2,9 @@
 //!
 //! WebView2's child HWND consumes mouse and keyboard messages before tao sees
 //! them, so portable `WindowEvent` legs never fire. The default `Unfocused`
-//! filter omits `RIDEV_INPUTSINK`, so it delivers nothing while WebView2's
-//! process holds foreground focus; `DeviceEventFilter::Never` delivers every
-//! device event, in the background too. The filter is process-global, so it is
-//! switched to `Never` only while a bridged drag is in flight and handed back
-//! to the default as soon as it ends. Presses and modifiers already down when
-//! the drag began were therefore never seen; the button and key trackers below
-//! infer them.
+//! filter omits `RIDEV_INPUTSINK` while WebView2's process holds foreground
+//! focus, so the process-global `DeviceEventFilter::Never` is set while a
+//! bridged drag is in flight; presses and modifiers held before it are inferred.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -43,9 +39,8 @@ impl Sink {
     }
 }
 
-/// tao's device filter is process-wide, but every window of every world runs
-/// its own handler. So count the windows holding the sink on, keep it on while
-/// any does, and remember what is installed so it is only set on a change.
+/// Count of windows holding the sink on: tao's device filter is process-wide,
+/// but every window of every world runs its own handler.
 struct SinkHolders {
     holders: AtomicUsize,
     installed: AtomicBool,
@@ -76,8 +71,7 @@ impl SinkHolders {
 
     /// Drop one window's hold (it unmounted); the next event reconciles the filter.
     fn release(&self) {
-        // A compare-exchange loop: `fetch_update` is deprecated on new
-        // toolchains and its replacement is newer than the MSRV.
+        // Not `fetch_update`: deprecated on new toolchains; its replacement postdates MSRV.
         let mut current = self.holders.load(Ordering::Acquire);
         while current > 0 {
             match self.holders.compare_exchange_weak(
@@ -95,9 +89,8 @@ impl SinkHolders {
 
 static RAW_INPUT_SINK: SinkHolders = SinkHolders::new();
 
-/// A drag turned raw input on: its button and any held modifiers were pressed
-/// while it was off. Seed the modifiers from the world and forget presses from
-/// before (a stale one would latch the wrong button for this drag).
+/// Raw input just turned on for a drag: seed held modifiers from the world and
+/// forget earlier presses (a stale one would latch the wrong button).
 fn sink_started(keys: &Cell<RawKeyMask>, buttons: &Cell<RawPrimaryButton>, held: Modifiers) {
     keys.set(RawKeyMask::seeded(held));
     let mut tracker = buttons.get();
@@ -159,9 +152,8 @@ impl RawPrimaryButton {
         self.held_mask & button.bit() != 0
     }
 
-    /// The drag's button, once known: latched for this drag, or the held
-    /// button seen pressed before it. `None` while raw input was off for the
-    /// press that started the drag.
+    /// The drag's latched or held button; `None` when the press that started
+    /// the drag went unseen.
     fn ensure_latched(&mut self, generation: WorldDragToken) -> Option<PhysicalButton> {
         if let Some((latched_gen, button)) = self.latched {
             if latched_gen == generation {
@@ -181,8 +173,8 @@ impl RawPrimaryButton {
     fn on_press(&mut self, button: PhysicalButton, active_generation: Option<WorldDragToken>) {
         if let Some(generation) = active_generation {
             // Latch the already-held button first so pressing the other button
-            // mid-drag cannot steal release ownership. If its press went
-            // unseen, the drag's button was already down, so it is the other one.
+            // mid-drag cannot steal release ownership; if the drag's press went
+            // unseen, its button is the other one.
             if self.ensure_latched(generation).is_none() {
                 self.latched = Some((generation, button.other()));
             }
@@ -201,8 +193,7 @@ impl RawPrimaryButton {
         let release = match active_generation {
             Some(generation) => match self.ensure_latched(generation) {
                 Some(expected) if button != expected => ButtonRelease::Ignored,
-                // The latched button, or the first release of a drag whose
-                // press went unseen and saw no other press: the drag's button.
+                // The latched button, or the first release after an unseen press.
                 _ => {
                     self.latched = None;
                     ButtonRelease::Primary
@@ -276,10 +267,8 @@ const fn modifier_sides(bit: u8) -> u8 {
     }
 }
 
-/// Modifier keys from raw key events: which physical side of each modifier is
-/// down, plus modifiers already held when a drag turned raw input on. Those
-/// come from the world, so their side is unknown and either side's key-up
-/// clears them.
+/// Modifier sides down from raw key events, plus modifiers held before raw
+/// input turned on (side unknown, so either side's key-up clears them).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct RawKeyMask {
     sides: u8,
@@ -634,8 +623,7 @@ mod tests {
         let buttons = Cell::new(RawPrimaryButton::default());
         sink_started(&keys, &buttons, Modifiers::empty());
         let mut tracker = buttons.get();
-        // Drag A: Right pressed mid-drag, Left (the drag's button) released;
-        // Right's release comes after the sink is off, so it is never seen.
+        // Drag A: Right pressed mid-drag; its release comes after the sink is off.
         tracker.on_press(PhysicalButton::Right, Some(drag_a));
         assert_eq!(
             tracker.on_release(PhysicalButton::Left, Some(drag_a)),

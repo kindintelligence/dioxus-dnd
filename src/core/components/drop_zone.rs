@@ -466,10 +466,8 @@ pub fn DropZone<T: DndPayload>(
     /// Human label for screen-reader announcements ("Over {label}").
     #[props(default)]
     label: Option<String>,
-    /// Return `false` to reject a drag (suppresses highlight and drop). The
-    /// [`DropQuery`] carries the payload, source zone, proposed effect, input
-    /// mode, and drag id. Keep cheap; registry queries snapshot candidates
-    /// before calling it.
+    /// Return `false` to reject a drag (suppresses highlight and drop). Keep
+    /// cheap; registry queries snapshot candidates before calling it.
     #[props(default)]
     accepts: Option<Callback<DropQuery<T>, bool>>,
     /// Effects this zone supports. Defaults to all effects for 3.x

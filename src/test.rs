@@ -370,10 +370,9 @@ impl<T: DndPayload> DragSim<T> {
     /// the drag cancelled (no acceptable zone under the pointer or within the
     /// receiving provider's recovery radius).
     ///
-    /// Zones are re-measured first, as on a real release. Placed rects stay
-    /// as placed unless a zone carries a mounted element; if that element's
-    /// rect cannot be read immediately, the drop lands once the read finishes
-    /// (drive the `VirtualDom`) and this returns `None`.
+    /// Zones with a mounted element are re-measured first; if a rect cannot be
+    /// read immediately, the drop lands once the read finishes (drive the
+    /// `VirtualDom`) and this returns `None`.
     pub fn release(&mut self, dom: &VirtualDom) -> Option<ZoneId> {
         self.release_as(dom, DropEffect::Move)
     }
@@ -706,19 +705,11 @@ pub fn rerender(dom: &mut VirtualDom) {
     assert_rendered_cleanly(dom);
 }
 
-/// The error that stopped a component rendering, if one reached the root.
-///
-/// Dioxus catches a panic inside a component's render (an `assert!` in a
-/// component body included) and hands it, like an `Err` a component returns,
-/// to the nearest `ErrorBoundary`. With none of your own, that is the root
-/// boundary every `VirtualDom` wraps the app in: the subtree renders nothing,
-/// and the test that rendered it carries on and passes. This reads that root
-/// boundary. An error your own `ErrorBoundary` handled never reaches it.
-///
-/// It sees what rendering caught: panics and `Err`s from component bodies at
-/// any depth, and `Err`s returned by event handlers. A panic in an event
-/// handler, an effect or a spawned task is not caught, so it already fails
-/// the test by unwinding out of the `VirtualDom` call that ran it.
+/// The error that stopped a component rendering, if one reached the root
+/// `ErrorBoundary`, where Dioxus silently catches render panics and `Err`s
+/// (including `Err`s from event handlers). Errors your own `ErrorBoundary`
+/// handled never reach it; panics in handlers, effects and tasks unwind and
+/// fail the test instead.
 #[must_use]
 pub fn render_error(dom: &VirtualDom) -> Option<CapturedError> {
     // Before the first render the boundary does not exist and nothing failed.
@@ -729,8 +720,7 @@ pub fn render_error(dom: &VirtualDom) -> Option<CapturedError> {
 }
 
 /// Fail the test when a component failed to render (see [`render_error`]).
-/// Call it after `rebuild_in_place` and after every render you trigger
-/// yourself; [`rerender`] and the simulators that re-render call it for you.
+/// [`rerender`] and the simulators call it; call it after renders you trigger.
 ///
 /// # Panics
 /// Panics when [`render_error`] holds an error. A caught panic's own message
@@ -781,13 +771,10 @@ pub(crate) fn forget_last_panic() {
     LAST_PANIC.with_borrow_mut(|last| *last = None);
 }
 
-/// Make [`assert_rendered_cleanly`] quote a render panic's own message and
-/// location. Dioxus catches a component's panic and keeps only "Encountered
-/// panic" in the error it renders, so this installs (once per process) a
-/// panic hook that records the message on its thread, then runs the previous
-/// hook. [`drag_sim`], [`sort_sim`], [`rerender`] and the simulators call it
-/// for you; call it yourself before the first render of a test that uses
-/// none of them.
+/// Install (once per process) a panic hook so [`assert_rendered_cleanly`]
+/// quotes a render panic's own message and location, not Dioxus's "Encountered
+/// panic". [`drag_sim`], [`sort_sim`], [`rerender`] and the simulators call it;
+/// call it before the first render of a test that uses none of them.
 pub fn capture_render_panics() {
     static INSTALL: std::sync::Once = std::sync::Once::new();
     INSTALL.call_once(|| {
@@ -1785,8 +1772,7 @@ mod tests {
         assert!(!dom.with_vdom_mut(|vdom| sim.sort(vdom, 0, 1)));
     }
 
-    // These watch the root error boundary directly, so they hold a bare
-    // `VirtualDom`: the harness would fail them at the first render.
+    // A bare `VirtualDom`: `TestDom` would fail these at the first render.
 
     fn fails_to_parse() -> Result<u32> {
         Ok("not a number".parse::<u32>()?)
@@ -1830,8 +1816,7 @@ mod tests {
             assert_rendered_cleanly(&dom);
         });
         assert!(message.contains("failed to render"), "{message}");
-        // The failure quotes the assertion's own text and where it fired,
-        // not just Dioxus's "Encountered panic: Any { .. }".
+        // Quotes the assertion's own text and location, not "Encountered panic".
         let quoted = format!("panic: an assertion in a component body (at {}:", file!());
         assert!(message.contains(&quoted), "{message}");
     }

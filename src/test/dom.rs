@@ -8,11 +8,8 @@ use dioxus::prelude::*;
 
 use super::{assert_rendered_cleanly, capture_render_panics, rerender};
 
-/// A `VirtualDom` that fails the test when any render it ran failed.
-///
-/// Every method that renders checks [`assert_rendered_cleanly`] afterwards,
-/// and dropping it checks once more, so a panic or `Err` Dioxus caught in a
-/// component cannot pass unnoticed.
+/// A `VirtualDom` that fails the test when any render it ran failed: every
+/// rendering method, and drop, checks [`assert_rendered_cleanly`].
 pub struct TestDom {
     dom: VirtualDom,
 }
