@@ -1,3 +1,4 @@
+use crate::core::access::TryAccess;
 use dioxus::prelude::*;
 
 use crate::a11y::use_reduced_motion_css;
@@ -45,7 +46,7 @@ pub fn DndProvider<T: DndPayload>(
     let mut monitor_id = use_hook(|| CopyValue::new(None::<MonitorId>));
     let dispatch = use_hook(move || {
         Callback::new(move |event: DndEvent<T>| {
-            let handler = latest_on_event.try_read().ok().and_then(|h| *h);
+            let handler = latest_on_event.try_read().while_alive().and_then(|h| *h);
             if let Some(handler) = handler {
                 handler.call(event);
             }
@@ -59,7 +60,7 @@ pub fn DndProvider<T: DndPayload>(
         }
     });
     use_effect(use_reactive!(|has_on_event| {
-        let current = monitor_id.try_read().ok().and_then(|id| *id);
+        let current = monitor_id.try_read().while_alive().and_then(|id| *id);
         match (has_on_event, current) {
             (true, None) => {
                 let id = dnd.monitor_mut().subscribe(dispatch);
@@ -73,11 +74,11 @@ pub fn DndProvider<T: DndPayload>(
         }
     }));
     use_drop(move || {
-        if let Some(id) = monitor_id.try_read().ok().and_then(|id| *id) {
+        if let Some(id) = monitor_id.try_read().while_alive().and_then(|id| *id) {
             if dnd.alive() {
                 dnd.monitor_mut().unsubscribe(id);
             }
-            if let Ok(mut slot) = monitor_id.try_write() {
+            if let Some(mut slot) = monitor_id.try_write().while_alive() {
                 *slot = None;
             }
         }

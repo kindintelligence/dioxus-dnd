@@ -1,3 +1,4 @@
+use crate::core::access::TryAccess;
 use std::rc::Rc;
 
 use dioxus::prelude::*;
@@ -62,7 +63,7 @@ fn handle_cancel_keyboard_drag<T: DndPayload>(
     {
         return;
     }
-    let active_session = rt.session.try_read().ok().and_then(|s| *s);
+    let active_session = rt.session.try_read().while_alive().and_then(|s| *s);
     let completion = DragCompletion::Cancelled(reason);
     match rt.membership {
         Some(joined) => {
@@ -196,7 +197,7 @@ fn keyboard_drop<T: DndPayload>(
     if let Some(record) = rt.registry.get(target) {
         if let Some(payload) = rt.dnd.payload_peek() {
             let client = keyboard_drop_points(rt.registry.cached_rect(target));
-            let active_session = rt.session.try_read().ok().and_then(|s| *s);
+            let active_session = rt.session.try_read().while_alive().and_then(|s| *s);
             let delivery = rt.deliver_to(target, client, active_effect);
             if !delivery.is_delivered() {
                 if delivery == DropDelivery::Rejected {

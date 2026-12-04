@@ -1,5 +1,6 @@
 #![doc = include_str!("../docs/api/sortable-lists.md")]
 
+use crate::core::access::TryAccess;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -157,23 +158,23 @@ impl SortSimRegistry {
         on_sort: Callback<SortEvent>,
     ) -> SortSimId {
         let id = SortSimId::next();
-        if let Ok(mut entries) = self.entries.try_write() {
+        if let Some(mut entries) = self.entries.try_write().while_alive() {
             entries.push(SortSimEntry { id, len, on_sort });
         }
         id
     }
 
     pub(crate) fn unregister(&mut self, id: SortSimId) {
-        if let Ok(mut entries) = self.entries.try_write() {
+        if let Some(mut entries) = self.entries.try_write().while_alive() {
             entries.retain(|entry| entry.id != id);
         }
     }
 
     #[must_use]
     pub(crate) fn latest_target(&self) -> Option<SortSimTarget> {
-        let entries = self.entries.try_read().ok()?;
+        let entries = self.entries.try_read().while_alive()?;
         entries.iter().rev().find_map(|entry| {
-            let len = entry.len.try_read().ok().map(|len| *len)?;
+            let len = entry.len.try_read().while_alive().map(|len| *len)?;
             Some(SortSimTarget {
                 len,
                 on_sort: entry.on_sort,
@@ -183,13 +184,13 @@ impl SortSimRegistry {
 
     #[must_use]
     pub(crate) fn targets(&self) -> Vec<SortSimTarget> {
-        let Ok(entries) = self.entries.try_read() else {
+        let Some(entries) = self.entries.try_read().while_alive() else {
             return Vec::new();
         };
         entries
             .iter()
             .filter_map(|entry| {
-                let len = entry.len.try_read().ok().map(|len| *len)?;
+                let len = entry.len.try_read().while_alive().map(|len| *len)?;
                 Some(SortSimTarget {
                     len,
                     on_sort: entry.on_sort,

@@ -1,3 +1,4 @@
+use crate::core::access::TryAccess;
 use std::collections::HashMap;
 
 use dioxus::prelude::*;
@@ -253,6 +254,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
     fn peek_policy(&self) -> PolicySnapshot<T> {
         self.release
             .try_peek()
+            .while_alive()
             .map(|policy| PolicySnapshot {
                 detector: match &policy.collision {
                     CollisionDetector::BuiltIn(strategy) => DetectorSnapshot::BuiltIn(*strategy),
@@ -279,7 +281,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
         id: ZoneId,
         query: &DropQuery<T>,
     ) -> Option<NegotiatedZone<T>> {
-        let entry = self.entries.try_peek().ok()?.get(id).cloned()?;
+        let entry = self.entries.try_peek().while_alive()?.get(id).cloned()?;
         let effect = entry.negotiate(query)?;
         Some(NegotiatedZone {
             record: entry.record,
@@ -308,9 +310,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
         }
         // Drop peek guard before user callbacks so reentrant registry mutations cannot panic.
         let (mut candidates, best_unconditional) = {
-            let Ok(storage) = self.entries.try_peek() else {
-                return None;
-            };
+            let storage = self.entries.try_peek().while_alive()?;
             let mut candidates: Vec<BuiltInCandidate<T>> = Vec::new();
             let mut best_unconditional: Option<BuiltInCandidate<T>> = None;
             for (order, zone) in storage.iter().enumerate() {
@@ -504,9 +504,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
     ) -> Option<ZoneHit> {
         let proposed = query.proposed();
         let raw: Vec<CustomCandidate<T>> = {
-            let Ok(storage) = self.entries.try_peek() else {
-                return None;
-            };
+            let storage = self.entries.try_peek().while_alive()?;
             storage
                 .iter()
                 .enumerate()
@@ -605,7 +603,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
         let proposed = query.proposed();
         // Snapshot only zones containing `point` and drop peek guard before callbacks.
         let containing: Vec<RejectCheckCandidate<T>> = {
-            let Ok(storage) = self.entries.try_peek() else {
+            let Some(storage) = self.entries.try_peek().while_alive() else {
                 return Vec::new();
             };
             storage
@@ -664,7 +662,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
         let mut best_unconditional: Option<(ZoneId, DropEffect, (i32, usize))> = None;
         let mut containing = SmallContaining::<T>::new();
         {
-            let Ok(storage) = self.entries.try_peek() else {
+            let Some(storage) = self.entries.try_peek().while_alive() else {
                 return HoverResolution::default();
             };
             for (order, zone) in storage.iter().enumerate() {

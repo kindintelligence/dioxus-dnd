@@ -1,3 +1,4 @@
+use crate::core::access::TryAccess;
 use std::rc::Rc;
 
 use dioxus::html::MountedData;
@@ -112,39 +113,44 @@ fn step_gesture<T: DndPayload>(rt: &mut DraggableRuntime<T>, event: GestureEvent
 }
 
 fn handle_source_completion<T: DndPayload>(mut rt: DraggableRuntime<T>, result: DragCompletion) {
-    let current_phase = rt.phase.try_peek().ok().map(|p| *p);
+    let current_phase = rt.phase.try_peek().while_alive().map(|p| *p);
     let pointer_id = current_phase.and_then(|p| match p {
         GesturePhase::Dragging { pointer_id, .. } => Some(pointer_id),
         _ => None,
     });
     if current_phase.is_some_and(|p| p != GesturePhase::Idle) {
-        if let Ok(mut p) = rt.phase.try_write() {
+        if let Some(mut p) = rt.phase.try_write().while_alive() {
             *p = GesturePhase::Idle;
         }
     }
-    if let Ok(mut s) = rt.session.try_write() {
+    if let Some(mut s) = rt.session.try_write().while_alive() {
         *s = None;
     }
     if let Some(pointer_id) = pointer_id {
-        let mounted = rt.node.try_read().ok().and_then(|n| n.clone());
+        let mounted = rt.node.try_read().while_alive().and_then(|n| n.clone());
         if let Some(n) = mounted {
             platform::release_pointer(&n, pointer_id);
         }
     }
-    if rt.captured.try_peek().is_ok_and(|c| *c) {
-        if let Ok(mut c) = rt.captured.try_write() {
+    if rt.captured.try_peek().while_alive().is_some_and(|c| *c) {
+        if let Some(mut c) = rt.captured.try_write().while_alive() {
             *c = false;
         }
     }
     if let Ok(mut w) = rt.cancel_watch.try_write() {
         *w = None;
     }
-    if rt.hold_pid.try_peek().is_ok_and(|h| h.is_some()) {
-        if let Ok(mut h) = rt.hold_pid.try_write() {
+    if rt
+        .hold_pid
+        .try_peek()
+        .while_alive()
+        .is_some_and(|h| h.is_some())
+    {
+        if let Some(mut h) = rt.hold_pid.try_write().while_alive() {
             *h = None;
         }
     }
-    if let Ok(mut p) = rt.press.try_write() {
+    if let Some(mut p) = rt.press.try_write().while_alive() {
         p.reset_preserving_generation();
     }
     if let Some(h) = &rt.on_drag_end {
@@ -422,20 +428,21 @@ fn start_source_measurement<T: DndPayload>(
                     if !rt
                         .press
                         .try_read()
-                        .is_ok_and(|p| p.measure_generation == measurement_generation)
+                        .while_alive()
+                        .is_some_and(|p| p.measure_generation == measurement_generation)
                     {
                         return;
                     }
                     let rect = Rect::from(r);
                     let grab = grab_offset_from_rect(client_at, rect, fallback_offset);
                     {
-                        let Ok(mut p) = rt.press.try_write() else {
+                        let Some(mut p) = rt.press.try_write().while_alive() else {
                             return;
                         };
                         p.rect = Some(rect);
                         p.offset = grab;
                     }
-                    let active_id = rt.session.try_read().ok().and_then(|s| *s);
+                    let active_id = rt.session.try_read().while_alive().and_then(|s| *s);
                     if let Some(active_id) = active_id {
                         if rt.dnd.alive() && rt.dnd.is_session(active_id) {
                             rt.dnd.set_source_rect(Some(rect));

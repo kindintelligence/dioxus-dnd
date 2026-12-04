@@ -1,6 +1,7 @@
 //! Portable Tao release and polled pointer legs shared by explicit platform
 //! policies (Wayland never enters these legs).
 
+use crate::core::access::TryAccess;
 use std::cell::Cell;
 use std::future::Future;
 use std::rc::Rc;
@@ -132,7 +133,10 @@ pub(super) fn poller_owns_generation<T: Clone + 'static>(
         current: current_generation(joined),
         bridge_active: bridged(joined, ctx),
         owns_origin: joined.world.origin_window_peek() == Some(joined.key),
-        capability_available: capability.try_peek().is_ok_and(|c| c.available()),
+        capability_available: capability
+            .try_peek()
+            .while_alive()
+            .is_some_and(|c| c.available()),
         geometry_live: joined.geometry.live_peek(),
     }
     .is_current()
@@ -289,7 +293,10 @@ fn release_owns_generation<T: Clone + 'static>(
         ReleaseScope::ForeignOnly => origin.is_some_and(|origin| origin != joined.key),
     };
     current_bridged_generation(joined, ctx) == Some(expected)
-        && capability.try_peek().is_ok_and(|c| c.available())
+        && capability
+            .try_peek()
+            .while_alive()
+            .is_some_and(|c| c.available())
         && joined.geometry.live_peek()
         && joined.world.record(joined.key).is_some()
         && scope_ok
@@ -308,7 +315,12 @@ pub(super) fn use_release_leg<T: Clone + PartialEq + 'static>(
         let Some(generation) = current_bridged_generation(joined, &ctx) else {
             return;
         };
-        if !capability.try_peek().is_ok_and(|c| c.available()) || !joined.geometry.live_peek() {
+        if !capability
+            .try_peek()
+            .while_alive()
+            .is_some_and(|c| c.available())
+            || !joined.geometry.live_peek()
+        {
             return;
         }
         let Event::WindowEvent { event, .. } = event else {

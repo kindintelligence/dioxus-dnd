@@ -1,3 +1,11 @@
+//! The sortable components: `SortableProvider` owns one drag context for a
+//! key type; each `SortableGroup` registers as a drop zone and owns its
+//! preview (`GroupContext`); each `SortableItem` is both a `Draggable` and a
+//! drop zone inside its group. The one way in for apps is these components
+//! (or `SortableCollection`); groups report drops as `ReorderEvent`s and never
+//! mutate the caller's data.
+
+use crate::core::access::TryAccess;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
@@ -351,7 +359,11 @@ fn SortableGroupInstance<K: SortableKey>(
             return empty_selected_batch.clone();
         }
         let _ = positions_rev.read();
-        let rev = mounted_rev.try_read().map(|r| *r).unwrap_or_default();
+        let rev = mounted_rev
+            .try_read()
+            .while_alive()
+            .map(|r| *r)
+            .unwrap_or_default();
         let batch = compute_selected_batch_from_items(&mounted_items, items);
         batch_mounted_rev.set(rev);
         SelectedBatch(Rc::new(batch))
@@ -601,16 +613,19 @@ pub fn SortableItem<K: SortableKey>(
     let mut slot_change_rev = use_hook(|| CopyValue::new(Revision::default()));
     let mut prev_key_for_effect = use_hook(|| CopyValue::new(None::<K>));
     {
-        let unchanged = prev_registered_slot.try_read().ok().is_some_and(|slot| {
-            slot.as_ref()
-                .is_some_and(|s| s.position == position && s.key == id)
-        });
+        let unchanged = prev_registered_slot
+            .try_read()
+            .while_alive()
+            .is_some_and(|slot| {
+                slot.as_ref()
+                    .is_some_and(|s| s.position == position && s.key == id)
+            });
         if !unchanged {
             let old_key = prev_registered_slot
                 .try_read()
-                .ok()
+                .while_alive()
                 .and_then(|slot| slot.as_ref().map(|s| s.key.clone()));
-            if let Ok(mut map) = group.mounted_items.try_write() {
+            if let Some(mut map) = group.mounted_items.try_write().while_alive() {
                 if let Some(ref old_key) = old_key {
                     if *old_key != id
                         && map
@@ -634,28 +649,39 @@ pub fn SortableItem<K: SortableKey>(
                 key: id.clone(),
                 position,
             }));
-            if let Ok(mut rev) = slot_change_rev.try_write() {
+            if let Some(mut rev) = slot_change_rev.try_write().while_alive() {
                 rev.bump();
             }
         }
     }
-    let current_slot_rev = slot_change_rev.try_read().map(|r| *r).unwrap_or_default();
+    let current_slot_rev = slot_change_rev
+        .try_read()
+        .while_alive()
+        .map(|r| *r)
+        .unwrap_or_default();
     use_effect(use_reactive!(|current_slot_rev| {
         let _ = current_slot_rev;
         if group.selection.peek().is_none() {
             return;
         }
-        let affects_selection = group.selected_set.try_peek().is_ok_and(|set| {
-            if set.0.is_empty() {
-                return false;
-            }
-            let current_selected = item_id_sig.try_peek().is_ok_and(|k| set.0.contains(&*k));
-            let prev_selected = prev_key_for_effect
-                .try_read()
-                .ok()
-                .is_some_and(|old| old.as_ref().is_some_and(|k| set.0.contains(k)));
-            current_selected || prev_selected
-        });
+        let affects_selection = group
+            .selected_set
+            .try_peek()
+            .while_alive()
+            .is_some_and(|set| {
+                if set.0.is_empty() {
+                    return false;
+                }
+                let current_selected = item_id_sig
+                    .try_peek()
+                    .while_alive()
+                    .is_some_and(|k| set.0.contains(&*k));
+                let prev_selected = prev_key_for_effect
+                    .try_read()
+                    .while_alive()
+                    .is_some_and(|old| old.as_ref().is_some_and(|k| set.0.contains(k)));
+                current_selected || prev_selected
+            });
         if affects_selection {
             group.bump_positions_rev();
         }
@@ -664,11 +690,11 @@ pub fn SortableItem<K: SortableKey>(
     use_drop(move || {
         let key = prev_registered_slot
             .try_read()
-            .ok()
+            .while_alive()
             .and_then(|slot| slot.as_ref().map(|s| s.key.clone()));
         if let Some(key) = key {
             let mut removed = false;
-            if let Ok(mut map) = drop_group.mounted_items.try_write() {
+            if let Some(mut map) = drop_group.mounted_items.try_write().while_alive() {
                 if map.get(&key).is_some_and(|item| item.zone == item_zone_id) {
                     map.remove(&key);
                     removed = true;
@@ -679,11 +705,13 @@ pub fn SortableItem<K: SortableKey>(
                 let should_notify = drop_group
                     .selection
                     .try_peek()
-                    .is_ok_and(|sel| sel.is_some())
+                    .while_alive()
+                    .is_some_and(|sel| sel.is_some())
                     && drop_group
                         .selected_set
                         .try_peek()
-                        .is_ok_and(|set| set.0.contains(&key));
+                        .while_alive()
+                        .is_some_and(|set| set.0.contains(&key));
                 if should_notify {
                     drop_group.bump_positions_rev();
                 }
@@ -831,7 +859,11 @@ pub fn SortableItem<K: SortableKey>(
     // (same-group reorder); `onmounted` handles freshly mounted cross-group moves.
     use_effect(use_reactive!(|primary_settle_token| {
         if let Some(generation) = primary_settle_token {
-            if let Some(mounted) = mounted_node.try_read().ok().and_then(|m| m.clone()) {
+            if let Some(mounted) = mounted_node
+                .try_read()
+                .while_alive()
+                .and_then(|m| m.clone())
+            {
                 retarget_settle_node(dnd, joined, generation, mounted);
             }
         }
@@ -1029,9 +1061,12 @@ pub fn SortableItem<K: SortableKey>(
                     .and_then(|lt| lt.group_for(generation))
                     .is_none_or(|g| g == group.id);
                 let is_primary = matches_group
-                    && item_id_sig.try_peek().is_ok_and(|mounted_id| {
-                        dnd.with_payload_peek(|p| p.is_some_and(|p| p.item == *mounted_id))
-                    });
+                    && item_id_sig
+                        .try_peek()
+                        .while_alive()
+                        .is_some_and(|mounted_id| {
+                            dnd.with_payload_peek(|p| p.is_some_and(|p| p.item == *mounted_id))
+                        });
                 if is_primary {
                     retarget_settle_node(dnd, joined, generation, mounted);
                 }

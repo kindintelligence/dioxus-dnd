@@ -1,5 +1,6 @@
 //! Hooks for providing and consuming the drag context.
 
+use crate::core::access::TryAccess;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -42,7 +43,7 @@ impl<T> Clone for SettleFlag<T> {
 impl<T> SettleFlag<T> {
     pub(crate) fn arm(self, capability: SettleCapability) {
         let mut armed = self.armed;
-        if let Ok(mut value) = armed.try_write() {
+        if let Some(mut value) = armed.try_write().while_alive() {
             if *value != Some(capability) {
                 *value = Some(capability);
             }
@@ -50,13 +51,16 @@ impl<T> SettleFlag<T> {
     }
 
     pub(crate) fn is_armed(self) -> bool {
-        matches!(self.armed.try_read().as_deref(), Ok(Some(_)))
+        matches!(
+            self.armed.try_read().while_alive().as_deref(),
+            Some(Some(_))
+        )
     }
 
     /// Releases `capability` if still active; returns whether it owned the slot.
     pub(crate) fn release(self, capability: SettleCapability) -> bool {
         let mut armed = self.armed;
-        let Ok(mut value) = armed.try_write() else {
+        let Some(mut value) = armed.try_write().while_alive() else {
             return false;
         };
         if *value != Some(capability) {
@@ -352,7 +356,7 @@ pub(crate) fn use_registered_zone_args<T: Clone + PartialEq + 'static>(
         CopyValue::new(registry.register_with_policy(record, policy.clone()))
     });
     use_drop(move || {
-        if let Ok(reg) = current_reg.try_read() {
+        if let Some(reg) = current_reg.try_read().while_alive() {
             registry.unregister_registration(*reg);
         }
     });

@@ -7,6 +7,7 @@ use std::mem::ManuallyDrop;
 
 use dioxus::prelude::*;
 
+use crate::core::access::TryAccess;
 use crate::core::hooks::SettleFlag;
 use crate::core::model::DndScope;
 use crate::core::monitor::CancelReason;
@@ -33,18 +34,26 @@ fn default_bridging(no_bridge: Option<&str>) -> bool {
 }
 
 pub(super) fn try_peek_copy<V: Copy + 'static>(signal: Signal<V>) -> Option<V> {
-    signal.try_peek().ok().map(|v| *v)
+    signal.try_peek().while_alive().map(|v| *v)
 }
 
 pub(super) fn set_if_changed<V: PartialEq + 'static>(mut signal: Signal<V>, value: V) {
-    if signal.try_peek().is_ok_and(|current| *current != value) {
-        let _ = signal.try_write().map(|mut w| *w = value);
+    if signal
+        .try_peek()
+        .while_alive()
+        .is_some_and(|current| *current != value)
+    {
+        let _ = signal.try_write().while_alive().map(|mut w| *w = value);
     }
 }
 
 pub(super) fn clear_if_some<V: 'static>(mut signal: Signal<Option<V>>) {
-    if signal.try_peek().is_ok_and(|current| current.is_some()) {
-        let _ = signal.try_write().map(|mut w| *w = None);
+    if signal
+        .try_peek()
+        .while_alive()
+        .is_some_and(|current| current.is_some())
+    {
+        let _ = signal.try_write().while_alive().map(|mut w| *w = None);
     }
 }
 
@@ -143,7 +152,12 @@ impl<T: Clone + 'static> PartialEq for DndWorld<T> {
 impl<T: Clone + 'static> Eq for DndWorld<T> {}
 impl<T: Clone + 'static> fmt::Debug for DndWorld<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let window_count = self.windows.try_peek().map(|w| w.len()).unwrap_or(0);
+        let window_count = self
+            .windows
+            .try_peek()
+            .while_alive()
+            .map(|w| w.len())
+            .unwrap_or(0);
         f.debug_struct("DndWorld")
             .field("windows", &window_count)
             .field("bridging", &self.bridging_enabled())
@@ -229,7 +243,11 @@ impl<T: Clone + 'static> DndWorld<T> {
         allow(dead_code)
     )]
     pub(crate) fn bridging_read(&self) -> bool {
-        self.bridging.try_read().map(|b| *b).unwrap_or(true)
+        self.bridging
+            .try_read()
+            .while_alive()
+            .map(|b| *b)
+            .unwrap_or(true)
     }
 
     pub(crate) fn join(
@@ -263,6 +281,7 @@ impl<T: Clone + 'static> DndWorld<T> {
         }
         self.rejected_locations
             .try_read()
+            .while_alive()
             .map(|locs| {
                 locs.iter()
                     .copied()
@@ -276,10 +295,11 @@ impl<T: Clone + 'static> DndWorld<T> {
         if self
             .rejected_locations
             .try_peek()
-            .is_ok_and(|current| !current.is_empty())
+            .while_alive()
+            .is_some_and(|current| !current.is_empty())
         {
             let mut sig = self.rejected_locations;
-            let _ = sig.try_write().map(|mut w| w.clear());
+            let _ = sig.try_write().while_alive().map(|mut w| w.clear());
         }
     }
 
@@ -304,8 +324,12 @@ impl<T: Clone + 'static> DndWorld<T> {
 
     /// Unregister a closing window, aborting any drag that originated there.
     pub(crate) fn leave(&self, key: WindowKey) {
-        // Runs in a destructor where a panic aborts; degrade to a no-op if signals are gone.
-        if self.windows.try_peek().is_err() || !self.ctx.alive() {
+        // Runs in a destructor: while unwinding (where any panic aborts) the
+        // app is going down, so skip; degrade to a no-op if signals are gone.
+        if std::thread::panicking()
+            || self.windows.try_peek().while_alive().is_none()
+            || !self.ctx.alive()
+        {
             return;
         }
         let mut ctx = self.ctx;
@@ -435,7 +459,7 @@ impl<T: Clone + 'static> DndWorld<T> {
     pub fn record(&self, key: WindowKey) -> Option<WindowRecord<T>> {
         self.windows
             .try_peek()
-            .ok()?
+            .while_alive()?
             .iter()
             .find(|w| w.key == key)
             .copied()
@@ -446,6 +470,7 @@ impl<T: Clone + 'static> DndWorld<T> {
     pub fn windows(&self) -> Vec<WindowRecord<T>> {
         self.windows
             .try_read()
+            .while_alive()
             .map(|w| w.to_vec())
             .unwrap_or_default()
     }
@@ -457,7 +482,7 @@ impl<T: Clone + 'static> DndWorld<T> {
     pub fn window_under(&self, global: GlobalPoint) -> Option<WindowRecord<T>> {
         self.windows
             .try_peek()
-            .ok()?
+            .while_alive()?
             .iter()
             .filter(|w| w.geometry.contains_global(global))
             .max_by_key(|w| w.geometry.focus_stamp())
@@ -476,9 +501,13 @@ impl<T: Clone + 'static> DndWorld<T> {
 
     /// Re-measure zones in every joined window within its own runtime.
     pub fn refresh_all_rects(&self) {
-        let windows: Vec<WindowRecord<T>> = match self.windows.try_peek() {
-            Ok(windows) => windows.iter().copied().collect(),
-            Err(_) => return,
+        let Some(windows) = self
+            .windows
+            .try_peek()
+            .while_alive()
+            .map(|windows| windows.iter().copied().collect::<Vec<WindowRecord<T>>>())
+        else {
+            return;
         };
         for rec in windows {
             // Re-check membership before invoking in case an earlier refresh

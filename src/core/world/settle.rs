@@ -1,5 +1,6 @@
 //! Settle-glide presentation routing across joined windows.
 
+use crate::core::access::TryAccess;
 use dioxus::prelude::*;
 
 use crate::core::types::SettleGeneration;
@@ -20,7 +21,7 @@ impl<T: Clone + 'static> DndWorld<T> {
     pub fn claim_settle(&self, key: WindowKey) {
         let generation = SettleGeneration::next();
         let mut claim = self.settle_claim;
-        let _ = claim.try_write().map(|mut w| {
+        let _ = claim.try_write().while_alive().map(|mut w| {
             *w = Some(SettleClaim {
                 presenter: key,
                 generation,
@@ -36,7 +37,7 @@ impl<T: Clone + 'static> DndWorld<T> {
         self.ctx.settle_generation()?;
         self.settle_claim
             .try_read()
-            .ok()
+            .while_alive()
             .and_then(|claim| *claim)
             .filter(|claim| claim.presenter == key)
             .map(|claim| claim.generation)
@@ -98,7 +99,7 @@ impl<T: Clone + 'static> DndWorld<T> {
         self.ctx.settle_generation().and_then(|_| {
             self.settle_claim
                 .try_read()
-                .ok()
+                .while_alive()
                 .and_then(|claim| *claim)
                 .map(|claim| claim.presenter)
         })

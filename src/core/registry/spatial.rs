@@ -1,3 +1,4 @@
+use crate::core::access::TryAccess;
 use dioxus::prelude::*;
 
 use super::{ZoneRecord, ZoneRegistry};
@@ -11,7 +12,8 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
     pub fn contains(&self, id: ZoneId) -> bool {
         self.entries
             .try_peek()
-            .is_ok_and(|storage| storage.get(id).is_some())
+            .while_alive()
+            .is_some_and(|storage| storage.get(id).is_some())
     }
 
     /// Parent of `current` if it is registered in this registry (ignoring
@@ -50,7 +52,12 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
     /// The parent of a zone, if it's nested.
     #[must_use]
     pub fn parent_of(&self, id: ZoneId) -> Option<ZoneId> {
-        self.entries.try_peek().ok()?.get(id)?.record.parent
+        self.entries
+            .try_peek()
+            .while_alive()?
+            .get(id)?
+            .record
+            .parent
     }
 
     /// Zones directly inside `parent` (`None` = root level) accepting `query`,
@@ -106,7 +113,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
         }
         self.entries
             .try_peek()
-            .ok()?
+            .while_alive()?
             .iter()
             .enumerate()
             .filter(|(_, e)| {
@@ -124,6 +131,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
         }
         self.entries
             .try_peek()
+            .while_alive()
             .map(|storage| {
                 storage
                     .iter()

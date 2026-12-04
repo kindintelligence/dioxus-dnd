@@ -1,5 +1,6 @@
 #![doc = include_str!("../docs/api/multiselect.md")]
 
+use crate::core::access::TryAccess;
 use std::fmt;
 use std::ops::Deref;
 use std::rc::Rc;
@@ -98,7 +99,7 @@ impl<K: DndPayload> PartialEq for Selection<K> {
 impl<K: DndPayload> Eq for Selection<K> {}
 impl<K: DndPayload> fmt::Debug for Selection<K> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let len = self.items.try_peek().ok().map(|items| items.len());
+        let len = self.items.try_peek().while_alive().map(|items| items.len());
         f.debug_struct("Selection")
             .field("len", &len)
             .field(
@@ -137,7 +138,10 @@ impl<K: DndPayload> Selection<K> {
     }
 
     pub(crate) fn is_selected_peek(&self, key: &K) -> bool {
-        self.items.try_peek().is_ok_and(|items| items.contains(key))
+        self.items
+            .try_peek()
+            .while_alive()
+            .is_some_and(|items| items.contains(key))
     }
 
     /// Replace the selection with just `key`.
@@ -195,6 +199,7 @@ impl<K: DndPayload> Selection<K> {
     pub(crate) fn items_peek(&self) -> Vec<K> {
         self.items
             .try_peek()
+            .while_alive()
             .map(|items| items.clone())
             .unwrap_or_default()
     }

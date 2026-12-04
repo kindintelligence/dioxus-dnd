@@ -4,6 +4,7 @@
 //! global legs). Uses a read-only `x11rb` connection rather than tao's
 //! non-semver xlib FFI re-export.
 
+use crate::core::access::TryAccess;
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::OnceLock;
 
@@ -122,12 +123,13 @@ pub(super) fn use_global_capability() -> Signal<GlobalCapability> {
     use_wry_event_handler(move |_, target| {
         if capability
             .try_peek()
-            .is_ok_and(|value| *value == GlobalCapability::Unknown)
+            .while_alive()
+            .is_some_and(|value| *value == GlobalCapability::Unknown)
         {
             // Latched once from Tao's event-loop target; later API errors never reclassify.
             let resolved = *BACKEND_CAPABILITY
                 .get_or_init(|| global_capability_for_backend(target.is_wayland()));
-            if let Ok(mut value) = capability.try_write() {
+            if let Some(mut value) = capability.try_write().while_alive() {
                 *value = resolved;
             };
         }

@@ -7,6 +7,7 @@ use std::fmt;
 use std::rc::Rc;
 use std::sync::atomic::AtomicU64;
 
+use crate::core::access::{report_conflict, BorrowFailure, TryAccess};
 use dioxus::html::MountedData;
 use dioxus::prelude::*;
 
@@ -85,13 +86,19 @@ impl RefreshThunkId {
     }
 }
 
+/// Log a registry access that couldn't run: quietly (trace) when the storage
+/// was dropped during teardown, loudly when it was already borrowed (a bug).
+#[track_caller]
 fn trace_registry_failure(
     operation: &'static str,
     storage: &'static str,
     zone: Option<ZoneId>,
     generation: Option<ZoneGeneration>,
-    error: &impl fmt::Display,
+    error: &impl BorrowFailure,
 ) {
+    if error.is_conflict() {
+        report_conflict(error);
+    }
     tracing::trace!(
         target: "dioxus_dnd::registry",
         operation,
@@ -408,7 +415,12 @@ impl<T: Clone + 'static> PartialEq for ZoneRegistry<T> {
 impl<T: Clone + 'static> Eq for ZoneRegistry<T> {}
 impl<T: Clone + 'static> fmt::Debug for ZoneRegistry<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let len = self.entries.try_peek().map(|e| e.len()).unwrap_or(0);
+        let len = self
+            .entries
+            .try_peek()
+            .while_alive()
+            .map(|e| e.len())
+            .unwrap_or(0);
         f.debug_struct("ZoneRegistry")
             .field("zones", &len)
             .field("direction", &self.direction())
@@ -435,6 +447,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
     pub fn release_policy(&self) -> ReleasePolicy<T> {
         self.release
             .try_peek()
+            .while_alive()
             .map(|policy| policy.clone())
             .unwrap_or_default()
     }
@@ -444,11 +457,12 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
         if self
             .release
             .try_peek()
-            .is_ok_and(|current| *current == policy)
+            .while_alive()
+            .is_some_and(|current| *current == policy)
         {
             return;
         }
-        if let Ok(mut current) = self.release.try_write() {
+        if let Some(mut current) = self.release.try_write().while_alive() {
             *current = policy;
         }
     }
@@ -456,7 +470,11 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
     /// Layout direction spatial ordering follows.
     #[must_use]
     pub fn direction(&self) -> Direction {
-        self.dir.try_peek().map(|dir| *dir).unwrap_or_default()
+        self.dir
+            .try_peek()
+            .while_alive()
+            .map(|dir| *dir)
+            .unwrap_or_default()
     }
 
     /// Set the layout direction (no-op if unchanged; safe to call every
@@ -598,11 +616,16 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
     /// have neither mounted handles nor measured rects (for example, when the
     /// `dioxus` `"mounted"` feature is missing).
     pub(crate) fn warn_if_unmounted(&self, context: UnmountedWarnContext) {
-        if self.warned_unmounted.try_read().is_ok_and(|warned| *warned) {
+        if self
+            .warned_unmounted
+            .try_read()
+            .while_alive()
+            .is_some_and(|warned| *warned)
+        {
             return;
         }
         let zone_count = {
-            let Ok(storage) = self.entries.try_peek() else {
+            let Some(storage) = self.entries.try_peek().while_alive() else {
                 return;
             };
             if storage.is_empty()
@@ -615,7 +638,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
             storage.len()
         };
         let mut warned = self.warned_unmounted;
-        if let Ok(mut slot) = warned.try_write() {
+        if let Some(mut slot) = warned.try_write().while_alive() {
             *slot = true;
         }
         let context_label = context.as_str();
@@ -697,11 +720,15 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
     /// Store a rect only if `registration` is still current; never resurrects
     /// an unmounted zone.
     pub fn set_rect_if_present(&mut self, registration: ZoneRegistration, rect: Rect) {
-        let unchanged = self.entries.try_peek().is_ok_and(|storage| {
-            storage
-                .get_registration(registration)
-                .is_some_and(|e| e.record.rect == Some(rect))
-        });
+        let unchanged = self
+            .entries
+            .try_peek()
+            .while_alive()
+            .is_some_and(|storage| {
+                storage
+                    .get_registration(registration)
+                    .is_some_and(|e| e.record.rect == Some(rect))
+            });
         if unchanged {
             return;
         }
@@ -734,7 +761,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
     pub fn get(&self, id: ZoneId) -> Option<ZoneRecord<T>> {
         self.entries
             .try_peek()
-            .ok()?
+            .while_alive()?
             .get(id)
             .map(|e| e.record.clone())
     }
@@ -745,7 +772,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
     pub fn cached_rect(&self, id: ZoneId) -> Option<Rect> {
         self.entries
             .try_peek()
-            .ok()?
+            .while_alive()?
             .get(id)
             .and_then(|e| e.record.cached_rect())
     }
@@ -756,7 +783,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
     pub fn mounted_handle(&self, id: ZoneId) -> Option<Rc<MountedData>> {
         self.entries
             .try_peek()
-            .ok()?
+            .while_alive()?
             .get(id)
             .and_then(|e| e.record.mounted_handle())
     }
@@ -767,6 +794,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
     pub fn records(&self) -> Vec<ZoneRecord<T>> {
         self.entries
             .try_read()
+            .while_alive()
             .map(|storage| storage.iter().map(|e| e.record.clone()).collect())
             .unwrap_or_default()
     }
@@ -776,6 +804,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
     fn snapshot(&self) -> Vec<ZoneEntry<T>> {
         self.entries
             .try_peek()
+            .while_alive()
             .map(|storage| storage.entries.clone())
             .unwrap_or_default()
     }
@@ -836,6 +865,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
     fn measurement_targets(&self) -> Vec<(ZoneRegistration, Rc<MountedData>)> {
         self.entries
             .try_peek()
+            .while_alive()
             .map(|storage| {
                 storage
                     .iter()
@@ -920,13 +950,15 @@ impl RectRefresh {
         let thunks: Vec<RefreshEntry> = self
             .thunks
             .try_read()
+            .while_alive()
             .map(|thunks| thunks.to_vec())
             .unwrap_or_default();
         for entry in thunks {
             let still_registered = self
                 .thunks
                 .try_read()
-                .is_ok_and(|list| list.iter().any(|item| item.id == entry.id));
+                .while_alive()
+                .is_some_and(|list| list.iter().any(|item| item.id == entry.id));
             if still_registered {
                 entry.callback.call(());
             }
@@ -938,6 +970,7 @@ impl RectRefresh {
     pub fn len(&self) -> usize {
         self.thunks
             .try_read()
+            .while_alive()
             .map(|thunks| thunks.len())
             .unwrap_or(0)
     }
@@ -949,7 +982,7 @@ impl RectRefresh {
     }
 
     pub(crate) fn register(&mut self, id: RefreshThunkId, callback: Callback<()>) {
-        if let Ok(mut thunks) = self.thunks.try_write() {
+        if let Some(mut thunks) = self.thunks.try_write().while_alive() {
             if let Some(existing) = thunks.iter_mut().find(|entry| entry.id == id) {
                 existing.callback = callback;
             } else {
@@ -959,7 +992,7 @@ impl RectRefresh {
     }
 
     pub(crate) fn unregister(&mut self, id: RefreshThunkId) {
-        if let Ok(mut thunks) = self.thunks.try_write() {
+        if let Some(mut thunks) = self.thunks.try_write().while_alive() {
             thunks.retain(|entry| entry.id != id);
         }
     }

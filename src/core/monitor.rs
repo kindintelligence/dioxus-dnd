@@ -1,5 +1,6 @@
 //! Application-wide drag lifecycle monitoring.
 
+use crate::core::access::TryAccess;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -102,14 +103,14 @@ impl<T: Clone + 'static> DndMonitor<T> {
 
     pub(crate) fn subscribe(&mut self, callback: Callback<DndEvent<T>>) -> MonitorId {
         let id = MonitorId::next();
-        if let Ok(mut listeners) = self.listeners.try_write() {
+        if let Some(mut listeners) = self.listeners.try_write().while_alive() {
             listeners.push((id, callback));
         }
         id
     }
 
     pub(crate) fn unsubscribe(&mut self, id: MonitorId) {
-        if let Ok(mut listeners) = self.listeners.try_write() {
+        if let Some(mut listeners) = self.listeners.try_write().while_alive() {
             listeners.retain(|(candidate, _)| *candidate != id);
         }
     }
@@ -117,7 +118,8 @@ impl<T: Clone + 'static> DndMonitor<T> {
     pub(crate) fn has_listeners(&self) -> bool {
         self.listeners
             .try_read()
-            .is_ok_and(|listeners| !listeners.is_empty())
+            .while_alive()
+            .is_some_and(|listeners| !listeners.is_empty())
     }
 
     pub(crate) fn emit_lazy(&self, build: impl FnOnce() -> Option<DndEvent<T>>) {
@@ -135,7 +137,7 @@ impl<T: Clone + 'static> DndMonitor<T> {
         }
         let mut dispatch = self.dispatch;
         {
-            let Ok(mut state) = dispatch.try_write() else {
+            let Some(mut state) = dispatch.try_write().while_alive() else {
                 return;
             };
             state.queue.push_back(event);
@@ -149,20 +151,20 @@ impl<T: Clone + 'static> DndMonitor<T> {
         loop {
             let next_event = dispatch
                 .try_write()
-                .ok()
+                .while_alive()
                 .and_then(|mut state| state.queue.pop_front());
             let Some(event) = next_event else {
                 break;
             };
 
-            let single =
-                self.listeners
-                    .try_read()
-                    .ok()
-                    .and_then(|listeners| match listeners.as_slice() {
-                        [(_, callback)] => Some(*callback),
-                        _ => None,
-                    });
+            let single = self
+                .listeners
+                .try_read()
+                .while_alive()
+                .and_then(|listeners| match listeners.as_slice() {
+                    [(_, callback)] => Some(*callback),
+                    _ => None,
+                });
             if let Some(callback) = single {
                 callback.call(event);
                 continue;
@@ -171,14 +173,18 @@ impl<T: Clone + 'static> DndMonitor<T> {
             let callbacks: Vec<_> = self
                 .listeners
                 .try_read()
+                .while_alive()
                 .map(|listeners| listeners.clone())
                 .unwrap_or_default();
             if let Some(((last_id, last_callback), rest)) = callbacks.split_last() {
                 for &(listener_id, callback) in rest {
-                    let still_subscribed = self
-                        .listeners
-                        .try_read()
-                        .is_ok_and(|listeners| listeners.iter().any(|(id, _)| *id == listener_id));
+                    let still_subscribed =
+                        self.listeners
+                            .try_read()
+                            .while_alive()
+                            .is_some_and(|listeners| {
+                                listeners.iter().any(|(id, _)| *id == listener_id)
+                            });
                     if still_subscribed {
                         callback.call(event.clone());
                     }
@@ -186,7 +192,8 @@ impl<T: Clone + 'static> DndMonitor<T> {
                 let still_subscribed = self
                     .listeners
                     .try_read()
-                    .is_ok_and(|listeners| listeners.iter().any(|(id, _)| *id == *last_id));
+                    .while_alive()
+                    .is_some_and(|listeners| listeners.iter().any(|(id, _)| *id == *last_id));
                 if still_subscribed {
                     last_callback.call(event);
                 }
@@ -201,7 +208,7 @@ struct DispatchGuard<T: 'static> {
 
 impl<T: 'static> Drop for DispatchGuard<T> {
     fn drop(&mut self) {
-        if let Ok(mut state) = self.dispatch.try_write() {
+        if let Some(mut state) = self.dispatch.try_write().while_alive() {
             state.queue.clear();
             state.dispatching = false;
         }

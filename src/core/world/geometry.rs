@@ -2,6 +2,7 @@
 //! client-px <-> global desktop coordinate conversion math, and the host-fed
 //! [`WindowGeometry`].
 
+use crate::core::access::TryAccess;
 use std::fmt;
 use std::num::NonZeroU64;
 use std::sync::atomic::AtomicU64;
@@ -120,9 +121,18 @@ impl PartialEq for WindowGeometry {
 impl Eq for WindowGeometry {}
 impl fmt::Debug for WindowGeometry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let placement = self.placement.try_peek().ok().and_then(|p| *p);
-        let focused = self.focused.try_peek().ok().and_then(|stamp| *stamp);
-        let eligible = self.eligible.try_peek().map(|e| *e).unwrap_or(false);
+        let placement = self.placement.try_peek().while_alive().and_then(|p| *p);
+        let focused = self
+            .focused
+            .try_peek()
+            .while_alive()
+            .and_then(|stamp| *stamp);
+        let eligible = self
+            .eligible
+            .try_peek()
+            .while_alive()
+            .map(|e| *e)
+            .unwrap_or(false);
         f.debug_struct("WindowGeometry")
             .field("placement", &placement)
             .field("focused", &focused)
@@ -175,8 +185,8 @@ impl WindowGeometry {
         });
         // `try_write` throughout: host callbacks can fire once after window teardown.
         let mut placement = self.placement;
-        if matches!(placement.try_peek().as_deref(), Ok(v) if *v != next) {
-            if let Ok(mut w) = placement.try_write() {
+        if matches!(placement.try_peek().while_alive().as_deref(), Some(v) if *v != next) {
+            if let Some(mut w) = placement.try_write().while_alive() {
                 *w = next;
             }
         }
@@ -185,8 +195,8 @@ impl WindowGeometry {
     /// Clear placement; the window falls back to single-window drags.
     pub fn clear(&self) {
         let mut placement = self.placement;
-        if matches!(placement.try_peek().as_deref(), Ok(Some(_))) {
-            if let Ok(mut w) = placement.try_write() {
+        if matches!(placement.try_peek().while_alive().as_deref(), Some(Some(_))) {
+            if let Some(mut w) = placement.try_write().while_alive() {
                 *w = None;
             }
         }
@@ -196,8 +206,9 @@ impl WindowGeometry {
     /// discarding its last known placement.
     pub fn set_eligible(&self, eligible: bool) {
         let mut value = self.eligible;
-        if matches!(value.try_peek().as_deref(), Ok(current) if *current != eligible) {
-            if let Ok(mut writer) = value.try_write() {
+        if matches!(value.try_peek().while_alive().as_deref(), Some(current) if *current != eligible)
+        {
+            if let Some(mut writer) = value.try_write().while_alive() {
                 *writer = eligible;
             }
         }
@@ -208,6 +219,7 @@ impl WindowGeometry {
     pub fn eligible(&self) -> bool {
         self.eligible
             .try_read()
+            .while_alive()
             .map(|value| *value)
             .unwrap_or(false)
     }
@@ -215,7 +227,7 @@ impl WindowGeometry {
     /// Advance this window's focus stamp so it wins overlap ties.
     pub fn mark_focused(&self) {
         let mut f = self.focused;
-        if let Ok(mut w) = f.try_write() {
+        if let Some(mut w) = f.try_write().while_alive() {
             *w = Some(FocusStamp::next());
         };
     }
@@ -228,10 +240,14 @@ impl WindowGeometry {
     #[must_use]
     pub fn live(&self) -> bool {
         // Read both unconditionally so an inert geometry subscribes to every input.
-        let has_placement = matches!(self.placement.try_read().as_deref(), Ok(Some(_)));
+        let has_placement = matches!(
+            self.placement.try_read().while_alive().as_deref(),
+            Some(Some(_))
+        );
         let eligible = self
             .eligible
             .try_read()
+            .while_alive()
             .map(|value| *value)
             .unwrap_or(false);
         has_placement && eligible
@@ -242,17 +258,21 @@ impl WindowGeometry {
         allow(dead_code)
     )]
     pub(crate) fn live_peek(&self) -> bool {
-        let has_placement = matches!(self.placement.try_peek().as_deref(), Ok(Some(_)));
+        let has_placement = matches!(
+            self.placement.try_peek().while_alive().as_deref(),
+            Some(Some(_))
+        );
         let eligible = self
             .eligible
             .try_peek()
+            .while_alive()
             .map(|value| *value)
             .unwrap_or(false);
         has_placement && eligible
     }
 
     fn placement_peek(&self) -> Option<WindowPlacement> {
-        self.placement.try_peek().ok().and_then(|p| *p)
+        self.placement.try_peek().while_alive().and_then(|p| *p)
     }
 
     /// This window's client CSS px -> global desktop coordinates (physical px
@@ -292,6 +312,7 @@ impl WindowGeometry {
         if !self
             .eligible
             .try_peek()
+            .while_alive()
             .map(|eligible| *eligible)
             .unwrap_or(false)
         {
@@ -328,7 +349,7 @@ impl WindowGeometry {
     /// The current focus stamp, or `None` if this window has never been focused.
     #[must_use]
     pub fn focus_stamp(&self) -> Option<FocusStamp> {
-        self.focused.try_peek().ok().and_then(|f| *f)
+        self.focused.try_peek().while_alive().and_then(|f| *f)
     }
 }
 

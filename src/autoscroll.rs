@@ -1,5 +1,6 @@
 #![doc = include_str!("../docs/api/autoscroll.md")]
 
+use crate::core::access::TryAccess;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -134,7 +135,7 @@ impl ScrollCoordinator {
     }
 
     fn clear_blocked(&mut self, id: ScrollContainerId) {
-        if let Ok(mut entries) = self.entries.try_write() {
+        if let Some(mut entries) = self.entries.try_write().while_alive() {
             if let Some(entry) = entries.iter_mut().find(|entry| entry.id == id) {
                 entry.blocked_x = None;
                 entry.blocked_y = None;
@@ -177,7 +178,7 @@ impl ScrollCoordinator {
     }
 
     fn unregister(&mut self, id: ScrollContainerId) {
-        if let Ok(mut entries) = self.entries.try_write() {
+        if let Some(mut entries) = self.entries.try_write().while_alive() {
             entries.retain(|entry| entry.id != id);
         }
     }

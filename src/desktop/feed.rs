@@ -1,5 +1,6 @@
 //! Tao window-geometry feed into [`WindowGeometry`].
 
+use crate::core::access::TryAccess;
 use dioxus::prelude::*;
 use dioxus_desktop::tao::event::{Event, WindowEvent};
 use dioxus_desktop::{use_wry_event_handler, window, DesktopContext};
@@ -13,7 +14,11 @@ fn sample_window_geometry(
     desktop: &DesktopContext,
     geometry: WindowGeometry,
 ) {
-    if !capability.try_peek().is_ok_and(|c| c.available()) {
+    if !capability
+        .try_peek()
+        .while_alive()
+        .is_some_and(|c| c.available())
+    {
         geometry.set_eligible(false);
         geometry.clear();
         return;
@@ -78,7 +83,11 @@ pub fn use_window_geometry_feed() -> WindowGeometry {
                     sample_window_geometry(capability, &desktop, geometry);
                 }
                 WindowEvent::Focused(true) => {
-                    if capability.try_peek().is_ok_and(|c| c.available()) {
+                    if capability
+                        .try_peek()
+                        .while_alive()
+                        .is_some_and(|c| c.available())
+                    {
                         geometry.mark_focused();
                     }
                     sample_window_geometry(capability, &desktop, geometry);

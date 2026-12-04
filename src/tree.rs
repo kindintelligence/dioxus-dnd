@@ -1,5 +1,6 @@
 #![doc = include_str!("../docs/api/trees.md")]
 
+use crate::core::access::TryAccess;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -938,7 +939,7 @@ pub fn TreeNodeTarget<T: DndPayload>(
         }
     };
     let on_mounted = use_callback(move |evt: MountedEvent| {
-        if let Ok(reg) = registration.try_read() {
+        if let Some(reg) = registration.try_read().while_alive() {
             crate::core::hooks::mount_and_measure_zone(registry, *reg, evt.data());
         }
     });

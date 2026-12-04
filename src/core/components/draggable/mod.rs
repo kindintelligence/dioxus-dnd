@@ -1,5 +1,6 @@
 //! Headless draggable hook ([`use_draggable_attrs`]) and [`Draggable`] wrapper component.
 
+use crate::core::access::TryAccess;
 use std::borrow::Cow;
 use std::rc::Rc;
 
@@ -226,7 +227,7 @@ pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> Dragg
             return;
         }
         cancel_keyboard_drag.call(CancelReason::SourceUnmounted);
-        let Some(id) = session.try_read().ok().and_then(|s| *s) else {
+        let Some(id) = session.try_read().while_alive().and_then(|s| *s) else {
             return;
         };
         finish_pointer_source(
@@ -241,7 +242,7 @@ pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> Dragg
             if *pending_activation.read() == PendingActivation::Keyboard {
                 pending_activation.set(PendingActivation::None);
             }
-            let active_session = session.try_read().ok().and_then(|s| *s);
+            let active_session = session.try_read().while_alive().and_then(|s| *s);
             if let Some(id) = active_session {
                 if dnd.alive() && dnd.is_session(id) && dnd.mode_peek() == DragMode::Keyboard {
                     finish_pointer_source(

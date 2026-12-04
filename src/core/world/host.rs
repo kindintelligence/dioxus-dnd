@@ -1,5 +1,6 @@
 //! Host-neutral pointer drive operations (no OS or windowing-toolkit types).
 
+use crate::core::access::TryAccess;
 use dioxus::prelude::*;
 
 use crate::core::components::{drop_query, DropCompletion, SettleRoute};
@@ -21,8 +22,9 @@ impl<T: Clone + 'static> DndWorld<T> {
         }
         self.modifiers
             .try_read()
+            .while_alive()
             .map(|m| *m)
-            .unwrap_or_else(|_| Modifiers::empty())
+            .unwrap_or_else(Modifiers::empty)
     }
 
     /// Update live modifiers for the active world drag, immediately

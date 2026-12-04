@@ -5,6 +5,7 @@ use std::sync::atomic::AtomicU64;
 
 use dioxus::prelude::*;
 
+use crate::core::access::TryAccess;
 use crate::core::session::DragCompletion;
 use crate::core::types::{
     next_auto_id, DragSessionId, GlobalPoint, Point, Rect, ScaleFactor, ZoneId,
@@ -373,7 +374,8 @@ impl<T: Clone + 'static> DndWorld<T> {
         let unchanged = self
             .rejected_locations
             .try_peek()
-            .is_ok_and(|current| *current == locations);
+            .while_alive()
+            .is_some_and(|current| *current == locations);
         if unchanged {
             if locations.is_empty() {
                 let mut ctx = self.ctx;
@@ -385,7 +387,7 @@ impl<T: Clone + 'static> DndWorld<T> {
         zones.sort_unstable();
         zones.dedup();
         let mut sig = self.rejected_locations;
-        let _ = sig.try_write().map(|mut w| *w = locations);
+        let _ = sig.try_write().while_alive().map(|mut w| *w = locations);
         let mut ctx = self.ctx;
         ctx.set_rejected_over(zones);
     }

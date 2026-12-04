@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use dioxus::prelude::*;
 
+use crate::core::access::TryAccess;
 use crate::core::types::DragGeneration;
 use crate::core::{
     ActivationPolicy, Direction, DndContext, JoinedWindow, Point, Rect, SettleGeneration, ZoneId,
@@ -105,7 +106,7 @@ impl<K: SortableKey> LastDropTargetGroup<K> {
 
     pub(super) fn record(&self, token: Option<SettleGeneration>, group: SortableGroupId) {
         let mut slot = self.slot;
-        let _ = slot.try_write().map(|mut v| {
+        let _ = slot.try_write().while_alive().map(|mut v| {
             *v = token.map(|generation| DropTargetRecord { generation, group });
         });
     }
@@ -113,16 +114,21 @@ impl<K: SortableKey> LastDropTargetGroup<K> {
     pub(super) fn group_for(&self, token: SettleGeneration) -> Option<SortableGroupId> {
         self.slot
             .try_read()
-            .ok()
+            .while_alive()
             .and_then(|v| *v)
             .filter(|rec| rec.generation == token)
             .map(|rec| rec.group)
     }
 
     pub(super) fn clear(&self) {
-        if self.slot.try_read().is_ok_and(|v| v.is_some()) {
+        if self
+            .slot
+            .try_read()
+            .while_alive()
+            .is_some_and(|v| v.is_some())
+        {
             let mut slot = self.slot;
-            let _ = slot.try_write().map(|mut v| *v = None);
+            let _ = slot.try_write().while_alive().map(|mut v| *v = None);
         }
     }
 }
@@ -322,14 +328,14 @@ pub(super) fn use_projected_offsets<K: SortableKey>(
     // Intra-slot pointer moves return the identical `Copy` key so Stage 2 never runs.
     let projected_placement = use_memo(move || -> Option<ProjectedPlacementKey> {
         if !*live_preview_state.read() || !dnd.dragging() {
-            if let Ok(mut cache) = preview_cache.try_write() {
+            if let Some(mut cache) = preview_cache.try_write().while_alive() {
                 cache.clear();
             }
             return None;
         }
         let active_meta = dnd.with_payload(|p| p.map(|p| (p.group, p.position)));
         let Some((active_group, active_position)) = active_meta else {
-            if let Ok(mut cache) = preview_cache.try_write() {
+            if let Some(mut cache) = preview_cache.try_write().while_alive() {
                 cache.clear();
             }
             return None;
@@ -457,9 +463,7 @@ pub(super) fn use_projected_offsets<K: SortableKey>(
         };
 
         let (resolved_rev, resolved_rects_rev) = {
-            let Ok(mut cache) = preview_cache.try_write() else {
-                return None;
-            };
+            let mut cache = preview_cache.try_write().while_alive()?;
             cache.last_placement = Some(placement);
             (cache.mounted_rev, cache.base_rects_rev)
         };
@@ -477,7 +481,7 @@ pub(super) fn use_projected_offsets<K: SortableKey>(
         let Some(key) = *projected_placement.read() else {
             return empty_offsets.clone();
         };
-        let Ok(cache) = preview_cache.try_read() else {
+        let Some(cache) = preview_cache.try_read().while_alive() else {
             return empty_offsets.clone();
         };
         if cache.drag_gen != key.drag_gen
@@ -521,7 +525,7 @@ pub(super) fn use_projected_offsets<K: SortableKey>(
 fn ordered_items_from<K: SortableKey>(
     mounted_items: &CopyValue<HashMap<K, MountedItem>>,
 ) -> Vec<OrderedItem<K>> {
-    let Ok(map) = mounted_items.try_read() else {
+    let Some(map) = mounted_items.try_read().while_alive() else {
         return Vec::new();
     };
     let mut entries: Vec<OrderedItem<K>> = map
@@ -546,7 +550,7 @@ pub(super) fn compute_selected_batch_from_items<K: SortableKey>(
     let mut seen: HashSet<&K> = HashSet::with_capacity(items.len());
     let mut in_group: Vec<(usize, MountedItem)> = Vec::new();
     let mut outside_group: Vec<usize> = Vec::new();
-    if let Ok(map) = mounted_items.try_read() {
+    if let Some(map) = mounted_items.try_read().while_alive() {
         for (idx, key) in items.iter().enumerate() {
             if seen.insert(key) {
                 if let Some(&item) = map.get(key) {
@@ -585,7 +589,7 @@ pub(super) fn pointer_over_selected_peer<K: SortableKey>(
     if selected.len() <= 1 {
         return false;
     }
-    let Ok(map) = mounted_items.try_read() else {
+    let Some(map) = mounted_items.try_read().while_alive() else {
         return false;
     };
     selected.iter().any(|key| {
@@ -632,19 +636,19 @@ impl<K: SortableKey> GroupContext<K> {
     }
 
     pub(super) fn bump_mounted_rev(&mut self) {
-        if let Ok(mut rev) = self.mounted_rev.try_write() {
+        if let Some(mut rev) = self.mounted_rev.try_write().while_alive() {
             rev.bump();
         }
     }
 
     pub(super) fn bump_positions_rev(&mut self) {
-        let next = self.positions_rev.try_peek().map(|r| {
+        let next = self.positions_rev.try_peek().while_alive().map(|r| {
             let mut next = *r;
             next.bump();
             next
         });
-        if let Ok(next) = next {
-            if let Ok(mut rev) = self.positions_rev.try_write() {
+        if let Some(next) = next {
+            if let Some(mut rev) = self.positions_rev.try_write().while_alive() {
                 *rev = next;
             }
         }
@@ -655,10 +659,16 @@ impl<K: SortableKey> GroupContext<K> {
         if !sel_set.0.contains(id) {
             return Vec::new();
         }
-        let mounted_rev = self.mounted_rev.try_read().map(|r| *r).unwrap_or_default();
+        let mounted_rev = self
+            .mounted_rev
+            .try_read()
+            .while_alive()
+            .map(|r| *r)
+            .unwrap_or_default();
         let batch_rev = self
             .batch_mounted_rev
             .try_read()
+            .while_alive()
             .map(|r| *r)
             .unwrap_or_default();
         if mounted_rev == batch_rev {

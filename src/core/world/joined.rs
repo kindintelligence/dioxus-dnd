@@ -1,6 +1,7 @@
 //! A provider's world membership and the joined-window handle: qualified
 //! zone resolution, foreign-window lookup, and overlay presentation.
 
+use crate::core::access::TryAccess;
 use std::fmt;
 
 use dioxus::prelude::ReadableExt;
@@ -185,7 +186,8 @@ impl<T: Clone + 'static> JoinedWindow<T> {
         self.world
             .rejected_locations
             .try_read()
-            .is_ok_and(|locations| locations.contains(&self.location(zone)))
+            .while_alive()
+            .is_some_and(|locations| locations.contains(&self.location(zone)))
     }
 
     /// Active pointer in this window's client CSS px. Falls back to the
@@ -230,7 +232,7 @@ impl<T: Clone + 'static> JoinedWindow<T> {
                     .world
                     .presenting_window
                     .try_read()
-                    .ok()
+                    .while_alive()
                     .and_then(|value| *value)
                 {
                     return presenter == self.key;

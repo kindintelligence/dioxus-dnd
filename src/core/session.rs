@@ -1,6 +1,7 @@
 //! Pointer-session completion: commit a result before receiver code runs,
 //! then notify the originating source exactly once.
 
+use crate::core::access::TryAccess;
 use dioxus::prelude::*;
 
 use super::monitor::CancelReason;
@@ -145,7 +146,7 @@ impl<T: Clone + 'static> DndContext<T> {
         self.runtime
             .completion
             .try_read()
-            .ok()?
+            .while_alive()?
             .as_ref()
             .map(|completion| completion.id)
     }
@@ -159,7 +160,7 @@ impl<T: Clone + 'static> DndContext<T> {
             .runtime
             .completion
             .try_read()
-            .ok()?
+            .while_alive()?
             .filter(|completion| completion.id == id)?;
         match completion.status {
             CompletionStatus::Pending => None,
@@ -170,7 +171,7 @@ impl<T: Clone + 'static> DndContext<T> {
     /// Commit outcome before receiver callbacks run so a synchronous unmount
     /// finalizes this result instead of cancelling it.
     pub(crate) fn commit_source(&mut self, id: DragSessionId, result: DragCompletion) -> bool {
-        let Ok(mut slot) = self.runtime.completion.try_write() else {
+        let Some(mut slot) = self.runtime.completion.try_write().while_alive() else {
             return false;
         };
         let Some(completion) = slot.as_mut().filter(|c| c.id == id) else {
@@ -185,7 +186,7 @@ impl<T: Clone + 'static> DndContext<T> {
     /// Fire a previously committed result exactly once.
     pub(crate) fn finalize_source(&mut self, id: DragSessionId) -> bool {
         let completion = {
-            let Ok(mut slot) = self.runtime.completion.try_write() else {
+            let Some(mut slot) = self.runtime.completion.try_write().while_alive() else {
                 return false;
             };
             let Some(entry) = slot.as_ref().filter(|c| c.id == id) else {
@@ -227,8 +228,8 @@ impl<T: Clone + 'static> DndContext<T> {
     pub(crate) fn abandon_session(&mut self, id: DragSessionId, reason: CancelReason) -> bool {
         // Detach before `cancel_state` emits so a reentrant replacement drag
         // neither invokes this dead callback nor gets its own completion cleared.
-        let Some(should_cancel) = (match self.runtime.completion.try_write() {
-            Ok(mut slot) => match slot.as_ref().filter(|c| c.id == id) {
+        let Some(should_cancel) = (match self.runtime.completion.try_write().while_alive() {
+            Some(mut slot) => match slot.as_ref().filter(|c| c.id == id) {
                 Some(entry) => {
                     let pending = matches!(entry.status, CompletionStatus::Pending);
                     *slot = None;
@@ -236,7 +237,7 @@ impl<T: Clone + 'static> DndContext<T> {
                 }
                 None => None,
             },
-            Err(_) => None,
+            None => None,
         }) else {
             return false;
         };

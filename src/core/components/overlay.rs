@@ -5,6 +5,7 @@ use std::time::Duration;
 use dioxus::html::MountedData;
 use dioxus::prelude::*;
 
+use crate::core::access::TryAccess;
 use crate::core::hooks::{try_use_zone_registry, use_dnd, SettleCapability, SettleFlag};
 use crate::core::modifiers::{apply_modifiers, DragModifier, ModifierCtx};
 use crate::core::monitor::DragSnapshot;
@@ -449,7 +450,10 @@ pub fn DragOverlay<T: DndPayload>(
                 f.arm(settle_capability);
             }
         } else if flag.is_some_and(|flag| flag.release(settle_capability)) && dnd.alive() {
-            let owned = owned_settle_generation.try_read().ok().and_then(|g| *g);
+            let owned = owned_settle_generation
+                .try_read()
+                .while_alive()
+                .and_then(|g| *g);
             finish_owned_settle(&mut dnd, membership, owned);
             owned_settle_generation.set(None);
         }
@@ -461,7 +465,10 @@ pub fn DragOverlay<T: DndPayload>(
         // Unmounting mid-glide loses `transitionend`; `alive()` guards against
         // shared state dying first during multi-window shutdown.
         if still_armed && dnd.alive() {
-            let owned = owned_settle_generation.try_read().ok().and_then(|g| *g);
+            let owned = owned_settle_generation
+                .try_read()
+                .while_alive()
+                .and_then(|g| *g);
             finish_owned_settle(&mut dnd, membership, owned);
         }
     });
@@ -552,7 +559,11 @@ pub fn DragOverlay<T: DndPayload>(
             if peek_settle_token(&dnd, membership) != Some(generation) {
                 return;
             }
-            if latest_duration.try_read().is_ok_and(|d| d.is_zero()) {
+            if latest_duration
+                .try_read()
+                .while_alive()
+                .is_some_and(|d| d.is_zero())
+            {
                 settled(generation);
                 return;
             }
@@ -568,7 +579,7 @@ pub fn DragOverlay<T: DndPayload>(
             };
             let d = to.center() - from.center();
             if !d.is_finite() || (d.x.abs() < 1.0 && d.y.abs() < 1.0) {
-                if let Ok(mut phase) = settle_phase.try_write() {
+                if let Some(mut phase) = settle_phase.try_write().while_alive() {
                     *phase = SettlePhase::Measured {
                         generation,
                         from,
@@ -576,7 +587,7 @@ pub fn DragOverlay<T: DndPayload>(
                     };
                 }
                 settled(generation);
-            } else if let Ok(mut phase) = settle_phase.try_write() {
+            } else if let Some(mut phase) = settle_phase.try_write().while_alive() {
                 *phase = SettlePhase::Measured {
                     generation,
                     from,
@@ -603,7 +614,12 @@ pub fn DragOverlay<T: DndPayload>(
     // windows never subscribe to per-move pointer updates.
     if let Some(j) = membership {
         if !j.is_presenting_overlay(overlay_phase) {
-            if dragging && last_drag_anchor.try_read().is_ok_and(|a| a.is_some()) {
+            if dragging
+                && last_drag_anchor
+                    .try_read()
+                    .while_alive()
+                    .is_some_and(|a| a.is_some())
+            {
                 last_drag_anchor.set(None);
             }
             return rsx! {};
@@ -628,7 +644,12 @@ pub fn DragOverlay<T: DndPayload>(
             match j.present_overlay(dnd.pointer(), dnd.grab(), overlay_phase, scaling) {
                 Some(placed) => (placed.top_left, placed.scale),
                 None => {
-                    if dragging && last_drag_anchor.try_read().is_ok_and(|a| a.is_some()) {
+                    if dragging
+                        && last_drag_anchor
+                            .try_read()
+                            .while_alive()
+                            .is_some_and(|a| a.is_some())
+                    {
                         last_drag_anchor.set(None);
                     }
                     return rsx! {};
@@ -647,7 +668,7 @@ pub fn DragOverlay<T: DndPayload>(
         if settling {
             if let Some(frozen) = last_drag_anchor
                 .try_read()
-                .ok()
+                .while_alive()
                 .and_then(|cached| *cached)
                 .filter(|cached| cached.generation == drag_gen)
                 .map(|cached| cached.value)
@@ -691,7 +712,11 @@ pub fn DragOverlay<T: DndPayload>(
                 }));
             }
         }
-    } else if last_drag_anchor.try_read().is_ok_and(|a| a.is_some()) {
+    } else if last_drag_anchor
+        .try_read()
+        .while_alive()
+        .is_some_and(|a| a.is_some())
+    {
         last_drag_anchor.set(None);
     }
     let snapshot_for_render = if render_snapshot.is_some() {

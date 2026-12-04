@@ -1,5 +1,6 @@
 #![doc = include_str!("../docs/api/testing.md")]
 
+use crate::core::access::TryAccess;
 use std::any::{Any, TypeId};
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -162,6 +163,7 @@ impl<T: DndPayload> DragSim<T> {
     fn strings(&self) -> DndStrings {
         self.strings
             .try_read()
+            .while_alive()
             .map(|s| s.clone())
             .unwrap_or_default()
     }

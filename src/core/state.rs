@@ -6,6 +6,7 @@ use std::fmt;
 
 use dioxus::prelude::*;
 
+use super::access::TryAccess;
 use super::monitor::{CancelReason, DndEvent, DndMonitor, DragSnapshot, DropReceipt};
 use super::session::{SourceCompletion, StartPrep};
 use super::types::{
@@ -489,7 +490,8 @@ impl<T: Clone + 'static> DndContext<T> {
                 .state
                 .refocus()
                 .try_peek()
-                .is_ok_and(|refocus| refocus.is_some())
+                .while_alive()
+                .is_some_and(|refocus| refocus.is_some())
     }
 
     /// Record the dragged element's client rect for custom drag sources (see
@@ -533,9 +535,10 @@ impl<T: Clone + 'static> DndContext<T> {
             .runtime
             .proposed_effect
             .try_peek()
-            .is_ok_and(|current| *current != effect)
+            .while_alive()
+            .is_some_and(|current| *current != effect)
         {
-            if let Ok(mut slot) = self.runtime.proposed_effect.try_write() {
+            if let Some(mut slot) = self.runtime.proposed_effect.try_write().while_alive() {
                 *slot = effect;
             }
         }
@@ -553,9 +556,10 @@ impl<T: Clone + 'static> DndContext<T> {
             .runtime
             .rejected_over
             .try_peek()
-            .is_ok_and(|current| !current.is_empty())
+            .while_alive()
+            .is_some_and(|current| !current.is_empty())
         {
-            if let Ok(mut slot) = self.runtime.rejected_over.try_write() {
+            if let Some(mut slot) = self.runtime.rejected_over.try_write().while_alive() {
                 slot.clear();
             }
         }
@@ -566,9 +570,10 @@ impl<T: Clone + 'static> DndContext<T> {
             .runtime
             .settle_snapshot
             .try_read()
-            .is_ok_and(|snap| snap.is_some())
+            .while_alive()
+            .is_some_and(|snap| snap.is_some())
         {
-            if let Ok(mut slot) = self.runtime.settle_snapshot.try_write() {
+            if let Some(mut slot) = self.runtime.settle_snapshot.try_write().while_alive() {
                 *slot = None;
             }
         }
@@ -584,11 +589,12 @@ impl<T: Clone + 'static> DndContext<T> {
             .runtime
             .rejected_over
             .try_peek()
-            .is_ok_and(|current| *current == zones)
+            .while_alive()
+            .is_some_and(|current| *current == zones)
         {
             return;
         }
-        if let Ok(mut slot) = self.runtime.rejected_over.try_write() {
+        if let Some(mut slot) = self.runtime.rejected_over.try_write().while_alive() {
             *slot = zones;
         }
     }
@@ -783,7 +789,7 @@ impl<T: Clone + 'static> DndContext<T> {
     /// Dead-safe liveness check for destructors: `Store` lens reads panic on a
     /// dropped store (even `try_` variants), whereas `Signal::try_peek` does not.
     pub(crate) fn alive(&self) -> bool {
-        self.announcement.try_peek().is_ok()
+        self.announcement.try_peek().while_alive().is_some()
     }
 
     /// Abort the drag and reset all state.
@@ -965,7 +971,7 @@ impl<T: Clone + 'static> DndContext<T> {
         self.runtime
             .settle_snapshot
             .try_read()
-            .ok()
+            .while_alive()
             .and_then(|snap| snap.clone())
     }
 
@@ -988,6 +994,7 @@ impl<T: Clone + 'static> DndContext<T> {
         self.runtime
             .rejected_over
             .try_read()
+            .while_alive()
             .map(|zones| zones.clone())
             .unwrap_or_default()
     }
@@ -1001,7 +1008,8 @@ impl<T: Clone + 'static> DndContext<T> {
         self.runtime
             .rejected_over
             .try_read()
-            .is_ok_and(|zones| zones.contains(&zone))
+            .while_alive()
+            .is_some_and(|zones| zones.contains(&zone))
     }
 
     /// Zone the drag started from.
@@ -1065,6 +1073,7 @@ impl<T: Clone + 'static> DndContext<T> {
         self.runtime
             .proposed_effect
             .try_peek()
+            .while_alive()
             .map(|effect| *effect)
             .unwrap_or_default()
     }

@@ -1,5 +1,6 @@
 #![doc = include_str!("../../docs/api/core.md")]
 
+pub(crate) mod access;
 pub mod activation;
 pub mod collision;
 pub mod components;

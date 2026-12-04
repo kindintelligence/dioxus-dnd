@@ -180,46 +180,61 @@ fn query_lookups_share_the_policy_pipeline() {
     dom.rebuild_in_place();
 }
 
-fn structural_borrow_probe() -> Element {
-    let mut registry = ZoneRegistry::<u8>::new();
-    let record = |id: u32| ZoneRecord {
-        id: ZoneId::new(id),
-        parent: None,
-        label: None,
-        on_drop: Callback::new(|_| {}),
-        accepts: None,
-        priority: 0,
-        mounted: None,
-        rect: Some(Rect::new(0.0, 0.0, 10.0, 10.0)),
-    };
-    registry.register(record(1));
-
-    {
-        let entries = registry.entries;
-        let _guard = entries.read();
-        registry.register(record(2));
+/// A registry call that meets a borrow someone else holds is a re-entrancy
+/// bug: `report_conflict` panics in debug builds so tests see it, and release
+/// builds skip the call with a warning.
+fn conflicting(call: impl FnOnce()) {
+    if cfg!(debug_assertions) {
+        let message = expect_panic(call);
+        assert!(
+            message.contains("signal already borrowed"),
+            "unexpected panic: {message}"
+        );
+    } else {
+        call();
     }
-    assert!(registry.get(ZoneId::new(2)).is_none());
-    assert!(registry
-        .current_registration(ZoneId::new(2), "test")
-        .is_none());
-
-    {
-        let entries = registry.entries;
-        let _guard = entries.read();
-        registry.unregister(ZoneId::new(1));
-    }
-    assert!(registry.get(ZoneId::new(1)).is_some());
-    assert!(registry
-        .current_registration(ZoneId::new(1), "test")
-        .is_some());
-    rsx! {}
 }
 
 #[test]
 fn structural_borrow_failures_cannot_split_registry_state() {
-    let mut dom = VirtualDom::new(structural_borrow_probe);
+    let mut dom = TestDom::new(|| rsx! {});
     dom.rebuild_in_place();
+    dom.in_scope(ScopeId::APP, || {
+        let mut registry = ZoneRegistry::<u8>::new();
+        let record = |id: u32| ZoneRecord {
+            id: ZoneId::new(id),
+            parent: None,
+            label: None,
+            on_drop: Callback::new(|_| {}),
+            accepts: None,
+            priority: 0,
+            mounted: None,
+            rect: Some(Rect::new(0.0, 0.0, 10.0, 10.0)),
+        };
+        registry.register(record(1));
+
+        {
+            let entries = registry.entries;
+            let _guard = entries.read();
+            conflicting(|| {
+                registry.register(record(2));
+            });
+        }
+        assert!(registry.get(ZoneId::new(2)).is_none());
+        assert!(registry
+            .current_registration(ZoneId::new(2), "test")
+            .is_none());
+
+        {
+            let entries = registry.entries;
+            let _guard = entries.read();
+            conflicting(|| registry.unregister(ZoneId::new(1)));
+        }
+        assert!(registry.get(ZoneId::new(1)).is_some());
+        assert!(registry
+            .current_registration(ZoneId::new(1), "test")
+            .is_some());
+    });
 }
 
 fn resolve_skips_unmeasured_acceptance_and_nan_probe() -> Element {

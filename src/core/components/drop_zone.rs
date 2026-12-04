@@ -1,3 +1,4 @@
+use crate::core::access::TryAccess;
 use std::fmt;
 use std::rc::Rc;
 
@@ -405,7 +406,7 @@ fn use_drop_zone_attrs_with_parent<T: DndPayload>(
     }));
     let live_edge = live_edge_memo();
     let on_mounted_cb = use_callback(move |mounted: Rc<MountedData>| {
-        if let Ok(reg) = registration.try_read() {
+        if let Some(reg) = registration.try_read().while_alive() {
             crate::core::hooks::mount_and_measure_zone(registry, *reg, mounted);
         }
     });
