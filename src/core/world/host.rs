@@ -3,15 +3,43 @@
 use crate::core::access::TryAccess;
 use dioxus::prelude::*;
 
-use crate::core::components::{drop_query, DropCompletion, SettleRoute};
+use crate::core::components::{drop_query, release, ReceivingWindow, Released};
 use crate::core::monitor::CancelReason;
-use crate::core::registry::UnmountedWarnContext;
 use crate::core::session::DragCompletion;
 use crate::core::types::{effective_effect, DropEffect, GlobalPoint};
 
 use super::drag::WorldPhase;
 use super::geometry::WindowKey;
 use super::state::{set_if_changed, try_peek_copy, DndWorld, ZoneLocation};
+
+/// What [`DndWorld::drop_at_global`] did with a host-reported release.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum GlobalDrop {
+    /// The drop landed in this window-qualified zone.
+    Delivered(ZoneLocation),
+    /// The receiving window is re-measuring its zones (their rects can only
+    /// be read asynchronously, as on desktop); the drop lands, or the drag is
+    /// cancelled, once that finishes.
+    Measuring,
+    /// The release did not land: no zone took it, so the drag was cancelled,
+    /// or an `accepts`/`on_drop` callback ended or replaced the drag first.
+    Missed,
+    /// No bridged pointer drag was in flight (idle, a keyboard drag, or
+    /// bridging is off), so nothing happened.
+    Ignored,
+}
+
+impl GlobalDrop {
+    /// The zone the drop landed in, if it already did.
+    #[must_use]
+    pub const fn location(self) -> Option<ZoneLocation> {
+        match self {
+            Self::Delivered(location) => Some(location),
+            Self::Measuring | Self::Missed | Self::Ignored => None,
+        }
+    }
+}
 
 impl<T: Clone + 'static> DndWorld<T> {
     /// Active drag modifiers, or empty when no world drag is in flight.
@@ -130,7 +158,8 @@ impl<T: Clone + 'static> DndWorld<T> {
             return;
         }
         let mut ctx = self.ctx;
-        if !ctx.dragging_peek() || !ctx.mode_peek().is_pointer() {
+        // A released drag waiting on rect reads keeps the hover it was released over.
+        if !ctx.dragging_peek() || !ctx.mode_peek().is_pointer() || ctx.release_pending() {
             return;
         }
         let Some(origin) = self.active_record() else {
@@ -155,72 +184,56 @@ impl<T: Clone + 'static> DndWorld<T> {
 
     /// Complete an in-flight pointer drag at `global` (global desktop
     /// coordinates: physical px on Windows/X11, AppKit logical points on macOS)
-    /// using the receiving window's drop policy, returning the receiving
-    /// window-qualified zone. Idempotent no-op returning `None` when idle or
-    /// bridging is disabled.
+    /// in the window under it, picking the target exactly as the gesture does:
+    /// re-measure that window's zones, take an exact hit, else the best
+    /// acceptable zone within its release policy's recovery radius.
+    /// Idempotent: a release with no bridged drag in flight is
+    /// [`GlobalDrop::Ignored`].
     #[must_use]
-    pub fn drop_at_global(&self, global: GlobalPoint) -> Option<ZoneLocation>
+    pub fn drop_at_global(&self, global: GlobalPoint) -> GlobalDrop
     where
         T: PartialEq,
     {
         if !self.bridging_enabled() {
-            return None;
+            return GlobalDrop::Ignored;
         }
-        let mut ctx = self.ctx;
+        let ctx = self.ctx;
         if !ctx.dragging_peek() || !ctx.mode_peek().is_pointer() {
-            return None;
+            return GlobalDrop::Ignored;
         }
-        let token = self.drag_generation_peek()?;
+        let Some(token) = self.drag_generation_peek() else {
+            return GlobalDrop::Ignored;
+        };
+        if ctx.release_pending() {
+            return GlobalDrop::Measuring;
+        }
         // The release is authoritative even when no final tracking tick ran.
         self.track_global(global);
         if !self.is_drag_generation(token) {
-            return None;
+            return GlobalDrop::Missed;
         }
         let session = self.drag_session();
-        let Some((rec, local)) = self.resolve_global(global) else {
+        let Some((record, local)) = self.resolve_global(global) else {
             self.finish_active(session, DragCompletion::Cancelled(CancelReason::NoTarget));
-            return None;
+            return GlobalDrop::Missed;
         };
         // Peek so imperative drop delivery does not subscribe the caller.
         let modifiers = try_peek_copy(self.modifiers).unwrap_or_else(Modifiers::empty);
         let effect = effective_effect(ctx.effect_peek(), modifiers);
-        let target = ctx.payload_peek().and_then(|payload| {
-            let query = drop_query(&ctx, payload, effect);
-            let radius = rec.registry.release_policy().recovery_radius;
-            rec.registry
-                .resolve(&query, local, self.active_rect_in(rec, local), radius)
-                .map(|(zone, _)| zone)
-        });
-        let delivered = target.filter(|zone| {
-            crate::core::components::deliver_drop(
-                rec.registry,
-                &mut ctx,
-                SettleRoute::world(Some(rec.settle), self, rec.key),
-                DropCompletion::World {
-                    world: self,
-                    session,
-                },
-                *zone,
-                local,
-                effect,
-            )
-            .is_delivered()
-        });
-        match delivered {
-            Some(zone) => Some(ZoneLocation {
-                window: rec.key,
+        match release(
+            ctx,
+            ReceivingWindow::window(*self, record),
+            session,
+            local,
+            effect,
+        ) {
+            Released::Delivered(zone) => GlobalDrop::Delivered(ZoneLocation {
+                window: record.key,
                 zone,
             }),
-            None => {
-                // Re-check generation: an `accepts` or `on_drop` callback may have
-                // synchronously started a replacement drag.
-                if self.is_drag_generation(token) {
-                    rec.registry
-                        .warn_if_unmounted(UnmountedWarnContext::DroppedWithoutTarget);
-                    self.finish_active(session, DragCompletion::Cancelled(CancelReason::NoTarget));
-                }
-                None
-            }
+            Released::Measuring => GlobalDrop::Measuring,
+            Released::Cancelled | Released::Superseded => GlobalDrop::Missed,
+            Released::Idle => GlobalDrop::Ignored,
         }
     }
 
@@ -269,7 +282,7 @@ mod tests {
     use crate::core::types::{
         DragMode, DropEffect, GlobalPoint, Point, PointerKind, Rect, ScaleFactor, Size, ZoneId,
     };
-    use crate::core::world::{use_dnd_world, DndWorld, ZoneLocation};
+    use crate::core::world::{use_dnd_world, DndWorld, GlobalDrop, ZoneLocation};
     use crate::test::harness::TestDom;
 
     struct WarnCounter(Arc<AtomicUsize>);
@@ -429,7 +442,10 @@ mod tests {
             // Rejected drop_at_global clears rejected_locations.
             world.track_global(GlobalPoint::new(550.0, 50.0));
             assert_eq!(world.rejected_locations().len(), 1);
-            assert_eq!(world.drop_at_global(GlobalPoint::new(550.0, 50.0)), None);
+            assert_eq!(
+                world.drop_at_global(GlobalPoint::new(550.0, 50.0)),
+                GlobalDrop::Missed
+            );
             assert!(world.rejected_locations().is_empty());
         });
     }
@@ -481,7 +497,10 @@ mod tests {
                     DragMode::Pointer(PointerKind::Mouse),
                 );
                 world.begin_from(rec_a.key);
-                assert_eq!(world.drop_at_global(GlobalPoint::new(550.0, 50.0)), None);
+                assert_eq!(
+                    world.drop_at_global(GlobalPoint::new(550.0, 50.0)),
+                    GlobalDrop::Missed
+                );
             });
             assert_eq!(warns.load(Ordering::Relaxed), 1);
         });

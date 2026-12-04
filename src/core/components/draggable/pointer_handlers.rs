@@ -12,20 +12,17 @@ use crate::core::registry::UnmountedWarnContext;
 use crate::core::session::DragCompletion;
 use crate::core::state::{DndContext, DragStart};
 use crate::core::types::{
-    effective_effect, DndPayload, DragSessionId, DropEffect, Point, PointerId, PointerKind, Rect,
-    TouchSense,
+    effective_effect, DndPayload, DragSessionId, Point, PointerId, PointerKind, Rect, TouchSense,
 };
-use crate::core::world::{JoinedWindow, WindowRecord};
+use crate::core::world::JoinedWindow;
 use crate::core::{
     platform, transition_with, GestureEffect, GestureEvent, GesturePhase, Promotion,
 };
 
-use super::super::delivery::{
-    deliver_drop, drop_query, resolve_drag_target, update_drag_hover, DropCompletion, DropDelivery,
-    SettleRoute, RELEASE_RECOVERY_MOVES,
-};
+use super::super::delivery::{update_drag_hover, RELEASE_RECOVERY_MOVES};
 use super::super::handle::PendingActivation;
 use super::super::pointer::{pointer_client, primary_press_for};
+use super::super::release::{release_pointer, ReceivingWindow};
 use super::options::{HoldTrigger, MeasureGeneration};
 use super::DraggableRuntime;
 
@@ -274,79 +271,6 @@ fn handle_begin_drag<T: DndPayload>(
     }
 }
 
-fn finish_foreign_window_drop<T: DndPayload>(
-    mut rt: DraggableRuntime<T>,
-    joined: JoinedWindow<T>,
-    rec: WindowRecord<T>,
-    local: Point,
-    id: DragSessionId,
-    effect: DropEffect,
-) {
-    spawn(async move {
-        if !rt.dnd.is_session(id) || !joined.world.is_drag_session(id) {
-            return;
-        }
-        let query = rt
-            .dnd
-            .payload_peek()
-            .map(|payload| drop_query(&rt.dnd, payload, effect));
-        let mut target = query.as_ref().and_then(|query| {
-            rec.registry
-                .resolve(query, local, joined.world.active_rect_in(rec, local), 0.0)
-                .map(|(zone, _)| zone)
-        });
-        if target.is_none() {
-            rec.registry.measure_all().await;
-            if !rt.dnd.is_session(id) || !joined.world.is_drag_session(id) {
-                return;
-            }
-            let query = rt
-                .dnd
-                .payload_peek()
-                .map(|payload| drop_query(&rt.dnd, payload, effect));
-            target = query.as_ref().and_then(|query| {
-                rec.registry
-                    .resolve(
-                        query,
-                        local,
-                        joined.world.active_rect_in(rec, local),
-                        rec.registry.release_policy().recovery_radius,
-                    )
-                    .map(|(zone, _)| zone)
-            });
-        }
-        if !rt.dnd.is_session(id) || !joined.world.is_drag_session(id) {
-            return;
-        }
-        let delivery = target
-            .map(|t| {
-                deliver_drop(
-                    rec.registry,
-                    &mut rt.dnd,
-                    SettleRoute::world(Some(rec.settle), &joined.world, rec.key),
-                    DropCompletion::World {
-                        world: &joined.world,
-                        session: Some(id),
-                    },
-                    t,
-                    local,
-                    effect,
-                )
-            })
-            .unwrap_or(DropDelivery::Rejected);
-        if delivery == DropDelivery::Rejected {
-            rec.registry
-                .warn_if_unmounted(UnmountedWarnContext::DroppedWithoutTarget);
-            finish_pointer_source(
-                Some(joined),
-                &mut rt.dnd,
-                id,
-                DragCompletion::Cancelled(CancelReason::NoTarget),
-            );
-        }
-    });
-}
-
 fn finish_drop<T: DndPayload>(mut rt: DraggableRuntime<T>, point: Point) {
     let Some(id) = *rt.session.read() else {
         return;
@@ -365,49 +289,10 @@ fn finish_drop<T: DndPayload>(mut rt: DraggableRuntime<T>, point: Point) {
     }
     let effect = effective_effect(rt.effect, current_mods);
     rt.dnd.set_proposed_effect(effect);
-    if let Some(joined) = rt.membership {
-        if let Some((rec, local)) = joined.foreign_window_under(point) {
-            finish_foreign_window_drop(rt, joined, rec, local, id, effect);
-            return;
-        }
-    }
-    let cached_target = resolve_drag_target(rt.registry, &rt.dnd, point, effect, 0.0);
-    if let Some(target) = cached_target {
-        if rt.deliver_to(target, point, effect) != DropDelivery::Rejected {
-            return;
-        }
-    }
-    spawn(async move {
-        rt.registry.measure_all().await;
-        if !rt.dnd.is_session(id)
-            || rt
-                .membership
-                .is_some_and(|joined| !joined.world.is_drag_session(id))
-        {
-            return;
-        }
-        let target = resolve_drag_target(
-            rt.registry,
-            &rt.dnd,
-            point,
-            effect,
-            rt.registry.release_policy().recovery_radius,
-        );
-        let delivery = match target {
-            Some(t) => rt.deliver_to(t, point, effect),
-            None => DropDelivery::Rejected,
-        };
-        if delivery == DropDelivery::Rejected {
-            rt.registry
-                .warn_if_unmounted(UnmountedWarnContext::DroppedWithoutTarget);
-            finish_pointer_source(
-                rt.membership,
-                &mut rt.dnd,
-                id,
-                DragCompletion::Cancelled(CancelReason::NoTarget),
-            );
-        }
-    });
+    let own = ReceivingWindow::own(rt.registry, rt.settle_flag, rt.membership);
+    // The outcome already reached the source and the zone (`on_drop` /
+    // `on_drag_end`); the gesture has nothing left to do with it.
+    let _ = release_pointer(rt.dnd, own, rt.membership, Some(id), point, effect);
 }
 
 fn start_source_measurement<T: DndPayload>(

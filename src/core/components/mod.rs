@@ -17,6 +17,7 @@ mod handle;
 mod overlay;
 mod pointer;
 mod provider;
+mod release;
 
 pub use draggable::{use_draggable_attrs, Draggable, DraggableAttrs, DraggableOptions};
 pub(crate) use drop_zone::FlatDropZone;
@@ -114,10 +115,11 @@ where
 #[cfg(test)]
 pub(crate) use delivery::DropDelivery;
 pub(crate) use delivery::{
-    deliver_drop, drop_query, resolve_drag_target, update_drag_hover, DropCompletion, SettleRoute,
+    deliver_drop, drop_query, update_drag_hover, DropCompletion, SettleRoute,
 };
 pub(crate) use handle::{ActivatorContext, PendingActivation};
 pub(crate) use pointer::{pointer_client, primary_press, CssAnimationTimer};
+pub(crate) use release::{release, release_pointer, ReceivingWindow, Released};
 
 /// Z-index for full-viewport pointer-capture fallback shields (below `OVERLAY_Z_INDEX`).
 pub(crate) const CAPTURE_SHIELD_Z_INDEX: u32 = 9998;

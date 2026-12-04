@@ -14,6 +14,9 @@ and [examples/desktop-multiwindow/](../../examples/desktop-multiwindow/) (board 
   Dioxus's thread-local signal storage, so a write in window A re-renders window B directly.
 - `use_dnd_world::<T>()` creates and provides the world once; `world.vdom(root)` pre-seeds sibling
   windows while keeping normal `.with_root_context(...)` chaining.
+- A release picks its zone the same way on every platform: the receiving window's zones are
+  re-measured, then an exact hit wins, then the nearest acceptable zone within the recovery
+  radius, whether the webview or the host bridge saw the release.
 - `MultiWindowProvider<T>` (behind the `desktop` feature) wires geometry above `DndProvider<T>` and
   mounts `DragBridge::<T>` inside it, warning once if no world is in context or if nested under a
   same-type provider.

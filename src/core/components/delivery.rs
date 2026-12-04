@@ -130,7 +130,8 @@ pub(crate) fn drop_query<T: Clone + 'static>(
     }
 }
 
-fn active_rect<T: Clone + 'static>(dnd: &DndContext<T>, point: Point) -> Option<Rect> {
+/// The dragged element's rect if its top-left sits at `point - grab`.
+pub(super) fn active_rect<T: Clone + 'static>(dnd: &DndContext<T>, point: Point) -> Option<Rect> {
     let source = dnd.source_rect_peek()?;
     let grab = dnd.grab_peek();
     Some(Rect::new(
@@ -139,23 +140,6 @@ fn active_rect<T: Clone + 'static>(dnd: &DndContext<T>, point: Point) -> Option<
         source.width,
         source.height,
     ))
-}
-
-pub(crate) fn resolve_drag_target<T: Clone + 'static>(
-    registry: ZoneRegistry<T>,
-    dnd: &DndContext<T>,
-    point: Point,
-    proposed_effect: DropEffect,
-    max_distance: f64,
-) -> Option<ZoneId> {
-    if dnd.phase_peek() != DragPhase::Dragging {
-        return None;
-    }
-    let payload = dnd.payload_peek()?;
-    let query = drop_query(dnd, payload, proposed_effect);
-    registry
-        .resolve(&query, point, active_rect(dnd, point), max_distance)
-        .map(|(zone, _)| zone)
 }
 
 fn resolve_drag_hover_and_rejected<T: Clone + 'static>(

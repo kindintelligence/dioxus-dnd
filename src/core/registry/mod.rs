@@ -4,11 +4,15 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::atomic::AtomicU64;
+use std::task::{Context, Poll, Waker};
 
 use crate::core::access::{report_conflict, BorrowFailure, TryAccess};
-use dioxus::html::MountedData;
+use dioxus::html::geometry::PixelsRect;
+use dioxus::html::{MountedData, MountedResult};
 use dioxus::prelude::*;
 
 use super::collision::ReleasePolicy;
@@ -385,6 +389,28 @@ pub(crate) struct NegotiatedZone<T: Clone + 'static> {
     pub(crate) record: ZoneRecord<T>,
     pub(crate) effect: DropEffect,
     pub(crate) edge: Option<EdgeSet>,
+}
+
+type RectRead = Pin<Box<dyn Future<Output = MountedResult<PixelsRect>>>>;
+
+/// Zone rect reads still in flight after [`ZoneRegistry::measure_now`].
+#[must_use = "await `finish` or the rects stay stale"]
+pub(crate) struct PendingRects(Vec<(ZoneRegistration, RectRead)>);
+
+impl PendingRects {
+    /// Whether every rect was already stored.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Await the outstanding reads, storing each rect in `registry`.
+    pub(crate) async fn finish<T: Clone + 'static>(self, mut registry: ZoneRegistry<T>) {
+        for (registration, read) in self.0 {
+            if let Ok(rect) = read.await {
+                registry.set_rect_if_present(registration, Rect::from(rect));
+            }
+        }
+    }
 }
 
 /// Registry of the currently registered drop zones, in registration order.
@@ -813,13 +839,33 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
     /// Re-measure every mounted zone's client rect and await completion
     /// (synchronous-await counterpart to [`Self::refresh_rects`]).
     pub async fn measure_all(&self) {
-        let zones = self.measurement_targets();
-        for (registration, mounted) in zones {
-            if let Ok(r) = mounted.get_client_rect().await {
-                let mut registry = *self;
-                registry.set_rect_if_present(registration, Rect::from(r));
+        self.measure_now().finish(*self).await;
+    }
+
+    /// Re-measure every mounted zone: store each rect readable now (web's
+    /// synchronous read, or a renderer read that is ready on its first poll)
+    /// and start the rest, returned to await with [`PendingRects::finish`].
+    pub(crate) fn measure_now(&self) -> PendingRects {
+        let mut registry = *self;
+        let mut pending = Vec::new();
+        for (registration, mounted) in self.measurement_targets() {
+            if let Some(rect) = platform::client_rect(&mounted) {
+                registry.set_rect_if_present(registration, rect);
+                continue;
+            }
+            let mut read: RectRead = Box::pin(async move { mounted.get_client_rect().await });
+            match read.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+                Poll::Ready(Ok(rect)) => {
+                    registry.set_rect_if_present(registration, Rect::from(rect));
+                }
+                // An element that cannot be read keeps its last rect, as on
+                // every other measurement path.
+                Poll::Ready(Err(_)) => {}
+                // Already started: awaiting it later reuses the in-flight read.
+                Poll::Pending => pending.push((registration, read)),
             }
         }
+        PendingRects(pending)
     }
 
     /// Re-measure every mounted zone's client rect: synchronously on web,

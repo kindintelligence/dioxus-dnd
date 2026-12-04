@@ -60,7 +60,7 @@ fn App() -> Element {
   `modifiers` constrains motion; automatically skipped during `DragMode::Keyboard`).
 - **Built-in defaults:** Keyboard drag (Space/Enter, arrows, Escape), scroll-friendly touch
   ([Touch and input](touch-and-input.md)), 8px click `activation` distance, 48px near-miss snap
-  with re-measure retry, `data-rejected` feedback on refusing targets, semantic `as_tag: ElementTag`
+  on freshly measured rects, `data-rejected` feedback on refusing targets, semantic `as_tag: ElementTag`
   wrappers, optional `DndProvider { on_event }`, and automatic nested zone hierarchy.
 
 ## Gotchas

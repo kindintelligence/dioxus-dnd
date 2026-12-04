@@ -85,7 +85,9 @@ assert_eq!(sim.release(&dom), Some(FINISHED)); // runs on_drop; None if cancelle
   rendered markup updates only after flushing.
 - **Call `place` after `rebuild_in_place`.** `place` panics on unregistered zones; dynamically
   mounted rows (e.g. virtualized lists) must be placed after they mount.
-- **No automatic re-measure.** If test layout moves, call `place` again.
+- **Placed rects are the layout.** If test layout moves, call `place` again. A release re-measures
+  only zones that carry a mounted element (from a test renderer), and those must agree with what
+  you placed.
 - **Bind `let mut sim`.** Gesture methods take `&mut self` (`DragSim` is `Copy`).
 
 ## Related

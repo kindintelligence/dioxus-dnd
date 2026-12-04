@@ -581,6 +581,45 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
         .map(|hit| (hit.zone, hit.effect))
     }
 
+    /// Where a release at `point` lands, in the one order every release path
+    /// uses: an exact hit on the current rects, else the best acceptable zone
+    /// within the release policy's recovery radius. Each zone's acceptance
+    /// callbacks run at most once. Re-measure the rects first (see
+    /// [`ZoneRegistry::measure_now`]).
+    pub(crate) fn release_target(
+        &self,
+        query: &DropQuery<T>,
+        point: Point,
+        active_rect: Option<Rect>,
+    ) -> Option<(ZoneId, DropEffect)> {
+        let mut source = QuerySource::<T, fn() -> Option<DropQuery<T>>>::Borrowed(query);
+        let mut evaluated = AcceptanceCache::default();
+        let exact = self.resolve_with_policy(
+            self.peek_policy().detector,
+            &mut source,
+            point,
+            active_rect,
+            0.0,
+            Some(&mut evaluated),
+        );
+        let hit = exact.or_else(|| {
+            let policy = self.peek_policy();
+            (policy.recovery_radius > 0.0)
+                .then(|| {
+                    self.resolve_with_policy(
+                        policy.detector,
+                        &mut source,
+                        point,
+                        active_rect,
+                        policy.recovery_radius,
+                        Some(&mut evaluated),
+                    )
+                })
+                .flatten()
+        });
+        hit.map(|hit| (hit.zone, hit.effect))
+    }
+
     /// Zones whose cached rect contains `point` that reject `query` (by
     /// `accepts`, `accepts_query`, `allowed_effects`, or `DropEffect::None`).
     /// Never invokes callbacks on zones whose cached rect does not contain `point`.

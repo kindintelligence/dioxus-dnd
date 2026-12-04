@@ -142,7 +142,7 @@ callbacks are preserved):
 |---|---|
 | `begin_from(key)` | Records origin window for the drag in flight and clears stale presentation state (called by `Draggable`; custom sources call it after starting the drag; with no drag in flight it does nothing). |
 | `track_global(global: GlobalPoint)` | Converts `GlobalPoint` to origin client px, updates shared pointer, and updates cross-window hover. No-op when idle or origin unknown. |
-| `drop_at_global(global: GlobalPoint) -> Option<ZoneLocation>` | Completes drop (`T: PartialEq`) using the receiving window's release policy, returning the receiving window-qualified `ZoneLocation`, or cancels and returns `None` (idempotent when idle). |
+| `drop_at_global(global: GlobalPoint) -> GlobalDrop` | Completes drop (`T: PartialEq`) in the window under `global`, choosing the target exactly as the `Draggable` gesture does (re-measure that window's zones, exact hit, then its `recovery_radius`). Returns `GlobalDrop::Delivered(ZoneLocation)`, `Measuring` (rects read asynchronously, as on desktop: the drop lands or cancels when they arrive; until then further releases also return `Measuring` and `track_global` stands down), `Missed` (nothing took it; the drag was cancelled, or a callback replaced it), or `Ignored` (no bridged pointer drag in flight). `.location()` gives `Option<ZoneLocation>`. |
 | `cancel_drag()` | Aborts active drag from host; stays live even when bridging is disabled. |
 | `modifiers()` / `update_modifiers(m)` | Reads or updates live host modifiers (late events after completion ignored). |
 | `origin_window()` / `active_record()` | Origin window's key or record for the in-flight drag. |

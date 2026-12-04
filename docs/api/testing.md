@@ -94,15 +94,17 @@ Drags start at the coordinate origin with zero grab offset and a `Move` base eff
 
 Behavior notes:
 
-- **Release semantics:** Runs the production delivery path (acceptance filters, `DropOutcome`,
-  closest-edge enrichment, settle routing) using the provider's configured `ReleasePolicy`
-  (`collision` detector, zone `priority` before score and registration order, rejecting zones
-  skipped, and `recovery_radius` near-miss snap defaulting to 48px), returning `None` on cancel.
+- **Release semantics:** Runs the `Draggable` gesture's own release (re-measure, exact hit, then
+  near-miss snap; acceptance filters, `DropOutcome`, closest-edge enrichment, settle routing) using
+  the provider's configured `ReleasePolicy` (`collision` detector, zone `priority` before score and
+  registration order, rejecting zones skipped, and `recovery_radius` near-miss snap defaulting to
+  48px), returning `None` on cancel. Placed rects stay as placed unless a zone carries a mounted
+  element: then its rendered rect wins, so keep a test renderer's layout and your placements in
+  agreement.
 - **Auto-layout scope:** `auto_layout_vertical` and `auto_layout_horizontal` stack every registered
   zone flatly in registration order, including nested containers; prefer `place` or `place_by_label`
   when testing parent/child hierarchies.
-- **Not simulated:** Pointer capture, auto-scroll, and pre-snap DOM re-measure (covered by the
-  Playwright suite).
+- **Not simulated:** Pointer capture and auto-scroll (covered by the Playwright suite).
 - **Cross-window (`DndWorld`):** `pick_up` anchors to this sim's window. `move_to` resolves via the
   world first (hit in any joined window wins; inside a foreign window outside its zones clears
   hover; unresolved falls back to local registry). Foreign-window `release` resolves against the

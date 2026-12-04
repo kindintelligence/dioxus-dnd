@@ -12,11 +12,11 @@ use dioxus::prelude::*;
 use dioxus::CapturedError;
 
 use crate::core::components::{
-    deliver_drop, drop_query, resolve_drag_target, update_drag_hover, DropCompletion, SettleRoute,
+    deliver_drop, drop_query, release_pointer, update_drag_hover, DropCompletion, ReceivingWindow,
+    Released, SettleRoute,
 };
 use crate::core::hooks::SettleFlag;
 use crate::core::monitor::CancelReason;
-use crate::core::registry::UnmountedWarnContext;
 use crate::core::world::{JoinedWindow, WorldMembership};
 use crate::core::{
     use_dnd, use_dnd_strings, use_zone_registry, Axis, DndContext, DndPayload, DndStrings,
@@ -360,10 +360,15 @@ impl<T: DndPayload> DragSim<T> {
         });
     }
 
-    /// Release at the current pointer position. Returns the zone that
-    /// received the drop, or `None` when the drag cancelled (no acceptable
-    /// zone under the pointer or within the provider's configured recovery
-    /// radius).
+    /// Release at the current pointer position through the gesture's own
+    /// release path. Returns the zone that received the drop, or `None` when
+    /// the drag cancelled (no acceptable zone under the pointer or within the
+    /// receiving provider's recovery radius).
+    ///
+    /// Zones are re-measured first, as on a real release. Placed rects stay
+    /// as placed unless a zone carries a mounted element; if that element's
+    /// rect cannot be read immediately, the drop lands once the read finishes
+    /// (drive the `VirtualDom`) and this returns `None`.
     pub fn release(&mut self, dom: &VirtualDom) -> Option<ZoneId> {
         self.release_as(dom, DropEffect::Move)
     }
@@ -372,8 +377,7 @@ impl<T: DndPayload> DragSim<T> {
     /// copy drop with `DropEffect::Copy`.
     pub fn release_as(&mut self, dom: &VirtualDom, effect: DropEffect) -> Option<ZoneId> {
         let mut dnd = self.dnd;
-        let registry = self.registry;
-        let settle = self.settle;
+        let own = ReceivingWindow::own(self.registry, self.settle, self.membership);
         let membership = self.membership;
         dom.in_runtime(|| {
             let point = dnd.pointer();
@@ -381,105 +385,13 @@ impl<T: DndPayload> DragSim<T> {
             if dnd.dragging() {
                 dnd.set_proposed_effect(effect);
             }
-            // Mirrors gesture foreign-window delivery in target CSS px;
-            // skips pre-snap re-measure since headless rects are placed directly.
-            if let Some(j) = membership {
-                j.sync_global_pointer(point);
-                if let Some((rec, local)) = j.foreign_window_under(point) {
-                    let target = dnd.payload_peek().and_then(|payload| {
-                        let query = drop_query(&dnd, payload, effect);
-                        rec.registry
-                            .resolve(
-                                &query,
-                                local,
-                                j.world.active_rect_in(rec, local),
-                                rec.registry.release_policy().recovery_radius,
-                            )
-                            .map(|(zone, _)| zone)
-                    });
-                    let delivered = target
-                        .filter(|t| {
-                            deliver_drop(
-                                rec.registry,
-                                &mut dnd,
-                                SettleRoute::world(Some(rec.settle), &j.world, rec.key),
-                                DropCompletion::World {
-                                    world: &j.world,
-                                    session,
-                                },
-                                *t,
-                                local,
-                                effect,
-                            )
-                            .is_delivered()
-                        })
-                        .is_some();
-                    if !delivered {
-                        rec.registry
-                            .warn_if_unmounted(UnmountedWarnContext::DroppedWithoutTarget);
-                        j.world.finish_active(
-                            session,
-                            DragCompletion::Cancelled(CancelReason::NoTarget),
-                        );
-                        return None;
-                    }
-                    return target;
-                }
+            match release_pointer(dnd, own, membership, session, point, effect) {
+                Released::Delivered(zone) => Some(zone),
+                Released::Cancelled
+                | Released::Superseded
+                | Released::Measuring
+                | Released::Idle => None,
             }
-            let target = resolve_drag_target(
-                registry,
-                &dnd,
-                point,
-                effect,
-                registry.release_policy().recovery_radius,
-            );
-            let delivered = target
-                .filter(|t| {
-                    match membership {
-                        Some(j) => deliver_drop(
-                            registry,
-                            &mut dnd,
-                            SettleRoute::world(settle, &j.world, j.key),
-                            DropCompletion::World {
-                                world: &j.world,
-                                session,
-                            },
-                            *t,
-                            point,
-                            effect,
-                        ),
-                        None => deliver_drop(
-                            registry,
-                            &mut dnd,
-                            SettleRoute::local(settle),
-                            match session {
-                                Some(session) => DropCompletion::Local(session),
-                                None => DropCompletion::None,
-                            },
-                            *t,
-                            point,
-                            effect,
-                        ),
-                    }
-                    .is_delivered()
-                })
-                .is_some();
-            if !delivered {
-                registry.warn_if_unmounted(UnmountedWarnContext::DroppedWithoutTarget);
-                match membership {
-                    Some(j) => j
-                        .world
-                        .finish_active(session, DragCompletion::Cancelled(CancelReason::NoTarget)),
-                    None => match session {
-                        Some(session) => {
-                            dnd.cancel_session(session, CancelReason::NoTarget);
-                        }
-                        None => dnd.cancel_with_reason(CancelReason::NoTarget),
-                    },
-                }
-                return None;
-            }
-            target
         })
     }
 

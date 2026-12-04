@@ -525,6 +525,26 @@ impl<T: Clone + 'static> DndContext<T> {
                 .is_some_and(|refocus| refocus.is_some())
     }
 
+    /// Whether the active drag was released and is waiting on rect reads
+    /// before it lands; host tracking and further releases stand down.
+    pub(crate) fn release_pending(&self) -> bool {
+        let Some(active) = self.active_drag_token_peek() else {
+            return false;
+        };
+        self.runtime
+            .pending_release
+            .try_peek()
+            .while_alive()
+            .is_some_and(|pending| pending.as_ref().is_some_and(|p| p.token == active))
+    }
+
+    /// Record the active drag's release waiting on rect reads (`None` once it landed).
+    pub(crate) fn set_pending_release(&mut self, release: Option<PendingRelease>) {
+        if let Some(mut pending) = self.runtime.pending_release.try_write().while_alive() {
+            *pending = release;
+        }
+    }
+
     /// Stop the active drag's release if it is waiting to land in `window`,
     /// which closed: its rect reads would never answer. Returns the abandoned
     /// release, which the caller must cancel.

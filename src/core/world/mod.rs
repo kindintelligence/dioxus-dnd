@@ -15,6 +15,7 @@ pub(crate) use drag::WorldDragGeneration;
 #[cfg(feature = "desktop")]
 pub(crate) use drag::WorldDragToken;
 pub use geometry::{FocusStamp, WindowGeometry, WindowKey};
+pub use host::GlobalDrop;
 pub use joined::JoinedWindow;
 pub(crate) use joined::{OverlayPhase, OverlayScaling, WorldHit, WorldMembership};
 pub use state::{DndWorld, WindowRecord, ZoneLocation};
