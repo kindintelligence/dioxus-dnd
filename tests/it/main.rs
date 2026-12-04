@@ -1,10 +1,6 @@
 //! dioxus-dnd's integration tests: one binary, one module per thing tested.
-//!
-//! Every test renders through [`harness::TestDom`], which fails the test
-//! when a component panics or returns `Err` while rendering (Dioxus would
-//! otherwise swallow it in the root error boundary). Build doms with
-//! `TestDom::new` / `TestDom::new_with_props` (or `TestDom::from` for
-//! `DndWorld::vdom`), never a bare `VirtualDom`.
+//! Render through [`harness::TestDom`], never a bare `VirtualDom`, so a
+//! panicking render fails the test.
 
 mod harness;
 

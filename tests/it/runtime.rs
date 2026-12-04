@@ -1,8 +1,5 @@
-//! Runtime tests: the store- and signal-backed state machines, the zone
-//! registry and the components built on them, driven inside a headless
-//! `TestDom` and checked through SSR markup and synthetic DOM events.
-//! Many assertions live inside test components: Dioxus catches a panic
-//! there, and `TestDom` turns the caught panic into a test failure.
+//! Runtime tests: the state machines, zone registry and components, driven
+//! inside a headless `TestDom`; a panic in a test component fails the test.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -282,9 +279,9 @@ fn registry_spatial_step_accepts_and_hit_test() {
     run(app);
 }
 
-/// A near-miss asks each acceptance predicate at most once (the release
-/// contract in docs/api/core.md) and gives equal-distance ties to the later
-/// record in registry order (matching the overlap contract).
+/// A near-miss asks each acceptance predicate at most once and gives
+/// equal-distance ties to the later record in registry order (matching the
+/// overlap contract).
 #[test]
 fn registry_resolve_miss_evaluates_once_and_breaks_ties_to_later_record() {
     fn app() -> Element {
@@ -323,8 +320,7 @@ fn registry_resolve_miss_evaluates_once_and_breaks_ties_to_later_record() {
         assert_eq!(later_calls.get(), 1, "the winner's predicate runs once");
         assert!(earlier_calls.get() <= 1, "no predicate runs twice");
 
-        // A refusing later record hands the tie to the earlier one; both
-        // predicates are asked now, each exactly once.
+        // A refusing later record hands the tie to the earlier one.
         later_verdict.set(Verdict::Refuse);
         earlier_calls.set(0);
         later_calls.set(0);
@@ -2044,8 +2040,7 @@ fn monitor_observes_shared_delivery_lifecycle() {
     MONITOR_EDGES.with_borrow(|edges| assert_eq!(edges, &[Some(Edge::Top)]));
 }
 
-/// The one `accepts` filter sees the drag's source zone: a bin that refuses
-/// drags picked up from itself turns that drop away and takes one from a shelf.
+/// A bin that refuses drags from itself still takes one from a shelf.
 #[test]
 fn drop_zone_accepts_refuses_a_drop_from_the_zone_it_names_as_source() {
     const SHELF: ZoneId = ZoneId::new(9_100);
@@ -2102,8 +2097,7 @@ fn drop_zone_accepts_refuses_a_drop_from_the_zone_it_names_as_source() {
     BIN_DROPS.with_borrow(|drops| assert_eq!(drops, &[(2, Some(SHELF))]));
 }
 
-/// A release that misses exactly and then recovers within the radius asks a
-/// rejecting zone under the pointer once, not once per pass.
+/// An exact miss that recovers within the radius asks the rejecting zone once.
 #[test]
 fn release_runs_each_zone_filter_at_most_once() {
     const REJECTS: ZoneId = ZoneId::new(9_110);
@@ -2148,9 +2142,6 @@ fn release_runs_each_zone_filter_at_most_once() {
     );
 }
 
-/// A tree row re-checks its band when the drop lands; that check sees the
-/// same query as the hover check (drag id and source included), so a filter
-/// keyed on them lets the drop through.
 #[test]
 fn tree_node_target_drop_check_sees_the_drag_id_and_source() {
     const SHELF: ZoneId = ZoneId::new(9_120);
@@ -2795,8 +2786,7 @@ fn animated_components_ship_the_reduced_motion_override() {
         "each nested FlipItem is marked: {html}"
     );
 
-    // Rows are marked while they slide, so the sheet catches every
-    // transition: drag "a" below "c" and both displaced rows carry the mark.
+    // Drag "a" below "c": both displaced rows carry the mark while they slide.
     let fx = ReorderFixture::new(&["a", "b", "c"]);
     let mut list = ReorderHarness::list(&fx);
     list.press_item(0, mouse(50.0, 20.0, MouseStep::Down));
@@ -2900,9 +2890,6 @@ fn provider_dir_prop_sets_registry_direction() {
 /// the rect-refresh channel itself when it's the outermost participant -
 /// a `SortableList` (and `SortableGrid`) inside joins it, which is what
 /// lets autoscrolled sortables re-measure mid-drag.
-///
-/// The probe only records what it sees: Dioxus catches a panic inside a
-/// component's render, so the assertions run here, at test level.
 #[test]
 fn autoscroll_anchors_the_refresh_channel_for_sortables() {
     thread_local! {
@@ -4431,8 +4418,6 @@ fn grid_merges_user_style_after_layout_default() {
 
 // --- Core review regression tests -----------------------------------------
 
-/// The session id stays in the prelude; the multi-window plumbing types
-/// live at `dioxus_dnd::core`.
 #[test]
 fn session_id_is_in_the_prelude_and_window_types_import_from_core() {
     use dioxus_dnd::core::{WindowRecord, ZoneLocation};

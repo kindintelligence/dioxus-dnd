@@ -113,8 +113,7 @@ pub(super) struct ReorderHarness {
     items: Vec<ElementId>,
     rects: Vec<std::rc::Rc<Cell<Rect>>>,
     focus: Vec<std::rc::Rc<Cell<bool>>>,
-    /// The item each pointer pressed: a browser routes that pointer's later
-    /// moves and release there (pointer capture), whatever is under it.
+    /// The item each pointer pressed; pointer capture routes its later events there.
     captured: std::collections::HashMap<i32, ElementId>,
 }
 
@@ -342,8 +341,7 @@ fn sortable_list_keeps_a_mouse_drag_when_a_finger_touches_another_row() {
     let mut list = ReorderHarness::list(&fx);
     list.press_item(0, mouse(50.0, 20.0, MouseStep::Down));
     list.move_to(50.0, 110.0);
-    // A palm on a touchscreen laptop lands on row "b" mid-drag and stays
-    // there long enough to count as a long-press.
+    // A palm lands on row "b" mid-drag and holds past the long-press delay.
     list.press_item(1, finger(7, 50.0, 60.0));
     list.hold_elapses();
     list.move_to(50.0, 112.0);
@@ -361,8 +359,7 @@ fn sortable_list_drag_follows_its_item_when_a_row_above_is_removed() {
     let mut list = ReorderHarness::list(&fx);
     list.press_item(2, mouse(50.0, 100.0, MouseStep::Down));
     list.move_to(50.0, 50.0);
-    // "a" is deleted elsewhere while "c" is in the user's hand, and the pointer
-    // moves in the same frame.
+    // "a" is removed mid-drag, in the same frame as a pointer move.
     fx.overlay_shown.borrow_mut().clear();
     fx.items.borrow_mut().remove(0);
     list.dom.mark_dirty(ScopeId::APP);
@@ -388,7 +385,7 @@ fn sortable_list_overlay_never_shows_another_item_when_a_row_is_inserted_above()
     let mut list = ReorderHarness::list(&fx);
     list.press_item(2, mouse(50.0, 100.0, MouseStep::Down));
     list.move_to(50.0, 50.0);
-    // "x" is added at the front elsewhere, in the same frame as a pointer move.
+    // "x" is inserted at the front mid-drag, in the same frame as a pointer move.
     fx.overlay_shown.borrow_mut().clear();
     fx.items.borrow_mut().insert(0, "x");
     list.dom.mark_dirty(ScopeId::APP);
@@ -414,16 +411,13 @@ fn sortable_list_removing_the_dragged_row_ends_the_drag() {
     let mut list = ReorderHarness::list(&fx);
     list.press_item(1, mouse(50.0, 60.0, MouseStep::Down));
     list.move_to(50.0, 110.0);
-    // "b" is deleted elsewhere mid-drag and "c" closes the gap. Pointer
-    // capture goes with the removed row, so the release may never reach the
-    // list.
+    // "b" is removed mid-drag; its pointer capture (and release) goes with it.
     fx.items.borrow_mut().retain(|item| *item != "b");
     list.rects[2].set(Rect::new(0.0, 40.0, 200.0, 40.0));
     list.rerender();
     assert_eq!(fx.items(), ["a", "c"], "no other row moves in its place");
 
-    // The next press starts a fresh drag instead of being ignored as a
-    // second pointer.
+    // The next press starts a fresh drag, not a second pointer.
     list.press_item(0, mouse(50.0, 20.0, MouseStep::Down));
     list.move_to(50.0, 70.0);
     list.release_at(50.0, 70.0);
@@ -435,8 +429,7 @@ fn sortable_list_removing_a_pressed_row_releases_the_press() {
     let fx = ReorderFixture::new(&["a", "b", "c"]);
     let mut list = ReorderHarness::list(&fx);
     list.press_item(1, mouse(50.0, 60.0, MouseStep::Down));
-    // "b" is deleted before the pointer moves far enough to drag it, and its
-    // release is lost with the row.
+    // "b" is removed before the drag threshold; its release is lost with it.
     fx.items.borrow_mut().retain(|item| *item != "b");
     list.rects[2].set(Rect::new(0.0, 40.0, 200.0, 40.0));
     list.rerender();
@@ -453,8 +446,7 @@ fn sortable_list_without_item_key_ends_a_drag_when_rows_are_added_or_removed() {
     let mut list = ReorderHarness::list(&fx);
     list.press_item(1, mouse(50.0, 60.0, MouseStep::Down));
     list.move_to(50.0, 110.0);
-    // "a" is deleted elsewhere. Without keys, index 1 now shows "c", and the
-    // list cannot tell that "b" is the item in the user's hand.
+    // Without keys, removing "a" puts "c" at the dragged index.
     fx.items.borrow_mut().remove(0);
     list.rerender();
     assert!(
@@ -520,8 +512,7 @@ fn sortable_grid_removing_the_dragged_tile_ends_the_drag() {
     let mut grid = ReorderHarness::grid(&fx);
     grid.press_item(1, mouse(60.0, 20.0, MouseStep::Down));
     grid.move_to(100.0, 20.0);
-    // "b" is deleted elsewhere mid-drag and "c" closes the gap; the release
-    // may never reach the grid.
+    // "b" is removed mid-drag; its release may never reach the grid.
     fx.items.borrow_mut().retain(|item| *item != "b");
     grid.rects[2].set(Rect::new(40.0, 0.0, 40.0, 40.0));
     grid.rerender();
@@ -533,9 +524,6 @@ fn sortable_grid_removing_the_dragged_tile_ends_the_drag() {
     assert_eq!(fx.items(), ["c", "a"], "the next press must start a drag");
 }
 
-/// The keyboard path a `SortableList` gains from the kernel: focus a row,
-/// Space picks it up, arrows walk the other rows, Enter drops, and the live
-/// region voices each step.
 #[test]
 fn sortable_list_reorders_from_the_keyboard_and_announces_each_step() {
     let fx = ReorderFixture::new(&["a", "b", "c"]);
@@ -611,9 +599,6 @@ fn sortable_list_keyboard_escape_puts_the_row_back() {
     assert_eq!(fx.items(), ["a", "b", "c"], "no row moved");
 }
 
-/// A flick picked up and released before the next frame renders still lands
-/// where it was released, judged against this drag's rows rather than the
-/// previous drag's.
 #[test]
 fn sortable_list_a_flick_released_before_the_next_frame_lands_where_released() {
     let fx = ReorderFixture::new(&["a", "b", "c"]);
@@ -692,8 +677,7 @@ fn sortable_grid_in_swap_mode_exchanges_the_two_tiles() {
     );
 }
 
-/// The opening tag of the element whose content starts with `text` (the
-/// nearest tag that opens before it, skipping inline children).
+/// The opening tag of the sortable item whose content starts with `text`.
 pub(super) fn tag_enclosing<'a>(html: &'a str, text: &str) -> &'a str {
     let at = html
         .find(&format!(">{text}<"))
@@ -709,8 +693,6 @@ pub(super) fn tag_enclosing<'a>(html: &'a str, text: &str) -> &'a str {
     }
 }
 
-/// After the app reorders keyed rows while idle, the next drag judges the
-/// pointer against where the rows are now, not where they were mounted.
 #[test]
 fn sortable_list_drag_after_an_idle_keyed_reorder_uses_the_rows_new_places() {
     let order = std::rc::Rc::new(RefCell::new(vec!["a", "b"]));
@@ -823,8 +805,7 @@ fn sortable_list_drag_after_an_idle_keyed_reorder_uses_the_rows_new_places() {
     );
 }
 
-/// Pointer moves inside one tile during a grid drag (across its midline
-/// too) change nothing anyone sees: no DOM writes and no `render` calls.
+/// Even across the tile's midline: no DOM writes and no `render` calls.
 #[test]
 fn sortable_grid_pointer_moves_within_a_tile_change_nothing() {
     #[derive(Clone, Props)]
@@ -936,9 +917,6 @@ fn sortable_grid_pointer_moves_within_a_tile_change_nothing() {
     );
 }
 
-/// A grip press that arrives while another drag is in flight is ignored, and
-/// leaves nothing behind: a later press on that row's body (not its grip)
-/// still does not drag it.
 #[test]
 fn sortable_list_a_grip_pressed_mid_drag_does_not_arm_its_row() {
     #[derive(Clone, Props)]

@@ -114,10 +114,9 @@ pub struct Satellite {
     pub widgets: Signal<Vec<Widget>>,
 }
 
-/// App-wide state created by `use_dnd_world_with`. Its
-/// signals live as long as the world (while any window is open); satellite
-/// scopes are reclaimed on close, while scopes for widgets cloned later are
-/// retained by the world-lived `widget_scopes` signal.
+/// App-wide state created by `use_dnd_world_with`; its signals live while any
+/// window is open. Satellite scopes are reclaimed on close, while scopes for
+/// widgets cloned later are retained by the `widget_scopes` signal.
 #[derive(Clone)]
 pub struct Model {
     pub dock: Signal<Vec<Widget>>,

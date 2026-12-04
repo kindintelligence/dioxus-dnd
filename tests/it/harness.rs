@@ -1,21 +1,6 @@
-//! The headless harness every integration test renders through.
-//!
-//! [`TestDom`] is the one way a test holds a `VirtualDom`. Dioxus catches a
-//! panic inside a component's render and parks it in the root error boundary,
-//! so an `assert!` in a component body cannot fail a test on its own. Every
-//! `TestDom` method that renders asserts afterwards that nothing reached that
-//! boundary, and dropping it checks once more, so a test cannot pass while a
-//! render it caused failed. The raw dom is reachable only as `&VirtualDom`
-//! ([`TestDom::vdom`], which cannot render) and through
-//! [`TestDom::with_vdom_mut`], which checks after the closure.
-//!
-//! Events: [`ElementIdTracker`] records element ids as the dom renders, and
-//! the `dispatch_*` functions deliver synthetic events (the `Test*` payloads)
-//! through the one process-wide `HarnessEvents` converter.
-//!
-//! A test that wants a panic catches it with [`expect_panic`], which keeps it
-//! out of the output: a `panicked at` line then comes from a failure or a
-//! `#[should_panic]` test, never from a panic a test caught on purpose.
+//! The headless harness every integration test renders through: [`TestDom`]
+//! fails the test when a render panics (catch an expected panic with
+//! [`expect_panic`]), and the `dispatch_*` functions deliver synthetic events.
 
 use std::any::Any;
 use std::cell::Cell;

@@ -603,8 +603,7 @@ fn a_drag_ended_through_the_context_alone_is_over_for_the_world_too() {
 
 // --- One release order on every path ---------------------------------------
 
-/// A zone element as the renderer lays it out: what a release reads when it
-/// re-measures. Its read is ready at once, as a headless renderer's would be.
+/// A zone element at a fixed rect whose reads resolve at once.
 #[derive(Clone)]
 struct LaidOut(Rect);
 
@@ -662,8 +661,7 @@ fn window_b_laid_out() -> Element {
     }
 }
 
-/// A rect read that stays pending until the test answers it, as a desktop
-/// webview's read does until its IPC round trip returns.
+/// A rect read that stays pending until the test answers it, like a webview's.
 #[derive(Clone, Default)]
 struct HeldRead(std::rc::Rc<RefCell<HeldReadState>>);
 

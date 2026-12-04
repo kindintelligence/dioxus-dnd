@@ -759,9 +759,8 @@ fn HeroChips(chips: Signal<Vec<Chip>>, bounds: Bounds) -> Element {
     let activation = ActivationPolicy::surface(ActivationConstraint::Distance(2.0));
     let chip_list = chips.read().clone();
 
-    // Each list item must be the keyed `Draggable` itself. A key nested inside
-    // a `for` body leaves the items unkeyed, so moving the dropped chip to the
-    // end (to draw it on top) re-created it and every chip after it.
+    // Each list item must be the keyed `Draggable` itself: a key nested inside
+    // a `for` body leaves the items unkeyed.
     rsx! {
         {chip_list.into_iter().map(|chip| {
             let dragging_this = active_drag.is_some_and(|(id, _)| id == chip.id);
