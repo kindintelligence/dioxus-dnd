@@ -781,7 +781,10 @@ pub fn capture_render_panics() {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             record_panic(info);
-            previous(info);
+            match expect::panic_report() {
+                expect::PanicReport::Print => previous(info),
+                expect::PanicReport::Silence => {}
+            }
         }));
     });
 }

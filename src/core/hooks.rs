@@ -369,7 +369,7 @@ pub(crate) fn use_registered_zone_args<T: Clone + PartialEq + 'static>(
     });
     use_drop(move || {
         if let Some(reg) = current_reg.try_read().while_alive() {
-            registry.unregister_registration(*reg);
+            registry.unregister(*reg);
         }
     });
     use_effect(use_reactive!(|(
@@ -384,7 +384,7 @@ pub(crate) fn use_registered_zone_args<T: Clone + PartialEq + 'static>(
         let tracked_id = registration.zone_id();
         if tracked_id != zone_id {
             let previous = registry.get(tracked_id);
-            registry.unregister_registration(registration);
+            registry.unregister(registration);
             let mut record = ZoneRecord::new(zone_id, on_drop);
             record.parent = parent;
             record.label = label;
@@ -658,7 +658,7 @@ pub fn use_bridge_world_with_priority<T: DndPayload>(
         }
 
         if let Some(old) = effect_registrations.borrow_mut().take() {
-            reg.unregister_registration(old.registration);
+            reg.unregister(old.registration);
             drop(old.writer);
         }
         let mut record = ZoneRecord::new(zone_id, on_drop);
@@ -677,7 +677,7 @@ pub fn use_bridge_world_with_priority<T: DndPayload>(
     }));
     use_drop(move || {
         if let Some(old) = registrations.borrow_mut().take() {
-            reg.unregister_registration(old.registration);
+            reg.unregister(old.registration);
             drop(old.writer);
         }
     });

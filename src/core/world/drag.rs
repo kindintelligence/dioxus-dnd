@@ -116,6 +116,9 @@ impl<T: Clone + 'static> DndWorld<T> {
     /// Start a drag from window `key` for a custom source: the drag starts
     /// on [`Self::context`], anchored to `key` so `ctx.pointer()` maps to it.
     pub fn start_from(&self, key: WindowKey, start: DragStart<T>) {
+        if !self.ctx.alive() {
+            return;
+        }
         let mut ctx = self.ctx;
         ctx.start(start);
         self.begin_from(key);
@@ -537,7 +540,6 @@ mod tests {
         dom.rebuild_in_place();
         let world = WORLD.with_borrow(|slot| slot.expect("test world"));
         let completion = COMPLETION.with_borrow(|slot| slot.expect("completion callback"));
-        // Outside the component: a panic while rendering would not fail the test.
         dom.in_runtime(|| {
             let mut ctx = world.context();
             let session = ctx.start_tracked(

@@ -1,10 +1,9 @@
 use std::cell::Cell;
-use std::panic::{catch_unwind, set_hook, take_hook, AssertUnwindSafe};
-use std::sync::Once;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// Whether this thread's panics reach the panic hook's report.
 #[derive(Clone, Copy)]
-enum PanicReport {
+pub(super) enum PanicReport {
     Print,
     Silence,
 }
@@ -13,18 +12,8 @@ thread_local! {
     static PANIC_REPORT: Cell<PanicReport> = const { Cell::new(PanicReport::Print) };
 }
 
-fn install_quiet_hook() {
-    static QUIET_HOOK: Once = Once::new();
-    QUIET_HOOK.call_once(|| {
-        let report = take_hook();
-        set_hook(Box::new(move |info| {
-            crate::test::record_panic(info);
-            match PANIC_REPORT.get() {
-                PanicReport::Print => report(info),
-                PanicReport::Silence => {}
-            }
-        }));
-    });
+pub(super) fn panic_report() -> PanicReport {
+    PANIC_REPORT.get()
 }
 
 /// Run `f`, which must panic, and return its message without printing it,
@@ -34,7 +23,7 @@ fn install_quiet_hook() {
 /// Panics when `f` returns, or panics with a payload that is not a string.
 #[track_caller]
 pub fn expect_panic<R>(f: impl FnOnce() -> R) -> String {
-    install_quiet_hook();
+    crate::test::capture_render_panics();
     let outer = PANIC_REPORT.replace(PanicReport::Silence);
     let caught = catch_unwind(AssertUnwindSafe(f));
     PANIC_REPORT.set(outer);

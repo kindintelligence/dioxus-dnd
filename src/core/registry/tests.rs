@@ -101,10 +101,10 @@ fn reentrant_acceptance_probe() -> Element {
     let mut callback_registry = registry;
     let mut record = ZoneRecord::new(ZoneId::new(1), Callback::new(|_| {}));
     record.accepts = Some(Callback::new(move |_| {
-        callback_registry.register(ZoneRecord::new(ZoneId::new(2), Callback::new(|_| {})));
+        let _ = callback_registry.register(ZoneRecord::new(ZoneId::new(2), Callback::new(|_| {})));
         true
     }));
-    registry.register(record);
+    let _ = registry.register(record);
 
     let acceptable = registry.acceptable(&DropQuery::new(7));
     assert_eq!(acceptable.len(), 1);
@@ -206,7 +206,7 @@ fn structural_borrow_failures_cannot_split_registry_state() {
             let entries = registry.entries;
             let _guard = entries.read();
             conflicting(|| {
-                registry.register(record(2));
+                let _ = registry.register(record(2));
             });
         }
         assert!(registry.get(ZoneId::new(2)).is_none());
@@ -217,7 +217,7 @@ fn structural_borrow_failures_cannot_split_registry_state() {
         {
             let entries = registry.entries;
             let _guard = entries.read();
-            conflicting(|| registry.unregister_registration(first));
+            conflicting(|| registry.unregister(first));
         }
         assert!(registry.get(ZoneId::new(1)).is_some());
         assert!(registry
@@ -235,7 +235,7 @@ fn resolve_skips_unmeasured_acceptance_and_nan_probe() -> Element {
         calls.set(calls.get() + 1);
         true
     }));
-    registry.register(unmeasured);
+    let _ = registry.register(unmeasured);
 
     let measured = registry.register(ZoneRecord::new(ZoneId::new(2), Callback::new(|_| {})));
     registry.set_rect_if_present(measured, Rect::new(0.0, 0.0, 50.0, 50.0));
@@ -553,7 +553,7 @@ fn warn_if_unmounted_trips_once_only_when_zones_have_no_handles_or_rects() {
         assert!(!*registry.warned_unmounted.read());
 
         let mut unmeasured = ZoneRegistry::<u8>::new();
-        unmeasured.register(ZoneRecord::new(ZoneId::new(2), Callback::new(|_| {})));
+        let _ = unmeasured.register(ZoneRecord::new(ZoneId::new(2), Callback::new(|_| {})));
         unmeasured.warn_if_unmounted(UnmountedWarnContext::DragStarted);
         assert!(*unmeasured.warned_unmounted.read());
         unmeasured.warn_if_unmounted(UnmountedWarnContext::DroppedWithoutTarget);
@@ -612,7 +612,7 @@ fn lazy_hover_skips_query_construction_for_unconditional_zones() {
             "unconditional zones must never materialize DropQuery"
         );
 
-        registry.unregister_registration(r1);
+        registry.unregister(r1);
         assert!(!registry.contains(ZoneId::new(1)));
         assert!(registry.contains(ZoneId::new(2)));
         assert_eq!(

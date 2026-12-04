@@ -815,7 +815,7 @@ macro_rules! bridge_drop_zone {
 
             let auto_id = $crate::core::use_zone_id();
             let zone_id = id.unwrap_or(auto_id);
-            let parent = $crate::core::use_parent_zone();
+            let parent = $crate::core::components::__private::use_parent_zone();
             let geometry = use_hook($crate::core::BridgeGeometry::default);
             let mut attributes = attributes;
             attributes.retain(|attribute| {
@@ -912,7 +912,7 @@ macro_rules! bridge_drop_zone {
             };
 
             rsx! {
-                $crate::core::BridgeParentZoneBoundary {
+                $crate::core::components::__private::BridgeParentZoneBoundary {
                     key: "{zone_id}",
                     zone_id,
                     {element}

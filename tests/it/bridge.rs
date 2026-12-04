@@ -250,3 +250,19 @@ fn bridge_drop_zone_macro_and_world_support_data_rejected_priority_and_as_tag() 
     );
     sim.cancel(dom.vdom());
 }
+
+#[test]
+fn core_glob_does_not_export_bridge_macro_plumbing() {
+    mod sentinel {
+        pub fn use_parent_zone() -> bool {
+            true
+        }
+        pub struct BridgeParentZoneBoundary;
+    }
+    use dioxus_dnd::core::*;
+    use sentinel::*;
+
+    assert!(use_parent_zone());
+    let _boundary = BridgeParentZoneBoundary;
+    let _zone = ZoneId::new(1);
+}

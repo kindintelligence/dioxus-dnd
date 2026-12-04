@@ -107,7 +107,7 @@ fn registry_register_replace_unregister_and_labels() {
         };
 
         let first_registration = reg.register(record(1, "one"));
-        reg.register(record(2, "two"));
+        let _ = reg.register(record(2, "two"));
         assert_eq!(
             reg.get(ZoneId::new(1)).unwrap().label.as_deref(),
             Some("one")
@@ -153,7 +153,7 @@ fn registry_register_replace_unregister_and_labels() {
         reg.sync_label(ZoneId::new(99), Some("ghost".into()));
         assert!(reg.get(ZoneId::new(99)).is_none());
 
-        reg.unregister_registration(replacement);
+        reg.unregister(replacement);
         assert!(reg.get(ZoneId::new(1)).is_none());
         assert_eq!(reg.acceptable(&DropQuery::new(0)).len(), 1);
         reg.set_rect_if_present(replacement, Rect::new(1.0, 2.0, 3.0, 4.0));
@@ -185,9 +185,9 @@ fn registry_spatial_step_accepts_and_hit_test() {
         //   A(id 1) at y=100        (visually last)
         //   B(id 2) at y=0, x=50    (visually second)
         //   C(id 3) at y=0, x=0     (visually first)
-        reg.register(record(1, Some(Rect::new(0.0, 100.0, 40.0, 40.0)), None));
-        reg.register(record(2, Some(Rect::new(50.0, 0.0, 40.0, 40.0)), None));
-        reg.register(record(3, Some(Rect::new(0.0, 0.0, 40.0, 40.0)), None));
+        let _ = reg.register(record(1, Some(Rect::new(0.0, 100.0, 40.0, 40.0)), None));
+        let _ = reg.register(record(2, Some(Rect::new(50.0, 0.0, 40.0, 40.0)), None));
+        let _ = reg.register(record(3, Some(Rect::new(0.0, 0.0, 40.0, 40.0)), None));
 
         // step_zone follows visual order: C → B → A → wraps to C
         assert_eq!(
@@ -213,7 +213,7 @@ fn registry_spatial_step_accepts_and_hit_test() {
         );
 
         // acceptance filtering removes zones from the cycle
-        reg.register(record(
+        let _ = reg.register(record(
             4,
             None,
             Some(Callback::new(|q: DropQuery<u32>| q.payload >= 10)),
@@ -228,14 +228,14 @@ fn registry_spatial_step_accepts_and_hit_test() {
         // hit_test: point inside C only
         assert_eq!(reg.hit_test(Point::new(10.0, 10.0)), Some(ZoneId::new(3)));
         // overlapping zones: the later registry record wins
-        reg.register(record(5, Some(Rect::new(0.0, 0.0, 40.0, 40.0)), None));
+        let _ = reg.register(record(5, Some(Rect::new(0.0, 0.0, 40.0, 40.0)), None));
         assert_eq!(reg.hit_test(Point::new(10.0, 10.0)), Some(ZoneId::new(5)));
         // outside everything
         assert_eq!(reg.hit_test(Point::new(500.0, 500.0)), None);
 
         // hit_test_closest is acceptance-aware: a rejecting zone (id 6) on top
         // of the point is skipped in favor of the accepting zone under it.
-        reg.register(record(
+        let _ = reg.register(record(
             6,
             Some(Rect::new(0.0, 0.0, 40.0, 40.0)),
             Some(Callback::new(|q: DropQuery<u32>| q.payload >= 10)),
@@ -263,7 +263,7 @@ fn registry_spatial_step_accepts_and_hit_test() {
         );
         // The snap measures to the rect, not its center: a large zone whose
         // center sits 500px away still catches a release 10px from its edge.
-        reg.register(record(
+        let _ = reg.register(record(
             7,
             Some(Rect::new(200.0, 200.0, 1000.0, 600.0)),
             None,
@@ -308,8 +308,8 @@ fn registry_resolve_miss_evaluates_once_and_breaks_ties_to_later_record() {
         let (earlier_calls, later_calls) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
         let later_verdict = Rc::new(Cell::new(Verdict::Accept));
         let earlier_verdict = Rc::new(Cell::new(Verdict::Accept));
-        reg.register(record(81, 0.0, earlier_calls.clone(), earlier_verdict));
-        reg.register(record(82, 60.0, later_calls.clone(), later_verdict.clone()));
+        let _ = reg.register(record(81, 0.0, earlier_calls.clone(), earlier_verdict));
+        let _ = reg.register(record(82, 60.0, later_calls.clone(), later_verdict.clone()));
         let resolve = || {
             reg.resolve(&DropQuery::new(7), Point::new(50.0, 20.0), None, 20.0)
                 .map(|(zone, _)| zone)
@@ -350,10 +350,10 @@ fn registry_spatial_rows_tolerate_subpixel_jitter() {
         };
 
         // Raw (y, x) sorting would visit 2 before 1 and 3 before 4.
-        reg.register(record(1, 0.0, 0.3));
-        reg.register(record(2, 50.0, 0.0));
-        reg.register(record(3, 50.0, 50.0));
-        reg.register(record(4, 0.0, 50.3));
+        let _ = reg.register(record(1, 0.0, 0.3));
+        let _ = reg.register(record(2, 50.0, 0.0));
+        let _ = reg.register(record(3, 50.0, 50.0));
+        let _ = reg.register(record(4, 0.0, 50.3));
 
         assert_eq!(
             reg.step_zone(None, &DropQuery::new(0), Step::Next),
@@ -969,10 +969,10 @@ fn nested_zone_traversal() {
         };
 
         // Two root boards; the first contains two columns.
-        reg.register(record(1, None, 0.0)); //   board A
-        reg.register(record(2, None, 200.0)); // board B
-        reg.register(record(10, Some(1), 10.0)); //  A / column 1
-        reg.register(record(11, Some(1), 50.0)); //  A / column 2
+        let _ = reg.register(record(1, None, 0.0)); //   board A
+        let _ = reg.register(record(2, None, 200.0)); // board B
+        let _ = reg.register(record(10, Some(1), 10.0)); //  A / column 1
+        let _ = reg.register(record(11, Some(1), 50.0)); //  A / column 2
 
         // Root siblings cycle among boards only - columns don't leak up.
         assert_eq!(
@@ -1013,13 +1013,13 @@ fn nested_zone_traversal() {
         // across payload types, so records can carry foreign parent ids).
         assert_eq!(reg.ascend(ZoneId::new(11)), Some(ZoneId::new(1)));
         assert_eq!(reg.ascend(ZoneId::new(1)), None, "roots have nowhere to go");
-        reg.register(record(20, Some(99), 300.0)); // parent 99 lives elsewhere
+        let _ = reg.register(record(20, Some(99), 300.0)); // parent 99 lives elsewhere
         assert_eq!(reg.parent_of(ZoneId::new(20)), Some(ZoneId::new(99)));
         assert!(!reg.contains(ZoneId::new(99)));
         assert_eq!(reg.ascend(ZoneId::new(20)), None);
         // Sibling grouping under the foreign parent still works: it only
         // compares parent ids, never resolves the parent record.
-        reg.register(record(21, Some(99), 340.0));
+        let _ = reg.register(record(21, Some(99), 340.0));
         assert_eq!(
             reg.step_sibling(Some(ZoneId::new(20)), &DropQuery::new(0), Step::Next),
             Some(ZoneId::new(21))
@@ -2818,10 +2818,10 @@ fn rtl_spatial_order_follows_reading_direction() {
             record
         };
         // One row of three zones, then one zone on a second row.
-        reg.register(record(1, 0.0, 0.0));
-        reg.register(record(2, 50.0, 0.0));
-        reg.register(record(3, 100.0, 0.0));
-        reg.register(record(4, 0.0, 100.0));
+        let _ = reg.register(record(1, 0.0, 0.0));
+        let _ = reg.register(record(2, 50.0, 0.0));
+        let _ = reg.register(record(3, 100.0, 0.0));
+        let _ = reg.register(record(4, 0.0, 100.0));
 
         // LTR: left-to-right within the row, then the next row.
         assert_eq!(reg.direction(), Direction::Ltr);
@@ -2983,8 +2983,8 @@ fn bridge_app(props: BridgeProps) -> Element {
             Callback::new(move |o: DropOutcome<u32>| person_drops.lock().unwrap().push(o.payload)),
         );
         people.label = Some("agenda".into());
-        reg_b.register(people);
-        provide_context(tickets);
+        let _ = reg_b.register(people);
+        let _ = provide_context(tickets);
     });
 
     rsx! {
@@ -3049,7 +3049,7 @@ fn BridgeProbe() -> Element {
 
     // The registrations are independent: leaving one world doesn't touch
     // the other.
-    reg_a.unregister_registration(use_context::<ZoneRegistration>());
+    reg_a.unregister(use_context::<ZoneRegistration>());
     assert!(!reg_a.contains(id));
     assert!(reg_b.contains(id));
 
@@ -3407,7 +3407,7 @@ fn dynamic_tri_bridge_app() -> Element {
 
 #[component]
 fn DynamicBridgeParentProbe() -> Element {
-    let parent = dioxus_dnd::core::use_parent_zone();
+    let parent = dioxus_dnd::core::components::__private::use_parent_zone();
     DYNAMIC_BRIDGE_PARENT.with_borrow_mut(|slot| *slot = parent);
     rsx! {}
 }
@@ -6712,11 +6712,11 @@ fn zone_registry_resolve_hover_sticky_retention() {
         let mut zone_one = ZoneRecord::<u32>::new(ZoneId::new(1), Callback::new(|_| {}));
         zone_one.rect = Some(Rect::new(0.0, 0.0, 100.0, 100.0));
         zone_one.accepts = Some(Callback::new(move |_: DropQuery<u32>| flag.get()));
-        reg.register(zone_one);
+        let _ = reg.register(zone_one);
 
         let mut zone_two = ZoneRecord::<u32>::new(ZoneId::new(2), Callback::new(|_| {}));
         zone_two.rect = Some(Rect::new(200.0, 0.0, 100.0, 100.0));
-        reg.register(zone_two);
+        let _ = reg.register(zone_two);
 
         let query = DropQuery::new(1u32);
 

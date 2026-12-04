@@ -417,6 +417,7 @@ fn llms_txt_documents_every_prelude_export() {
         "TypedDrop",
         "TypedDropZone",
         "TypedPayloadError",
+        "WindowKey",
         "bridge_drop_zone",
     ] {
         assert!(
@@ -471,6 +472,11 @@ fn llms_txt_documents_every_prelude_export() {
         "GridCell",
         "GlobalDrop",
         "use_bridge_world",
+        "canvas_keyboard_pointer",
+        "canvas_position",
+        "canvas_to_client",
+        "canvas_world_position",
+        "client_to_canvas",
     ] {
         assert!(
             !extracted.contains(moved),

@@ -3,6 +3,7 @@
 //! palette-to-canvas node creation.
 
 use dioxus::prelude::*;
+use dioxus_dnd::canvas::{canvas_world_position, client_to_canvas};
 use dioxus_dnd::prelude::*;
 
 use crate::ui::*;

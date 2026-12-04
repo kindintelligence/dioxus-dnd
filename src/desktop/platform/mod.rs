@@ -158,6 +158,14 @@ pub(super) fn cursor_position_global(desktop: &DesktopContext) -> Option<GlobalP
     Some(normalize_cursor_position_for_unit(unit, raw, primary_scale))
 }
 
+pub(super) fn reconcile_raw_input_sink<E>(
+    target: &dioxus_desktop::tao::event_loop::EventLoopWindowTarget<E>,
+) {
+    if cfg!(target_os = "windows") {
+        windows::reconcile_raw_input_sink(target);
+    }
+}
+
 pub(super) fn use_pointer_legs<T: Clone + PartialEq + 'static>(
     joined: JoinedWindow<T>,
     ctx: DndContext<T>,

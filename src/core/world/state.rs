@@ -374,13 +374,6 @@ impl<T: Clone + 'static> DndWorld<T> {
             list.retain(|w| w.key != key);
         }
         self.forget_window_targets(key);
-        let mut ctx = self.ctx;
-        if let Some(abandoned) = ctx.abandon_release_into(key) {
-            self.finish_active(
-                abandoned.session,
-                DragCompletion::Cancelled(CancelReason::NoTarget),
-            );
-        }
         match self.active_phase() {
             Some(WorldPhase::Dragging(anchor)) if anchor.origin == key => {
                 self.abort_drag_from_closed_origin(anchor);
@@ -394,13 +387,29 @@ impl<T: Clone + 'static> DndWorld<T> {
                 self.clear_world_state();
             }
             Some(WorldPhase::Dragging(_)) => {
-                self.sync_presenting_window(try_peek_copy(self.global_pointer).flatten());
+                let mut ctx = self.ctx;
+                if let Some(abandoned) = ctx.abandon_release_into(key) {
+                    self.finish_active(
+                        abandoned.session,
+                        DragCompletion::Cancelled(CancelReason::NoTarget),
+                    );
+                } else {
+                    self.sync_presenting_window(try_peek_copy(self.global_pointer).flatten());
+                }
             }
-            None if self
-                .anchor_peek()
-                .is_some_and(|anchor| anchor.origin == key) =>
-            {
-                self.clear_world_state();
+            None => {
+                let mut ctx = self.ctx;
+                if let Some(abandoned) = ctx.abandon_release_into(key) {
+                    self.finish_active(
+                        abandoned.session,
+                        DragCompletion::Cancelled(CancelReason::NoTarget),
+                    );
+                } else if self
+                    .anchor_peek()
+                    .is_some_and(|anchor| anchor.origin == key)
+                {
+                    self.clear_world_state();
+                }
             }
             _ => {}
         }

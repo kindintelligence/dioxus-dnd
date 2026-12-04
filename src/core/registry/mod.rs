@@ -116,6 +116,7 @@ fn trace_registry_failure(
 
 /// Generation-qualified registration token for a [`ZoneId`]. Prevents stale
 /// async measurements or unmounts from affecting a same-id replacement.
+#[must_use = "keep this registration token to unregister the zone"]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ZoneRegistration {
     id: ZoneId,
@@ -488,6 +489,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
     }
 
     /// Add (or replace, by id) a zone.
+    #[must_use = "keep this registration token to unregister the zone"]
     pub fn register(&mut self, record: ZoneRecord<T>) -> ZoneRegistration {
         self.register_with_policy(record, ZonePolicy::default())
     }
@@ -648,12 +650,12 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
 
     /// Remove this registration only if it is still current, preventing a
     /// stale unmount from deleting a same-id replacement.
-    pub fn unregister_registration(&mut self, registration: ZoneRegistration) {
+    pub fn unregister(&mut self, registration: ZoneRegistration) {
         let mut storage = match self.entries.try_write() {
             Ok(storage) => storage,
             Err(error) => {
                 trace_registry_failure(
-                    "unregister_registration",
+                    "unregister",
                     "entries",
                     Some(registration.id),
                     Some(registration.generation),

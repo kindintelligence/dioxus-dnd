@@ -73,7 +73,8 @@ pub fn use_window_geometry_feed() -> WindowGeometry {
         }
     });
     // WindowEvents arrive pre-filtered to the registering window.
-    use_wry_event_handler(move |event, _| {
+    use_wry_event_handler(move |event, target| {
+        platform::reconcile_raw_input_sink(target);
         if let Event::WindowEvent { event, .. } = event {
             match event {
                 WindowEvent::Moved(_)

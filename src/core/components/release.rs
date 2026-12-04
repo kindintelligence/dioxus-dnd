@@ -181,7 +181,7 @@ pub(crate) fn release<T: Clone + PartialEq + 'static>(
         reads,
     }));
     spawn_forever(async move {
-        // Aborted when the receiving window closes mid-measure; the world cancels the drag.
+        // Aborted when the drag ends, is replaced, or the receiving window closes mid-measure.
         if measured.await.is_err() {
             return;
         }

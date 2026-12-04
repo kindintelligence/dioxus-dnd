@@ -25,10 +25,9 @@ pub use collision::{
     HoverRetention, ReleasePolicy, ZoneCandidate,
 };
 pub use components::{
-    use_draggable_attrs, use_drop_zone_attrs, use_parent_zone, BridgeDropZone,
-    BridgeParentZoneBoundary, DndProvider, DragHandle, DragOverlay, Draggable, DraggableAttrs,
-    DraggableOptions, DropZone, DropZoneAttrs, DropZoneOptions, NoDrag, ParentZone, SettleConfig,
-    SettleSlot, ZoneState,
+    use_draggable_attrs, use_drop_zone_attrs, BridgeDropZone, DndProvider, DragHandle, DragOverlay,
+    Draggable, DraggableAttrs, DraggableOptions, DropZone, DropZoneAttrs, DropZoneOptions, NoDrag,
+    ParentZone, SettleConfig, SettleSlot, ZoneState,
 };
 pub use effects::{DropEffects, DropQuery};
 pub use hooks::{

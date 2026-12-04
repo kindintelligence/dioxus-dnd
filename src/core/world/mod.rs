@@ -171,6 +171,9 @@ mod tests {
 
     #[test]
     fn a_freed_world_answers_like_an_idle_one() {
+        use crate::core::state::DragStart;
+        use crate::core::types::{DragMode, DropEffect, Point, ZoneId};
+
         let (mut dom, world) = freed_world();
         dom.rebuild_in_place();
         let key = WindowKey::new(1);
@@ -178,13 +181,33 @@ mod tests {
         dom.in_runtime(|| {
             assert!(world.windows().is_empty() && world.record(key).is_none());
             assert!(world.window_under(global).is_none() && world.resolve_global(global).is_none());
-            assert!(!world.context().dragging() && world.context().settling().is_none());
+            let ctx = world.context();
+            assert!(!ctx.dragging() && ctx.settling().is_none());
+            assert!(ctx.settle_generation().is_none());
+            assert!(ctx.payload().is_none());
+            assert!(ctx.over().is_none() && ctx.source().is_none());
+            assert_eq!(ctx.pointer(), Point::default());
+            assert_eq!(ctx.grab(), Point::default());
+            assert!(ctx.source_rect().is_none());
+            assert_eq!(ctx.effect(), DropEffect::default());
+            assert_eq!(ctx.mode(), DragMode::default());
+            assert_eq!(ctx.pointer_kind(), DragMode::default().pointer_kind());
+            assert!(ctx.snapshot().is_none());
+            assert!(ctx.announcement().is_empty());
+            assert!(ctx.drag_id().is_none() && !ctx.has_explicit_drag_id());
+            assert!(ctx.drag_session_id().is_none());
+            assert!(ctx.rejected_over().is_empty() && !ctx.is_rejected_over(ZoneId::new(1)));
             assert!(world.modifiers().is_empty() && world.over_location().is_none());
             assert!(world.rejected_locations().is_empty() && world.source_location().is_none());
             assert!(world.active_record().is_none() && world.global_pointer().is_none());
             assert!(world.drag_session().is_none() && world.origin_window().is_none());
             assert!(world.settling_in().is_none() && !world.finish_settle_from(key));
             assert_eq!(world.drop_at_global(global), GlobalDrop::Ignored);
+            world.start_from(
+                key,
+                DragStart::new(Parcel(Rc::new(())), Point::new(5.0, 6.0)),
+            );
+            assert!(!ctx.dragging() && ctx.payload().is_none());
             world.begin_from(key);
             world.claim_settle(key);
             world.track_global(global);

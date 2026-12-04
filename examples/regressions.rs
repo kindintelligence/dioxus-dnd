@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use dioxus::prelude::*;
+use dioxus_dnd::canvas::{canvas_position, client_to_canvas};
 use dioxus_dnd::prelude::*;
 
 fn main() {

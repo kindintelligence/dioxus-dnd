@@ -20,14 +20,20 @@ mod provider;
 mod release;
 
 pub use draggable::{use_draggable_attrs, Draggable, DraggableAttrs, DraggableOptions};
-pub(crate) use drop_zone::FlatDropZone;
 pub use drop_zone::{
-    use_drop_zone_attrs, use_parent_zone, BridgeDropZone, BridgeParentZoneBoundary, DropZone,
-    DropZoneAttrs, DropZoneOptions, ParentZone, ZoneState,
+    use_drop_zone_attrs, BridgeDropZone, DropZone, DropZoneAttrs, DropZoneOptions, ParentZone,
+    ZoneState,
 };
+pub(crate) use drop_zone::{use_parent_zone, FlatDropZone};
 pub use handle::{DragHandle, NoDrag};
 pub use overlay::{DragOverlay, SettleConfig, SettleSlot};
 pub use provider::DndProvider;
+
+/// Macro plumbing for [`crate::bridge_drop_zone!`].
+#[doc(hidden)]
+pub mod __private {
+    pub use super::drop_zone::{use_parent_zone, BridgeParentZoneBoundary};
+}
 
 /// Render an HTML element selected by [`crate::core::ElementTag`] with arbitrary
 /// attributes and children (unkeyed or keyed). Build attributes before invoking

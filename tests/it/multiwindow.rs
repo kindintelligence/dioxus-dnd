@@ -648,7 +648,7 @@ fn LaidOutZone(id: ZoneId, layout: Rect) -> Element {
         ))));
         registry.register(record)
     });
-    use_drop(move || registry.unregister_registration(registration));
+    use_drop(move || registry.unregister(registration));
     rsx! {}
 }
 
@@ -736,7 +736,7 @@ fn HeldZone(id: ZoneId, read: usize) -> Element {
         record.mounted = Some(std::rc::Rc::new(dioxus::html::MountedData::new(element)));
         registry.register(record)
     });
-    use_drop(move || registry.unregister_registration(registration));
+    use_drop(move || registry.unregister(registration));
     rsx! {}
 }
 
@@ -924,6 +924,134 @@ fn a_provider_that_unmounts_while_its_release_measures_drops_the_reads() {
     run_ready_tasks(&mut dom);
 
     assert_eq!(Rc::strong_count(&held.0), 1, "no task still holds the read");
+}
+
+#[test]
+fn cancelling_or_replacing_a_drag_while_its_release_measures_drops_the_reads() {
+    HELD_READS.with_borrow_mut(|reads| *reads = vec![HeldRead::default(), HeldRead::default()]);
+    let (held_0, held_1) = HELD_READS.with_borrow(|reads| (reads[0].clone(), reads[1].clone()));
+    let mut tw = two_windows(window_b_held);
+    HELD_READS.with_borrow_mut(Vec::clear);
+    let mut sim = tw.sim;
+    let release_at = GlobalPoint::new(1200.0, 200.0);
+
+    // Baseline: local handle + mounted HeldZone in window B.
+    assert_eq!(Rc::strong_count(&held_0.0), 2);
+    assert_eq!(Rc::strong_count(&held_1.0), 2);
+
+    // Cancelling while reads are pending must abort and drop the read futures.
+    sim.pick_up(tw.dom_a.vdom(), "first".to_string());
+    assert_eq!(
+        tw.dom_b.in_runtime(|| tw.world.drop_at_global(release_at)),
+        GlobalDrop::Measuring
+    );
+    assert_eq!(Rc::strong_count(&held_0.0), 3);
+    assert_eq!(Rc::strong_count(&held_1.0), 3);
+
+    tw.dom_a.in_runtime(|| tw.world.cancel_drag());
+    run_ready_tasks(&mut tw.dom_b);
+    assert_eq!(
+        Rc::strong_count(&held_0.0),
+        2,
+        "cancel must drop pending rect read 0"
+    );
+    assert_eq!(
+        Rc::strong_count(&held_1.0),
+        2,
+        "cancel must drop pending rect read 1"
+    );
+
+    // Starting a new drag while reads are pending must abort and drop the old futures.
+    sim.pick_up(tw.dom_a.vdom(), "second".to_string());
+    assert_eq!(
+        tw.dom_b.in_runtime(|| tw.world.drop_at_global(release_at)),
+        GlobalDrop::Measuring
+    );
+    assert_eq!(Rc::strong_count(&held_0.0), 3);
+    assert_eq!(Rc::strong_count(&held_1.0), 3);
+
+    sim.pick_up(tw.dom_a.vdom(), "third".to_string());
+    run_ready_tasks(&mut tw.dom_b);
+    assert_eq!(
+        Rc::strong_count(&held_0.0),
+        2,
+        "replacement drag must drop previous rect read 0"
+    );
+    assert_eq!(
+        Rc::strong_count(&held_1.0),
+        2,
+        "replacement drag must drop previous rect read 1"
+    );
+    tw.dom_a.in_runtime(|| tw.world.cancel_drag());
+}
+
+thread_local! {
+    static CANCEL_REASONS: RefCell<Vec<CancelReason>> = const { RefCell::new(Vec::new()) };
+}
+
+fn window_a_held_origin() -> Element {
+    let world = use_dnd_world::<String>();
+    WORLD.with_borrow_mut(|slot| *slot = Some(world));
+    rsx! {
+        DndProvider::<String> {
+            DragSimProbe::<String> {}
+            HeldZone { id: ZONE_A1, read: 0 }
+        }
+    }
+}
+
+fn window_b_cancel_observer() -> Element {
+    rsx! {
+        DndProvider::<String> {
+            on_event: move |ev: DndEvent<String>| {
+                if let DndEvent::Cancelled { reason, .. } = ev {
+                    CANCEL_REASONS.with_borrow_mut(|reasons| reasons.push(reason));
+                }
+            },
+            DropZone::<String> {
+                id: ZONE_B1,
+                on_drop: move |o: DropOutcome<String>| log_drop("B", &o),
+                "zone-b"
+            }
+        }
+    }
+}
+
+#[test]
+fn closing_origin_window_while_release_measures_into_it_abandons_as_source_unmounted() {
+    CANCEL_REASONS.with_borrow_mut(Vec::clear);
+    HELD_READS.with_borrow_mut(|reads| *reads = vec![HeldRead::default()]);
+    let held = HELD_READS.with_borrow(|reads| reads[0].clone());
+    let tw = two_windows_from(window_a_held_origin, window_b_cancel_observer);
+    HELD_READS.with_borrow_mut(Vec::clear);
+    let mut sim = tw.sim;
+    let world = tw.world;
+    let mut dom_b = tw.dom_b;
+
+    sim.pick_up(tw.dom_a.vdom(), "card".to_string());
+    // Spawn the pending release in surviving window B's runtime, measuring into origin window A.
+    assert_eq!(
+        dom_b.in_runtime(|| world.drop_at_global(GlobalPoint::new(50.0, 120.0))),
+        GlobalDrop::Measuring
+    );
+    assert_eq!(held.reads(), 1);
+    assert_eq!(Rc::strong_count(&held.0), 3);
+
+    // Origin window A closes while measuring into itself.
+    drop(tw.dom_a);
+    run_ready_tasks(&mut dom_b);
+
+    assert!(!dom_b.in_runtime(|| world.context().dragging()));
+    assert_eq!(
+        CANCEL_REASONS.with_borrow(|reasons| reasons.clone()),
+        vec![CancelReason::SourceUnmounted],
+        "closing origin window must take the SourceUnmounted path, not NoTarget"
+    );
+    assert_eq!(
+        Rc::strong_count(&held.0),
+        1,
+        "aborted read future in surviving window B must be dropped"
+    );
 }
 
 /// Cache the zones where they were before they swapped: B1 left, B2 right.

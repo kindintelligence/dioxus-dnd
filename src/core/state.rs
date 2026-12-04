@@ -383,8 +383,7 @@ impl<T: Clone + 'static> DndContext<T> {
             DragIdentity::Explicit(id) => ActiveDragIdentity::Explicit(id),
         };
         self.clear_settle_snapshot();
-        self.write_proposed_effect(start.effect);
-        self.clear_rejected_over();
+        self.reset_drag_sidecars(start.effect);
         self.state.set(DragState {
             payload: Some(start.payload),
             source: start.source,
@@ -462,10 +461,15 @@ impl<T: Clone + 'static> DndContext<T> {
             .is_some_and(|pending| pending.as_ref().is_some_and(|p| p.token == active))
     }
 
-    /// Record the active drag's release waiting on rect reads (`None` once it landed).
+    /// Record the active drag's release waiting on rect reads (`None` once it
+    /// landed), aborting any previous pending reads.
     pub(crate) fn set_pending_release(&mut self, release: Option<PendingRelease>) {
         if let Some(mut pending) = self.runtime.pending_release.try_write().while_alive() {
-            *pending = release;
+            if let Some(previous) = std::mem::replace(&mut *pending, release) {
+                previous.reads.abort();
+            }
+        } else if let Some(release) = release {
+            release.reads.abort();
         }
     }
 
@@ -480,13 +484,9 @@ impl<T: Clone + 'static> DndContext<T> {
         Some(abandoned)
     }
 
-    /// Stop any release waiting on rect reads (the provider is unmounting).
+    /// Stop any release waiting on rect reads.
     pub(crate) fn abandon_release(&mut self) {
-        if let Some(mut pending) = self.runtime.pending_release.try_write().while_alive() {
-            if let Some(release) = pending.take() {
-                release.reads.abort();
-            }
-        }
+        self.set_pending_release(None);
     }
 
     /// Record the dragged element's client rect for custom drag sources (see
@@ -644,11 +644,17 @@ impl<T: Clone + 'static> DndContext<T> {
         }
     }
 
+    /// Reset sidecars scoped to the drag that just ended or is being replaced.
+    fn reset_drag_sidecars(&mut self, next_effect: DropEffect) {
+        self.abandon_release();
+        self.write_proposed_effect(next_effect);
+        self.clear_rejected_over();
+    }
+
     /// Reset the per-handle sidecar after the store went back to idle.
     fn reset_runtime_to_idle(&mut self) {
         self.clear_settle_snapshot();
-        self.write_proposed_effect(DropEffect::default());
-        self.clear_rejected_over();
+        self.reset_drag_sidecars(DropEffect::default());
     }
 
     /// Consume the payload on a successful drop. Returns `(payload, source)`.
@@ -694,8 +700,7 @@ impl<T: Clone + 'static> DndContext<T> {
         if let Some(mut slot) = self.runtime.settle_snapshot.try_write().while_alive() {
             *slot = snapshot;
         }
-        self.write_proposed_effect(DropEffect::default());
-        self.clear_rejected_over();
+        self.reset_drag_sidecars(DropEffect::default());
         Some((payload, source))
     }
 
@@ -839,6 +844,9 @@ impl<T: Clone + 'static> DndContext<T> {
     /// Clone of the current payload, if dragging or settling.
     #[must_use]
     pub fn payload(&self) -> Option<T> {
+        if !self.alive() {
+            return None;
+        }
         self.state.payload().cloned()
     }
 
@@ -920,6 +928,9 @@ impl<T: Clone + 'static> DndContext<T> {
     /// Zone currently hovered.
     #[must_use]
     pub fn over(&self) -> Option<ZoneId> {
+        if !self.alive() {
+            return None;
+        }
         self.state.over().cloned()
     }
 
@@ -957,6 +968,9 @@ impl<T: Clone + 'static> DndContext<T> {
     /// Zone the drag started from.
     #[must_use]
     pub fn source(&self) -> Option<ZoneId> {
+        if !self.alive() {
+            return None;
+        }
         self.state.source().cloned()
     }
 
@@ -967,6 +981,9 @@ impl<T: Clone + 'static> DndContext<T> {
     /// Last known pointer position.
     #[must_use]
     pub fn pointer(&self) -> Point {
+        if !self.alive() {
+            return Point::default();
+        }
         self.state.pointer().cloned()
     }
 
@@ -977,6 +994,9 @@ impl<T: Clone + 'static> DndContext<T> {
     /// Grab offset inside the dragged element.
     #[must_use]
     pub fn grab(&self) -> Point {
+        if !self.alive() {
+            return Point::default();
+        }
         self.state.grab().cloned()
     }
 
@@ -987,6 +1007,9 @@ impl<T: Clone + 'static> DndContext<T> {
     /// Client rect of the dragged element measured at pickup, if available.
     #[must_use]
     pub fn source_rect(&self) -> Option<Rect> {
+        if !self.alive() {
+            return None;
+        }
         self.state.source_rect().cloned()
     }
 
@@ -997,6 +1020,9 @@ impl<T: Clone + 'static> DndContext<T> {
     /// Effect the drag was started with.
     #[must_use]
     pub fn effect(&self) -> DropEffect {
+        if !self.alive() {
+            return DropEffect::default();
+        }
         self.state.effect().cloned()
     }
 
@@ -1023,6 +1049,9 @@ impl<T: Clone + 'static> DndContext<T> {
     /// How the current drag is being driven.
     #[must_use]
     pub fn mode(&self) -> DragMode {
+        if !self.alive() {
+            return DragMode::default();
+        }
         self.state.mode().cloned()
     }
 
@@ -1101,7 +1130,11 @@ impl<T: Clone + 'static> DndContext<T> {
     /// The current announcement text.
     #[must_use]
     pub fn announcement(&self) -> String {
-        self.announcement.read().clone()
+        self.announcement
+            .try_read()
+            .while_alive()
+            .map(|msg| msg.clone())
+            .unwrap_or_default()
     }
 }
 
@@ -1167,6 +1200,60 @@ mod tests {
             dnd.start(DragStart::new(4, Point::new(0.0, 0.0)).with_mode(DragMode::default()));
             assert!(!dnd.has_refocus_peek());
             dnd.cancel();
+            rsx! {}
+        });
+        dom.rebuild_in_place();
+    }
+
+    #[test]
+    fn set_pending_release_aborts_overwritten_reads() {
+        use std::future::Future;
+        use std::task::{Context, Waker};
+
+        use futures_util::future::abortable;
+
+        let mut dom = TestDom::new(|| {
+            let state = use_store(DragState::<u8>::default);
+            let announcement = use_signal(String::new);
+            let mut dnd = use_hook(|| DndContext::from_parts(state, announcement));
+
+            dnd.start(DragStart::new(1, Point::new(0.0, 0.0)));
+            let token = dnd.active_drag_token_peek().expect("active drag token");
+
+            let (mut first, first_handle) = abortable(std::future::pending::<()>());
+            let (mut second, second_handle) = abortable(std::future::pending::<()>());
+
+            dnd.set_pending_release(Some(PendingRelease {
+                token,
+                session: None,
+                window: None,
+                reads: first_handle,
+            }));
+            dnd.set_pending_release(Some(PendingRelease {
+                token,
+                session: None,
+                window: None,
+                reads: second_handle,
+            }));
+
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(
+                matches!(
+                    std::pin::Pin::new(&mut first).poll(&mut cx),
+                    std::task::Poll::Ready(Err(_))
+                ),
+                "overwritten pending release must be aborted"
+            );
+            assert!(std::pin::Pin::new(&mut second).poll(&mut cx).is_pending());
+
+            dnd.cancel();
+            assert!(
+                matches!(
+                    std::pin::Pin::new(&mut second).poll(&mut cx),
+                    std::task::Poll::Ready(Err(_))
+                ),
+                "cancelling drag must abort pending release"
+            );
             rsx! {}
         });
         dom.rebuild_in_place();

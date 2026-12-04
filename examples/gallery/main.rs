@@ -9,6 +9,7 @@ mod pages;
 mod ui;
 
 use dioxus::prelude::*;
+use dioxus_dnd::canvas::{canvas_position, client_to_canvas};
 use dioxus_dnd::prelude::*;
 use pages::*;
 use ui::*;

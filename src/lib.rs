@@ -32,9 +32,7 @@ pub mod prelude {
     pub use crate::autoscroll::{AutoScroll, AutoScrollTrigger, ScrollAxis, ScrollSpeed};
     pub use crate::bridge_drop_zone;
     pub use crate::canvas::{
-        canvas_keyboard_pointer, canvas_position, canvas_to_client, canvas_world_position,
-        client_to_canvas, Bounds, CanvasDrop, CanvasDropZone, CanvasKeyboardPlacement,
-        CanvasPlacement, SnapGrid,
+        Bounds, CanvasDrop, CanvasDropZone, CanvasKeyboardPlacement, CanvasPlacement, SnapGrid,
     };
     pub use crate::core::{
         apply_clone_or_move, apply_list_clone_or_move, try_apply_clone_or_move,
