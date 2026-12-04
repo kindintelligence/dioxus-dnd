@@ -53,6 +53,61 @@ fn App() -> Element {
         TreeSpringAndOutdentFixture {}
         SortableGroupLiveSettleFixture {}
         OverlayModifiersFixture {}
+        LiveCanvasPreviewFixture {}
+    }
+}
+
+// --- live canvas preview: a drag that starts after the page scrolled draws its
+// chip under the pointer, not where the zone sat before the scroll ------------
+
+const LIVE_CANVAS: ZoneId = ZoneId::new(4300);
+
+#[component]
+fn LiveCanvasPreviewFixture() -> Element {
+    let mut at = use_signal(|| Point::new(40.0, 40.0));
+    rsx! {
+        section {
+            h2 { "Live canvas preview" }
+            DndProvider::<u32> {
+                CanvasDropZone::<u32> {
+                    id: LIVE_CANVAS,
+                    on_drop: move |d: CanvasDrop<u32>| at.set(d.position),
+                    style: "position: relative; width: 480px; height: 240px; border: 1px solid #ccc;",
+                    LiveCanvasChip { at: at() }
+                }
+            }
+        }
+    }
+}
+
+/// Draws its live position the way the gallery hero does: the pointer mapped
+/// into the zone's cached rect.
+#[component]
+fn LiveCanvasChip(at: Point) -> Element {
+    let dnd = use_dnd::<u32>();
+    let registry = use_zone_registry::<u32>();
+    let live = dnd
+        .dragging()
+        .then(|| registry.cached_rect(LIVE_CANVAS))
+        .flatten()
+        .map(|rect| {
+            canvas_position(
+                client_to_canvas(dnd.pointer(), rect),
+                dnd.grab(),
+                None,
+                None,
+            )
+        });
+    let p = live.unwrap_or(at);
+    rsx! {
+        Draggable::<u32> {
+            payload: 1,
+            label: "Chip",
+            id: "lc-chip",
+            style: "position: absolute; left: 0; top: 0; transform: translate({p.x}px, {p.y}px); \
+                    width: 120px; height: 40px; background: #fff; border: 1px solid #333;",
+            "Chip"
+        }
     }
 }
 

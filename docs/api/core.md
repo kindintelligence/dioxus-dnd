@@ -147,7 +147,7 @@ Registration and measurement (`ZoneRegistration` tokens expose `const fn`
 | `release_policy()` / `set_release_policy(policy)` | Reads or updates collision detector, recovery radius, and hover retention. |
 | `set_mounted(reg, mounted)` / `set_rect_if_present(reg, rect)` | Updates only if `reg` is still current; never resurrects unmounted zones. |
 | `set_rect(id, rect)` | Synchronous rect write for layout adapters and headless tests. |
-| `refresh_rects()` / `measure_all()` | Re-measures mounted zones: fire-and-forget (`refresh_rects`) or `async` awaited (`measure_all`). |
+| `refresh_rects()` / `measure_all()` | Re-measures mounted zones: fire-and-forget (`refresh_rects`) or `async` awaited (`measure_all`). With the `web` feature both read rects synchronously, so `cached_rect` is fresh when the call returns. |
 
 Lookups (non-subscribing peeks except `records()`), spatial keyboard navigation (top-to-bottom with
 1 CSS px row tolerance, then `Ltr`/`Rtl` reading order; unmeasured last), and hit-testing:
@@ -169,7 +169,9 @@ Lookups (non-subscribing peeks except `records()`), spatial keyboard navigation 
 
 Type-erased re-measure channel shared across a provider tree (nested providers inherit the
 outermost; `AutoScroll` pings it automatically; idle providers skip work): `RectRefresh::new()`
-(`Default`), `refresh_all()`, `len()`, and `is_empty()`.
+(`Default`), `refresh_all()`, `len()`, and `is_empty()`. Under `web`, a `Draggable` pointer drag
+also re-measures on any page or container scroll by itself; ping `refresh_all()` for layout shifts
+that do not scroll (an expanding panel, a resized sidebar).
 
 ## Collision and release policy
 

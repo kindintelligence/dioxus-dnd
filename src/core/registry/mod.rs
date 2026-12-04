@@ -13,6 +13,7 @@ use dioxus::prelude::*;
 
 use super::collision::ReleasePolicy;
 use super::effects::{DropEffects, DropQuery};
+use super::platform;
 use super::types::{next_auto_id, Direction, DropEffect, DropOutcome, EdgeSet, Rect, ZoneId};
 
 mod resolve;
@@ -821,7 +822,8 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
         }
     }
 
-    /// Re-measure every mounted zone's client rect (async, spawned).
+    /// Re-measure every mounted zone's client rect: synchronously on web,
+    /// otherwise in spawned tasks.
     pub fn refresh_rects(&self) {
         self.spawn_rect_refresh(None);
     }
@@ -833,16 +835,16 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
     }
 
     fn spawn_rect_refresh(&self, on_complete: Option<Rc<dyn Fn()>>) {
-        let targets = self.measurement_targets();
-        if targets.is_empty() {
+        let pending = self.measure_synchronously(self.measurement_targets());
+        if pending.is_empty() {
             if let Some(on_complete) = on_complete {
                 on_complete();
             }
             return;
         }
 
-        let barrier = on_complete.map(|callback| BatchBarrier::new(targets.len(), callback));
-        for (registration, mounted) in targets {
+        let barrier = on_complete.map(|callback| BatchBarrier::new(pending.len(), callback));
+        for (registration, mounted) in pending {
             let mut registry = *self;
             let barrier = barrier.clone();
             spawn(async move {
@@ -859,7 +861,26 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
     /// Subscribe an effect to registration/mount changes without also
     /// subscribing it to rect writes in the main registry vector.
     pub(crate) fn track_mounts(&self) {
-        let _ = self.mount_revision.try_read();
+        let _ = self.mount_revision.try_read().while_alive();
+    }
+
+    /// Store every rect the renderer can read synchronously (web) and return
+    /// the zones still needing an async measurement. Without this, a drag
+    /// that starts after the page scrolled would hit-test, and draw live
+    /// previews, against pre-scroll rects until the async reads land.
+    fn measure_synchronously(
+        &self,
+        targets: Vec<(ZoneRegistration, Rc<MountedData>)>,
+    ) -> Vec<(ZoneRegistration, Rc<MountedData>)> {
+        let mut registry = *self;
+        let mut pending = Vec::new();
+        for (registration, mounted) in targets {
+            match platform::client_rect(&mounted) {
+                Some(rect) => registry.set_rect_if_present(registration, rect),
+                None => pending.push((registration, mounted)),
+            }
+        }
+        pending
     }
 
     fn measurement_targets(&self) -> Vec<(ZoneRegistration, Rc<MountedData>)> {

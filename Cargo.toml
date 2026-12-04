@@ -61,8 +61,8 @@ serde_json = { version = "1", optional = true }
 # synchronous parent-relative FLIP measurements and exact grab offsets;
 # `Location` supplies the missing dioxus-web document/history feature
 # (including in minimal downstream web builds). `Window`, `EventTarget`,
-# `Event` and `KeyboardEvent` let a pointer drag hear Escape and the window
-# losing focus (`platform::watch_for_cancel`).
+# `Event` and `KeyboardEvent` let a pointer drag hear Escape, the window
+# losing focus and any scroll (`platform::watch_window`).
 web-sys = { version = "0.3.98", optional = true, features = ["DomRect", "Element", "Event", "EventTarget", "KeyboardEvent", "Location", "Node", "TransitionEvent", "Window"] }
 # `web` feature only, and already in the graph through web-sys: a window
 # listener needs a JS closure (`Closure`), which Dioxus 0.8 has no API for.

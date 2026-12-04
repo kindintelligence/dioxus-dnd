@@ -7,6 +7,7 @@ use futures_util::StreamExt;
 
 use crate::core::activation::{ActivationConstraint, DelayTolerance};
 use crate::core::monitor::CancelReason;
+use crate::core::platform::WindowSignal;
 use crate::core::registry::UnmountedWarnContext;
 use crate::core::session::DragCompletion;
 use crate::core::state::{DndContext, DragStart};
@@ -65,7 +66,7 @@ pub(super) fn finish_pointer_source<T: Clone + 'static>(
 pub(super) struct PointerLifecycle {
     pub(super) source_completion: Callback<DragCompletion>,
     pub(super) abort_pointer: Callback<CancelReason>,
-    pub(super) cancels: Coroutine<CancelReason>,
+    pub(super) window_signals: Coroutine<WindowSignal>,
 }
 
 pub(super) struct PointerHandlers {
@@ -137,7 +138,7 @@ fn handle_source_completion<T: DndPayload>(mut rt: DraggableRuntime<T>, result: 
             *c = false;
         }
     }
-    if let Ok(mut w) = rt.cancel_watch.try_write() {
+    if let Some(mut w) = rt.window_watch.try_write().while_alive() {
         *w = None;
     }
     if rt
@@ -184,18 +185,22 @@ pub(super) fn use_pointer_lifecycle<T: DndPayload>(rt: DraggableRuntime<T>) -> P
     let source_completion =
         use_callback(move |result: DragCompletion| handle_source_completion(rt, result));
     let abort_pointer = use_callback(move |reason: CancelReason| handle_abort_pointer(rt, reason));
-    // Window listeners run outside the Dioxus runtime and forward reasons here.
-    let cancels = use_coroutine(
-        move |mut reasons: UnboundedReceiver<CancelReason>| async move {
-            while let Some(reason) = reasons.next().await {
-                abort_pointer.call(reason);
+    let window_scrolled = use_callback(move |()| handle_window_scroll(rt));
+    // Window listeners run outside the Dioxus runtime and forward signals here.
+    let window_signals = use_coroutine(
+        move |mut signals: UnboundedReceiver<WindowSignal>| async move {
+            while let Some(signal) = signals.next().await {
+                match signal {
+                    WindowSignal::Cancel(reason) => abort_pointer.call(reason),
+                    WindowSignal::Scrolled => window_scrolled.call(()),
+                }
             }
         },
     );
     PointerLifecycle {
         source_completion,
         abort_pointer,
-        cancels,
+        window_signals,
     }
 }
 
@@ -204,7 +209,7 @@ fn handle_begin_drag<T: DndPayload>(
     at: Point,
     pointer_payload: &Rc<T>,
     source_completion: Callback<DragCompletion>,
-    cancels: Coroutine<CancelReason>,
+    window_signals: Coroutine<WindowSignal>,
 ) {
     let press_snapshot = *rt.press.read();
     let active_payload = rt
@@ -239,8 +244,8 @@ fn handle_begin_drag<T: DndPayload>(
     {
         rt.captured.set(platform::capture_pointer(&n, pointer_id));
     }
-    rt.cancel_watch
-        .set(Some(platform::watch_for_cancel(cancels.tx())));
+    rt.window_watch
+        .set(Some(platform::watch_window(window_signals.tx())));
     if press_snapshot.rect.is_none() {
         let mounted = rt.node.read().clone();
         if let Some(m) = mounted {
@@ -593,6 +598,30 @@ fn track_pointer_move<T: DndPayload>(
     }
 }
 
+/// The page or a scroll container moved under a still pointer, carrying the
+/// zones with it: re-measure them, then re-run the move at the same client
+/// point so hover, the drop target and views drawn from `pointer()` and cached
+/// zone rects all follow, as if the pointer had moved over the new content.
+fn handle_window_scroll<T: DndPayload>(mut rt: DraggableRuntime<T>) {
+    if !matches!(*rt.phase.peek(), GesturePhase::Dragging { .. }) {
+        return;
+    }
+    let Some(id) = *rt.session.read() else {
+        return;
+    };
+    if !rt.dnd.is_session(id) {
+        return;
+    }
+    match rt.membership {
+        Some(joined) => joined.world.refresh_all_rects(),
+        None => rt.registry.refresh_rects(),
+    }
+    let at = rt.dnd.pointer_peek();
+    let current_mods = rt.press.read().mods;
+    rt.dnd.renotify_pointer();
+    track_pointer_move(&mut rt, at, current_mods);
+}
+
 fn handle_pointer_move<T: DndPayload>(
     mut rt: DraggableRuntime<T>,
     evt: PointerEvent,
@@ -729,11 +758,11 @@ pub(super) fn use_pointer_handlers<T: DndPayload>(
     let PointerLifecycle {
         source_completion,
         abort_pointer,
-        cancels,
+        window_signals,
     } = lifecycle;
 
     let begin_drag = use_callback(move |at: Point| {
-        handle_begin_drag(rt, at, &pointer_payload, source_completion, cancels);
+        handle_begin_drag(rt, at, &pointer_payload, source_completion, window_signals);
     });
 
     let on_pointer_down = use_callback(move |evt: PointerEvent| {

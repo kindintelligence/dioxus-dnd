@@ -530,6 +530,17 @@ impl<T: Clone + 'static> DndContext<T> {
             .emit_lazy(|| self.snapshot_peek().map(DndEvent::Moved));
     }
 
+    /// Wake `pointer()` subscribers without moving the pointer, for when the
+    /// zones moved under it (a scroll): views that place things from the
+    /// pointer and a cached zone rect recompute against the fresh rects.
+    pub(crate) fn renotify_pointer(&mut self) {
+        if self.phase_peek() != DragPhase::Dragging {
+            return;
+        }
+        let pointer = *self.state.pointer().peek();
+        self.state.pointer().set(pointer);
+    }
+
     fn write_proposed_effect(&mut self, effect: DropEffect) {
         if self
             .runtime

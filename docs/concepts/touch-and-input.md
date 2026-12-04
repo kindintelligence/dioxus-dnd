@@ -44,7 +44,9 @@ Dioxus 0.8 alpha has no pointer-capture API, so off-element tracking adapts by t
 
 - **Web (`web` feature, recommended):** Real pointer capture engages when a mouse drag starts (or
   the pointer leaves before promotion) so child clicks/double-clicks stay intact, trailing post-drag
-  clicks are swallowed, and Escape or window blur cancels pointer drags.
+  clicks are swallowed, and Escape or window blur cancels pointer drags. Scrolling the page (or
+  any container) mid-drag re-measures zones, so the drag keeps working on the content that moved
+  under a still pointer.
 - **Web (default):** Best-effort fallback; straying does not cancel, and external releases reconcile
   on return via held-button state.
 - **Desktop (`dioxus-desktop`):** Renders an invisible full-viewport `position: fixed` capture

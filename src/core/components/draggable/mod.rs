@@ -65,7 +65,7 @@ struct DraggableRuntime<T: DndPayload> {
     node: CopyValue<Option<Rc<MountedData>>>,
     swallow_click: CopyValue<bool>,
     has_focus: CopyValue<bool>,
-    cancel_watch: CopyValue<Option<platform::CancelWatch>>,
+    window_watch: CopyValue<Option<platform::WindowWatch>>,
     payload_resolver: Option<Callback<(), T>>,
     on_drag_start: Option<EventHandler<()>>,
     on_drag_end: Option<EventHandler<DragCompletion>>,
@@ -182,7 +182,7 @@ pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> Dragg
     let swallow_click = use_hook(|| CopyValue::new(false));
     // Tracks focus on this element itself (not nested inputs), since `focus` does not bubble.
     let has_focus = use_hook(|| CopyValue::new(false));
-    let cancel_watch = use_hook(|| CopyValue::new(None::<platform::CancelWatch>));
+    let window_watch = use_hook(|| CopyValue::new(None::<platform::WindowWatch>));
 
     let rt = DraggableRuntime {
         drag_id,
@@ -207,7 +207,7 @@ pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> Dragg
         node,
         swallow_click,
         has_focus,
-        cancel_watch,
+        window_watch,
         payload_resolver,
         on_drag_start,
         on_drag_end,

@@ -757,34 +757,36 @@ fn HeroChips(chips: Signal<Vec<Chip>>, bounds: Bounds) -> Element {
         None
     };
     let activation = ActivationPolicy::surface(ActivationConstraint::Distance(2.0));
+    let chip_list = chips.read().clone();
 
+    // Each list item must be the keyed `Draggable` itself. A key nested inside
+    // a `for` body leaves the items unkeyed, so moving the dropped chip to the
+    // end (to draw it on top) re-created it and every chip after it.
     rsx! {
-        for chip in chips.read().clone() {
-            {
-                let dragging_this = active_drag.is_some_and(|(id, _)| id == chip.id);
-                let p = active_drag
-                    .and_then(|(id, pos)| (id == chip.id).then_some(pos))
-                    .unwrap_or_else(|| Point::new(chip.x, chip.y));
-                let will_change = if dragging_this { " will-change: transform;" } else { "" };
-                rsx! {
-                    Draggable::<Chip> {
-                        key: "{chip.id}",
-                        payload: chip.clone(),
-                        activation: activation.clone(),
-                        touch: TouchSense::Immediate,
-                        label: chip.label,
-                        style: format!(
-                            "position: absolute; left: 0; top: 0; transform: translate3d({:.1}px, {:.1}px, 0);{will_change}",
-                            p.x, p.y
-                        ),
-                        class: "group inline-flex cursor-grab select-none items-center gap-2 rounded-lg border border-zinc-200/90 bg-white px-3 py-1.5 font-mono text-[12px] font-medium text-zinc-800 shadow-[0_1px_2px_rgba(9,9,11,0.06)] transition-shadow hover:border-zinc-300 hover:shadow-[0_6px_16px_-4px_rgba(9,9,11,0.1)] active:cursor-grabbing data-dragging:z-10 data-dragging:border-zinc-400 data-dragging:shadow-[0_14px_28px_-8px_rgba(9,9,11,0.2)] dark:border-zinc-800 dark:bg-[#141418] dark:text-zinc-100 dark:shadow-[0_1px_2px_rgba(0,0,0,0.5)] dark:hover:border-zinc-700 dark:data-dragging:border-zinc-500 dark:data-dragging:shadow-[0_16px_32px_-8px_rgba(0,0,0,0.85)]",
-                        GripIcon {}
-                        span { class: "h-2 w-2 rounded-[2px] {chip.dot}" }
-                        span { "{chip.label}" }
-                    }
+        {chip_list.into_iter().map(|chip| {
+            let dragging_this = active_drag.is_some_and(|(id, _)| id == chip.id);
+            let p = active_drag
+                .and_then(|(id, pos)| (id == chip.id).then_some(pos))
+                .unwrap_or_else(|| Point::new(chip.x, chip.y));
+            let will_change = if dragging_this { " will-change: transform;" } else { "" };
+            rsx! {
+                Draggable::<Chip> {
+                    key: "{chip.id}",
+                    payload: chip.clone(),
+                    activation: activation.clone(),
+                    touch: TouchSense::Immediate,
+                    label: chip.label,
+                    style: format!(
+                        "position: absolute; left: 0; top: 0; transform: translate3d({:.1}px, {:.1}px, 0);{will_change}",
+                        p.x, p.y
+                    ),
+                    class: "group inline-flex cursor-grab select-none items-center gap-2 rounded-lg border border-zinc-200/90 bg-white px-3 py-1.5 font-mono text-[12px] font-medium text-zinc-800 shadow-[0_1px_2px_rgba(9,9,11,0.06)] transition-shadow hover:border-zinc-300 hover:shadow-[0_6px_16px_-4px_rgba(9,9,11,0.1)] active:cursor-grabbing data-dragging:z-10 data-dragging:border-zinc-400 data-dragging:shadow-[0_14px_28px_-8px_rgba(9,9,11,0.2)] dark:border-zinc-800 dark:bg-[#141418] dark:text-zinc-100 dark:shadow-[0_1px_2px_rgba(0,0,0,0.5)] dark:hover:border-zinc-700 dark:data-dragging:border-zinc-500 dark:data-dragging:shadow-[0_16px_32px_-8px_rgba(0,0,0,0.85)]",
+                    GripIcon {}
+                    span { class: "h-2 w-2 rounded-[2px] {chip.dot}" }
+                    span { "{chip.label}" }
                 }
             }
-        }
+        })}
     }
 }
 

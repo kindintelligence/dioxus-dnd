@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Breaking:** `dioxus_dnd::test::rerender`, and `simulate_drag`, `SortSim::sort`, `SortSim::sort_at` and `simulate_sort` (which call it), now panic when a component failed to render, instead of leaving the test green with that subtree missing. Migration: a test that renders a failing component on purpose reads `render_error(&dom)` after its own `render_immediate` instead of calling `rerender`.
 
+### Fixed
+
+- With the `web` feature, scrolling the page or any container during a `Draggable` pointer drag no longer strands the drag on pre-scroll geometry: zones re-measure and the move re-runs at the still pointer, so hover, the drop target (and a `CanvasDropZone` drop position) and live previews drawn from `cached_rect` and `pointer()` follow the content. Before, a canvas chip drifted off the pointer by the scroll distance, clamped to its `bounds`, and landed offset.
+- With the `web` feature, `ZoneRegistry::refresh_rects` and `measure_all` read zone rects synchronously, so a drag that starts after the page scrolled hit-tests, and draws live previews from `cached_rect`, against where zones are now rather than where they sat before the scroll (seen as a one-frame jump when picking up a canvas chip on a phone).
+
 ## 4.0.0 - 2026-12-03
 
 ### Added

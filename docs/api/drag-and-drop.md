@@ -76,7 +76,9 @@ held Enter/Space repeats are ignored. Forwarded `tabindex` is preserved (for rov
 lists). On pointer drags, mouse capture defers until drag promotion (or pointer leave) so clicks
 and double-clicks reach child elements, trailing post-drag mouse/pen clicks are swallowed, a second
 finger cancels touch drags into a pinch, and under `web` Escape or window blur cancels pointer
-drags.
+drags. Also under `web`, a page or container scroll mid-drag re-measures zones and re-runs the
+move at the still pointer, so hover, the drop target and `pointer()`-driven previews follow the
+content.
 
 ### Activation policies, `DragHandle`, and `NoDrag`
 
