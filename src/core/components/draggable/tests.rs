@@ -888,7 +888,7 @@ fn semantic_table_and_th_tags_preserve_roles_and_valid_table_nesting() {
                     axis: crate::core::Axis::Horizontal,
                     as_tag: ElementTag::Tr,
                     item_tag: ElementTag::Th,
-                    render: move |ix| rsx! { "Col {ix}" },
+                    render: move |ix: usize| rsx! { "Col {ix}" },
                     on_sort: move |_| {},
                 }
             }

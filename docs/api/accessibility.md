@@ -34,13 +34,15 @@ fn AccessibleBoard() -> Element {
 
 ## `LiveRegion`
 
-Visually-hidden `div` (`aria-live="polite"`, `aria-atomic="true"`, `role="status"`) voicing
+Visually-hidden element (`aria-live="polite"`, `aria-atomic="true"`, `role="status"`) voicing
 built-in keyboard announcements and `DndContext::announce` messages without moving focus. Render
 exactly one per `DndProvider<T>` (anywhere inside). Forwards no attributes and needs no styling.
+`SortableList` and `SortableGrid` mount their own.
 
 | Prop | Type | Default | What it does |
 |---|---|---|---|
 | `phantom` | `PhantomData<T>` | `PhantomData` | Internal type marker; never set (`LiveRegion::<Card> {}`). |
+| `as_tag` | `ElementTag` | `Div` | Element to render; `ElementTag::Span` where only phrasing content fits. |
 
 ## `ReorderButtons`
 

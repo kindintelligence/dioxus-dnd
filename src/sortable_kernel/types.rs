@@ -1,3 +1,9 @@
+//! The sortable vocabulary: the public data types (`SortableKey`,
+//! `SortablePayload`, `ReorderEvent`, `DropPlacement`, `SortStrategy`,
+//! `SortTargeting`, `SourcePreview`, `ReorderOutcome`) and the small
+//! private records the components share. Plain data only: no hooks, no
+//! signals, no behaviour beyond constructors and accessors.
+
 use std::hash::Hash;
 use std::sync::atomic::AtomicU64;
 
@@ -136,6 +142,45 @@ impl SortStrategy {
             Some(Edge::Bottom | Edge::Right) | None => Placement::After,
         }
     }
+}
+
+/// How the pointer picks where a drag lands inside a [`SortableGroup`](super::SortableGroup).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum SortTargeting {
+    /// Before or after the hovered item, by whichever of its edges is nearer
+    /// the pointer.
+    #[default]
+    Edge,
+    /// The dragged item takes the slot under the pointer. Linear strategies
+    /// adopt a slot once the pointer crosses its midpoint in the direction it
+    /// is travelling; grid strategies take the hovered cell. Slots are the
+    /// item positions measured at pickup, so a live preview never moves the
+    /// target out from under the pointer. Items under the target carry
+    /// `data-drop-target="true"`, a release outside the slots commits
+    /// nothing, and keyboard drags step between items only. Applies to drags
+    /// within the group; drags from another group use [`Self::Edge`].
+    Slot,
+}
+
+/// What the dragged item itself shows while a pointer drag is inside its
+/// own group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum SourcePreview {
+    /// Stays in its slot; style it with `[data-dragging]`.
+    #[default]
+    Stay,
+    /// Turns invisible in its slot (`opacity: 0`) while a
+    /// [`SortableOverlay`](super::SortableOverlay) floats at the pointer.
+    Hide,
+    /// Rides along with the pointer, raised above its siblings and kept
+    /// inside the group's slots: along the axis for linear strategies, freely
+    /// for grids.
+    Follow,
+    /// Glides into the slot it would land in, raised above its siblings.
+    /// Needs `live_preview`, which projects that slot.
+    Slot,
 }
 
 #[must_use]

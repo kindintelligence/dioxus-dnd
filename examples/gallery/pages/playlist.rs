@@ -113,7 +113,7 @@ fn PlaylistDemo() -> Element {
                 transition: Duration::from_millis(200),
                 item_key: move |ix: usize| items.read()[ix].title.to_string(),
                 on_sort: move |ev: SortEvent| apply_sort(&mut items.write(), ev),
-                class: "{SORTABLE_RAIL} [&>[data-dnd-motion]]:flex [&>[data-dnd-motion]]:items-center [&>[data-dnd-motion]]:gap-3 [&>[data-dnd-motion]]:px-3.5 [&>[data-dnd-motion]]:py-2.5 [&>[data-dnd-motion]]:text-[13px] [&>[data-dnd-motion]]:cursor-grab [&>[data-dnd-motion]]:select-none [&>[data-dnd-motion][data-dragging]]:cursor-grabbing",
+                class: "{SORTABLE_RAIL} [&>[data-sortable-item]]:flex [&>[data-sortable-item]]:items-center [&>[data-sortable-item]]:gap-3 [&>[data-sortable-item]]:px-3.5 [&>[data-sortable-item]]:py-2.5 [&>[data-sortable-item]]:text-[13px] [&>[data-sortable-item]]:cursor-grab [&>[data-sortable-item]]:select-none [&>[data-sortable-item][data-dragging]]:cursor-grabbing",
                 render: move |ix: usize| {
                     let list = items.read();
                     let t = list[ix].clone();

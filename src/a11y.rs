@@ -2,7 +2,13 @@
 
 use dioxus::prelude::*;
 
-use crate::core::{use_dnd, DndPayload};
+use crate::core::components::render_element_tag;
+use crate::core::{use_dnd, DndPayload, ElementTag};
+
+/// Visually hidden, so it stays in the accessibility tree.
+const VISUALLY_HIDDEN: &str = "position: absolute; width: 1px; height: 1px; padding: 0; \
+                               margin: -1px; overflow: hidden; clip: rect(0 0 0 0); \
+                               white-space: nowrap; border: 0;";
 
 /// Visually-hidden `aria-live="polite"` region voicing drag announcements.
 #[component]
@@ -10,23 +16,22 @@ pub fn LiveRegion<T: DndPayload>(
     /// Internal marker; never set this.
     #[props(default)]
     phantom: std::marker::PhantomData<T>,
+    /// Element to render (defaults to [`ElementTag::Div`]); use
+    /// [`ElementTag::Span`] where only phrasing content fits.
+    #[props(default)]
+    as_tag: ElementTag,
 ) -> Element {
     let _ = phantom;
     let dnd = use_dnd::<T>();
     let text = dnd.announcement();
 
-    rsx! {
-        div {
-            aria_live: "polite",
-            aria_atomic: "true",
-            role: "status",
-            // Visually hidden so it remains in the accessibility tree.
-            style: "position: absolute; width: 1px; height: 1px; padding: 0; \
-                    margin: -1px; overflow: hidden; clip: rect(0 0 0 0); \
-                    white-space: nowrap; border: 0;",
-            "{text}"
-        }
-    }
+    render_element_tag!(as_tag, {
+        aria_live: "polite",
+        aria_atomic: "true",
+        role: "status",
+        style: VISUALLY_HIDDEN,
+        {text}
+    })
 }
 
 #[must_use]

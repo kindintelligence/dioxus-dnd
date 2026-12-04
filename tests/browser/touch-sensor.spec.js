@@ -37,7 +37,7 @@ async function centerOf(page, selector) {
 // element make :nth-child unreliable).
 async function tsRowCenter(page, n) {
   const box = await page
-    .locator("#ts-scroll [data-dnd-motion]")
+    .locator("#ts-scroll [data-sortable-item]")
     .nth(n)
     .boundingBox();
   return { x: box.x + box.width / 2, y: box.y + box.height / 2 };

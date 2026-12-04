@@ -80,7 +80,7 @@ fn QueueDemo() -> Element {
                     transition: Duration::from_millis(200),
                     handle: DragHandleMode::grip_with(grip),
                     on_sort: move |ev: SortEvent| apply_sort(&mut rows.write(), ev),
-                    class: "dnd-podcast-rail {SORTABLE_RAIL} [&>[data-dnd-motion]]:px-2 [&_[data-sort-handle]]:w-7 [&_[data-sort-handle]]:shrink-0 [&_[data-sort-handle]]:cursor-grab [&_[data-sort-handle]]:rounded",
+                    class: "dnd-podcast-rail {SORTABLE_RAIL} [&>[data-sortable-item]]:px-2 [&_[data-sort-handle]]:w-7 [&_[data-sort-handle]]:shrink-0 [&_[data-sort-handle]]:cursor-grab [&_[data-sort-handle]]:rounded",
                     render: move |ix: usize| rsx! {
                         div {
                             class: "select-none px-1.5 py-2.5 text-[13px] text-zinc-800 dark:text-zinc-200",

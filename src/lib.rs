@@ -13,6 +13,7 @@ pub mod dragout;
 pub mod external;
 pub mod files;
 pub mod grid;
+mod indexed;
 pub mod multiselect;
 pub mod sortable;
 mod sortable_kernel;

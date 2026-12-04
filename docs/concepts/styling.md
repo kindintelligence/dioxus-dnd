@@ -16,7 +16,7 @@ the [gallery](https://kindintelligence.github.io/dioxus-dnd/).
 | Attribute | Found on | Present while |
 |---|---|---|
 | `data-dragging` | `Draggable`, `SortableItem`; `SortableList` / `SortableGrid` item wrappers | that element's payload is being dragged |
-| `data-drop-target` | `SortableList` / `SortableGrid` item wrappers | hovered as the drop slot |
+| `data-drop-target` | `SortableList` / `SortableGrid` item wrappers; `SortableItem` under slot targeting | the item whose slot the drop takes |
 | `data-over` | `DropZone`, `SortableGroup`, `SortableItem`, `BridgeDropZone`, `CanvasDropZone`, `FileDropZone`, `ExternalDropZone`, `TypedDropZone` | a (compatible) drag hovers the zone (highlight it) |
 | `data-active` | `DropZone`, `SortableGroup`, `SortableItem`, `BridgeDropZone`, `CanvasDropZone` | a compatible drag is in flight anywhere (reveal your targets) |
 | `data-rejected` | `DropZone`, `BridgeDropZone`, `CanvasDropZone`, `SortableGroup`, `SortableItem`, `TreeNodeTarget` | hovered by a drag that the target rejects (failed `accepts`, `accepts_query`, or `allowed_effects`) |
@@ -30,15 +30,15 @@ the [gallery](https://kindintelligence.github.io/dioxus-dnd/).
 | `data-sortable-group` | `SortableGroup`, `SortableCollection` | always - marks a stable-ID sortable group container |
 | `data-sortable-item` | `SortableItem` | always - marks a single-element stable-ID sortable item |
 | `data-reorder` | `ReorderButtons` child `<button>` elements | always - valued `"up" \| "down"` |
-| `data-sort-handle` | the grip inside `SortableList` rows under `DragHandleMode::Grip` | always - it marks the grip element rather than tracking state |
+| `data-sort-handle` | the grip button inside `SortableList` rows under `DragHandleMode::Grip` | always - it marks the grip element rather than tracking state |
 | `data-sort-content` | content wrapper inside `SortableList` rows under `DragHandleMode::Grip` (non-`<tr>`) | always - wraps row content alongside `[data-sort-handle]` |
 | `data-sort-overlay` | floating drag/settle overlay in `SortableList` when `overlay` is set | a row is dragging or settling with an overlay |
 | `data-dnd-handle` | `DragHandle`, `SortableHandle` | always - marks an accessible drag handle button |
 
 Always-present and motion metadata attributes: `SortableGrid` sets `data-mode="insert"` or `"swap"`
 on its root, and `data-dnd-motion` marks animated elements for the crate's `prefers-reduced-motion`
-rule (unconditionally on `FlipItem`, `SortableList`, and `SortableGrid`, on `DragOverlay` when
-`settle` is set, and on `SortableItem` while `live_preview` is actively translating).
+rule (unconditionally on `FlipItem`, on `DragOverlay` when `settle` is set, and on `SortableItem`,
+including `SortableList` / `SortableGrid` rows, while it is actively sliding).
 
 Dev-only `DndDebugOverlay` attributes (`data-dnd-debug`, `data-debug-zone`, `data-accepts`,
 `data-debug-status`) are documented in [Debugging](debugging.md).

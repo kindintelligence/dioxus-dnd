@@ -3,7 +3,9 @@
 mod components;
 pub(crate) mod keys;
 mod ops;
+pub(crate) use ops::{plan_single_move, SingleMove};
 mod preview;
+pub(crate) mod slots;
 mod types;
 
 #[cfg(test)]
@@ -22,5 +24,5 @@ pub use ops::{
 };
 pub use types::{
     DropPlacement, ItemTransform, Placement, ReorderEvent, ReorderOutcome, SortStrategy,
-    SortableGroupId, SortableKey, SortablePayload,
+    SortTargeting, SortableGroupId, SortableKey, SortablePayload, SourcePreview,
 };

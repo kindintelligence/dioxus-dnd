@@ -274,7 +274,7 @@ test("stable keyed sortable handle capture follows items after reorder", async (
   await sortable.scrollIntoViewIfNeeded();
   const order = () => sortable.locator(".handled-row-content").allInnerTexts();
   const drag = async (sourceText, targetText, depth) => {
-    const source = sortable.locator("[data-dnd-motion]", { hasText: sourceText });
+    const source = sortable.locator("[data-sortable-item]", { hasText: sourceText });
     const handle = source.locator("[data-sort-handle]");
     const target = sortable.locator(".handled-row-content", { hasText: targetText });
     const handleBox = await handle.boundingBox();
@@ -675,7 +675,8 @@ test("reorder buttons reorder from inside a sortable row", async ({ page }) => {
       .allInnerTexts();
 
   expect(await order()).toEqual(["Wake up", "Ship code", "Touch grass", "Sleep"]);
-  await sec.getByRole("button", { name: "Move Wake up down" }).click();
+  // Exact: the row itself is a draggable button whose name includes this one's.
+  await sec.getByRole("button", { name: "Move Wake up down", exact: true }).click();
   await expect.poll(order).toEqual(["Ship code", "Wake up", "Touch grass", "Sleep"]);
 });
 

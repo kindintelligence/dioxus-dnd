@@ -70,14 +70,6 @@ const SIZED_SETTLING_OVERLAY_PROPS: &[&str] = &[
     "transition",
 ];
 
-/// Shared inline positioning style for all crate overlays (`pos` is viewport top-left).
-pub(crate) fn overlay_style(pos: Point) -> String {
-    format!(
-        "position: fixed; left: {}px; top: {}px; pointer-events: none; z-index: {OVERLAY_Z_INDEX}; will-change: transform;",
-        pos.x, pos.y
-    )
-}
-
 /// Configuration for drop-settle glide animations on [`DragOverlay`].
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]

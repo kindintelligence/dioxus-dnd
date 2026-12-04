@@ -1,33 +1,17 @@
 //! 2D tile reorder: [`SortableGrid`] displays a flat `Vec` in `cols` columns
 //! and emits [`SortEvent`]s applied with [`crate::sortable::apply_sort`]
-//! (insert-and-reflow) or [`crate::sortable::apply_swap`] (swap). See
-//! [`crate::sortable`] for full sortable documentation.
+//! (insert-and-reflow) or [`crate::sortable::apply_swap`] (swap). Like
+//! [`crate::sortable::SortableList`], it is a thin layer over the stable-ID
+//! sortable kernel; see [`crate::sortable`] for full sortable documentation.
 
-use std::borrow::Cow;
-use std::collections::HashMap;
-use std::rc::Rc;
 use std::time::Duration;
 
-use dioxus::html::MountedData;
 use dioxus::prelude::*;
 
-use crate::a11y::use_reduced_motion_css;
-use crate::core::activation::DEFAULT_DRAG_THRESHOLD_PX;
-use crate::core::components::{
-    duration_ms, merge_style_user_last, pointer_client, primary_press, render_element_tag,
-    TagContentModel,
-};
-use crate::core::hooks::use_rect_refresh_thunk;
-use crate::core::{
-    platform, ElementTag, GestureEffect, GestureEvent, GesturePhase, Point, PointerId, Rect,
-};
-use crate::sortable::{
-    build_render_keys, capture_anchor, check_release_recovery, checked_sort_event,
-    find_containing_rect, has_any_rect, list_bounds_from_signals, measure_rect, mounted_at,
-    reanchor_rects, rect_at, refresh_rects, release_mounted_pointer, retain_sortable_keys,
-    use_sort_sim_registration, AnchorContext, AnchorQueue, CaptureShield, MeasureGeneration,
-    RenderKey, ReorderMode, SortEvent,
-};
+use crate::core::components::{merge_style_user_last, protect_attributes};
+use crate::core::{ElementTag, TouchSense};
+use crate::indexed::{use_indexed_sortable, GapPreview, IndexedSortableProps};
+use crate::sortable::{DragHandleMode, ReorderMode, SortEvent, SortStrategy};
 
 /// 2D cell coordinate within a [`SortableGrid`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -70,178 +54,18 @@ pub const fn index_of(cell: GridCell, cols: usize, len: usize) -> Option<usize> 
     }
 }
 
-#[cfg(test)]
-#[must_use]
-fn grid_target(
-    rects: &HashMap<usize, Rect>,
-    from: usize,
-    current: Option<usize>,
-    at: Point,
-) -> Option<usize> {
-    match rects
-        .iter()
-        .filter(|(_, r)| r.contains(at))
-        .min_by_key(|(&i, _)| i)
-    {
-        Some((&i, _)) if i == from => None,
-        Some((&i, _)) => Some(i),
-        None => current,
-    }
-}
-
-#[must_use]
-fn grid_target_from_signals(
-    index_keys: Signal<Vec<RenderKey>>,
-    rects: Signal<HashMap<RenderKey, Rect>>,
-    from: usize,
-    current: Option<usize>,
-    at: Point,
-) -> Option<usize> {
-    match find_containing_rect(index_keys, rects, at) {
-        Some((i, _)) if i == from => None,
-        Some((i, _)) => Some(i),
-        None => current,
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum GridDragState {
-    #[default]
-    Idle,
-    Pressed {
-        from: usize,
-    },
-    Dragging {
-        from: usize,
-        over: Option<usize>,
-    },
-}
-
-impl GridDragState {
-    #[must_use]
-    const fn drag_from(self) -> Option<usize> {
-        match self {
-            Self::Dragging { from, .. } => Some(from),
-            Self::Idle | Self::Pressed { .. } => None,
-        }
-    }
-
-    #[must_use]
-    const fn pressed_or_dragging_from(self) -> Option<usize> {
-        match self {
-            Self::Pressed { from } | Self::Dragging { from, .. } => Some(from),
-            Self::Idle => None,
-        }
-    }
-
-    #[must_use]
-    const fn over(self) -> Option<usize> {
-        match self {
-            Self::Dragging { over, .. } => over,
-            Self::Idle | Self::Pressed { .. } => None,
-        }
-    }
-
-    #[must_use]
-    const fn is_dragging(self) -> bool {
-        matches!(self, Self::Dragging { .. })
-    }
-}
-
-#[must_use]
-fn grid_preview_slot(ix: usize, from: usize, over: usize, mode: ReorderMode) -> usize {
-    if from == over {
-        return ix;
-    }
-    match mode {
-        ReorderMode::Swap => {
-            if ix == from {
-                over
-            } else if ix == over {
-                from
-            } else {
-                ix
-            }
-        }
-        ReorderMode::Insert => {
-            if ix == from {
-                over
-            } else if from < over && ix > from && ix <= over {
-                ix - 1
-            } else if over < from && ix >= over && ix < from {
-                ix + 1
-            } else {
-                ix
-            }
-        }
-    }
-}
-
-const IDLE_TILE_STYLE: &str =
-    "touch-action: none; z-index: auto; transform: translate(0px, 0px); transition: none;";
-
-#[must_use]
-fn grid_tile_style_with(
-    ix: usize,
-    drag: GridDragState,
-    rect_for: impl Fn(usize) -> Option<Rect>,
-    mode: ReorderMode,
-    live_preview: bool,
-    transition: Duration,
-) -> Cow<'static, str> {
-    match (live_preview, drag) {
-        (true, GridDragState::Dragging { from, over }) => {
-            let dest = over
-                .map(|to| grid_preview_slot(ix, from, to, mode))
-                .unwrap_or(ix);
-            let (dx, dy) = if dest != ix {
-                match (rect_for(ix), rect_for(dest)) {
-                    (Some(cur), Some(target)) => (target.x - cur.x, target.y - cur.y),
-                    _ => (0.0, 0.0),
-                }
-            } else {
-                (0.0, 0.0)
-            };
-            let z = if ix == from {
-                " z-index: 10;"
-            } else {
-                " z-index: auto;"
-            };
-            let ms = duration_ms(transition);
-            Cow::Owned(format!(
-                "touch-action: none; transform: translate({dx}px, {dy}px); transition: transform {ms}ms cubic-bezier(0.2, 0, 0, 1);{z}"
-            ))
-        }
-        _ => Cow::Borrowed(IDLE_TILE_STYLE),
-    }
-}
-
-#[cfg(test)]
-#[must_use]
-fn grid_tile_style(
-    ix: usize,
-    drag: GridDragState,
-    rects: &HashMap<usize, Rect>,
-    mode: ReorderMode,
-    live_preview: bool,
-    transition: Duration,
-) -> Cow<'static, str> {
-    grid_tile_style_with(
-        ix,
-        drag,
-        |i| rects.get(&i).copied(),
-        mode,
-        live_preview,
-        transition,
-    )
-}
-
 /// A grid of tiles reordered (or swapped) by dragging.
 ///
 /// Renders a `display: grid` container with `cols` equal columns; caller `style`
-/// is merged last so custom track declarations override the default. Tiles carry
-/// `data-dragging="true"` or `data-drop-target="true"` only while active (absent
-/// otherwise); pass `item_class` to style tile wrappers.
+/// is merged last so custom track declarations override the default. A drop
+/// takes the cell under the pointer: [`ReorderMode::Insert`] reflows the tiles
+/// in between, [`ReorderMode::Swap`] exchanges the two (exposed as
+/// `data-mode`). Tiles drag by pointer, touch (on contact) and keyboard, with
+/// a built-in live region. Tiles carry `data-dragging="true"` or
+/// `data-drop-target="true"` only while active (absent otherwise); pass
+/// `item_class` to style tile wrappers. Geometry is measured when a drag
+/// picks up and re-measured when the page or an `AutoScroll` container
+/// scrolls mid-drag.
 #[component]
 pub fn SortableGrid(
     /// Number of tiles.
@@ -262,12 +86,14 @@ pub fn SortableGrid(
     /// Tile slide transition duration while `live_preview` is enabled.
     #[props(default = Duration::from_millis(200))]
     transition: Duration,
-    /// Classes for each tile's wrapper div - the element that carries
+    /// Classes for each tile's wrapper - the element that carries
     /// `data-dragging` / `data-drop-target`.
     #[props(default)]
     item_class: Option<String>,
     /// Stable render identity for each tile. Supply this whenever tiles own
-    /// hook state or focus and the backing collection can reorder.
+    /// hook state or focus and the backing collection can reorder. It also
+    /// lets a drag follow its tile when tiles are added or removed mid-drag;
+    /// without it, such a change ends the drag.
     #[props(default)]
     item_key: Option<Callback<usize, String>>,
     /// Semantic HTML tag for the grid container (defaults to [`ElementTag::Div`],
@@ -280,379 +106,41 @@ pub fn SortableGrid(
     item_tag: ElementTag,
     #[props(extends = div, extends = GlobalAttributes)] attributes: Vec<Attribute>,
 ) -> Element {
-    let render_keys = build_render_keys(len, item_key);
-    let index_keys = use_signal(|| render_keys.clone());
-    use_sort_sim_registration(len, on_sort);
-    // Exposed as data-mode for styling; mode itself does not change emitted SortEvents.
-    let mode_str = mode.as_str();
-    let mut drag_state = use_signal(GridDragState::default);
     let mut attributes = attributes;
-    crate::core::components::protect_attributes(
-        &mut attributes,
-        &[
-            "data-mode",
-            "onmounted",
-            "onpointermove",
-            "onpointerup",
-            "onpointercancel",
-            "onlostpointercapture",
-            "oncontextmenu",
-        ],
-    );
+    protect_attributes(&mut attributes, &["data-mode"]);
     let cols = cols.max(1);
     let style = merge_style_user_last(
         &mut attributes,
         &format!("display: grid; grid-template-columns: repeat({cols}, minmax(0, 1fr));"),
     );
-
-    let rects = use_signal(HashMap::<RenderKey, Rect>::new);
-    let mounteds = use_signal(HashMap::<RenderKey, Rc<MountedData>>::new);
-    let generations = use_signal(HashMap::<RenderKey, MeasureGeneration>::new);
-    use_effect(use_reactive!(|(render_keys)| {
-        retain_sortable_keys(render_keys, index_keys, rects, mounteds, generations);
-        if !drag_state.peek().is_dragging() {
-            refresh_rects(mounteds, rects, generations);
-        }
-    }));
-
-    let container = use_signal(|| None::<Rc<MountedData>>);
-    let anchor = use_signal(|| None::<Point>);
-    let reanchor_queue = use_hook(|| CopyValue::new(AnchorQueue::default()));
-    let mut last_pointer = use_hook(|| CopyValue::new(Point::default()));
-    let is_dragging_cb = use_callback(move |()| drag_state.peek().is_dragging());
-    let on_shift_cb = use_callback(move |_delta: Point| {
-        let current = *drag_state.peek();
-        if let GridDragState::Dragging { from, over } = current {
-            let at = *last_pointer.read();
-            let next = grid_target_from_signals(index_keys, rects, from, over, at);
-            if next != over {
-                drag_state.set(GridDragState::Dragging { from, over: next });
-            }
-        }
-    });
-    let anchor_ctx = AnchorContext {
-        container,
-        anchor,
-        rects,
-        queue: reanchor_queue,
-        is_dragging: is_dragging_cb,
-        on_shift: on_shift_cb,
-    };
-    use_rect_refresh_thunk(move |_| {
-        if drag_state.peek().is_dragging() {
-            reanchor_rects(anchor_ctx);
-        }
-    });
-    let mut gesture = use_signal(|| GesturePhase::Idle);
-    // Whether native pointer capture engaged; gates the capture-substitute overlay.
-    let mut captured = use_signal(|| false);
-    // Consecutive empty-held moves seen mid-drag (lost-release debounce).
-    let mut empty_held_moves = use_signal(|| 0u8);
-    let mut step = move |event: GestureEvent| -> GestureEffect {
-        let previous = *gesture.peek();
-        let (next, fx) = crate::core::transition(previous, event, DEFAULT_DRAG_THRESHOLD_PX);
-        if next != previous {
-            gesture.set(next);
-        }
-        if matches!(next, GesturePhase::Idle) && *captured.peek() {
-            captured.set(false);
-        }
-        fx
-    };
-    let mut feed = move |event: GestureEvent| match step(event) {
-        GestureEffect::Begin { at, .. } => {
-            let GridDragState::Pressed { from: ix } = *drag_state.peek() else {
-                return;
-            };
-            last_pointer.set(at);
-            let over = grid_target_from_signals(index_keys, rects, ix, None, at);
-            drag_state.set(GridDragState::Dragging { from: ix, over });
-            if !has_any_rect(index_keys, rects) {
-                refresh_rects(mounteds, rects, generations);
-            }
-            if anchor.peek().is_none() {
-                capture_anchor(anchor_ctx);
-            }
-        }
-        GestureEffect::Track { at } => {
-            let GridDragState::Dragging { from, over } = *drag_state.peek() else {
-                return;
-            };
-            last_pointer.set(at);
-            let next = grid_target_from_signals(index_keys, rects, from, over, at);
-            if next != over {
-                drag_state.set(GridDragState::Dragging { from, over: next });
-            }
-        }
-        GestureEffect::Drop { at } => {
-            let state = *drag_state.peek();
-            let (from_opt, prev_over) = match state {
-                GridDragState::Dragging { from, over } => (Some(from), over),
-                GridDragState::Idle | GridDragState::Pressed { .. } => (None, None),
-            };
-            let to = if list_bounds_from_signals(index_keys, rects)
-                .map(|b| b.contains(at))
-                .unwrap_or(false)
-            {
-                from_opt.and_then(|from| {
-                    grid_target_from_signals(index_keys, rects, from, prev_over, at)
-                })
-            } else {
-                None
-            };
-            // Clear drag state before calling on_sort so re-renders never observe a stale active drag.
-            drag_state.set(GridDragState::Idle);
-            empty_held_moves.set(0);
-            if let Some(event) = checked_sort_event(from_opt, to, len) {
-                on_sort.call(event);
-            }
-        }
-        GestureEffect::Abort | GestureEffect::Tap => {
-            drag_state.set(GridDragState::Idle);
-            empty_held_moves.set(0);
-        }
-        GestureEffect::None => {}
-    };
-    // Anchor reduced-motion CSS once for FlipItem children, which cannot deduplicate across siblings.
-    let reduced_motion_css = use_reduced_motion_css();
-    let current_drag = drag_state();
-
-    let on_container_mounted = move |evt: Event<MountedData>| {
-        let mut container = container;
-        container.set(Some(evt.data()));
-    };
-    let on_pointer_move = move |evt: PointerEvent| {
-        if matches!(*gesture.peek(), GesturePhase::Idle) {
-            return;
-        }
-        let at = pointer_client(&evt);
-        let pid = PointerId::new(evt.pointer_id());
-        if check_release_recovery(
-            &evt,
-            drag_state.peek().drag_from(),
-            pid,
-            empty_held_moves,
-            index_keys,
-            mounteds,
-        ) {
-            feed(GestureEvent::Up {
-                at,
-                pointer_id: pid,
-            });
-            return;
-        }
-        feed(GestureEvent::Move {
-            at,
-            pointer_id: pid,
-        });
-    };
-    let on_pointer_up = move |evt: PointerEvent| {
-        if matches!(*gesture.peek(), GesturePhase::Idle) {
-            return;
-        }
-        let pid = PointerId::new(evt.pointer_id());
-        release_mounted_pointer(
-            drag_state.peek().pressed_or_dragging_from(),
-            pid,
-            index_keys,
-            mounteds,
-        );
-        feed(GestureEvent::Up {
-            at: pointer_client(&evt),
-            pointer_id: pid,
-        });
-    };
-    let on_pointer_cancel = move |evt: PointerEvent| {
-        if matches!(*gesture.peek(), GesturePhase::Idle) {
-            return;
-        }
-        let pid = PointerId::new(evt.pointer_id());
-        release_mounted_pointer(
-            drag_state.peek().pressed_or_dragging_from(),
-            pid,
-            index_keys,
-            mounteds,
-        );
-        feed(GestureEvent::Cancel);
-    };
-    let on_lost_pointer_capture = move |_| {
-        if !matches!(*gesture.peek(), GesturePhase::Idle) {
-            feed(GestureEvent::Cancel);
-        }
-    };
-    // Block long-press context menu mid-gesture (Android); allow when idle.
-    let on_context_menu = move |evt: Event<MouseData>| {
-        if !matches!(*gesture.peek(), GesturePhase::Idle) {
-            evt.prevent_default();
-        }
-    };
-
-    let tiles: Vec<Element> = (0..len)
-        .zip(render_keys)
-        .map(|(ix, render_key)| {
-            let key_str = render_key.as_str().to_owned();
-            let tile_class = item_class.clone();
-            let tile_style = grid_tile_style_with(
-                ix,
-                current_drag,
-                |i| rect_at(i, index_keys, rects),
-                mode,
-                live_preview,
-                transition,
-            );
-            let is_dragging = current_drag.drag_from() == Some(ix);
-            let is_drop_target =
-                current_drag.over() == Some(ix) && current_drag.drag_from() != Some(ix);
-            let on_tile_mounted = move |evt: Event<MountedData>| {
-                let m: Rc<MountedData> = evt.data();
-                let mut mounteds = mounteds;
-                mounteds.write().insert(render_key.clone(), m.clone());
-                measure_rect(render_key.clone(), m, mounteds, rects, generations);
-            };
-            let on_tile_down = move |evt: PointerEvent| {
-                if !primary_press(&evt) {
-                    return;
-                }
-                // Suppress focus, text selection, and native <img>/<a> drag hijack (mirrors Draggable).
-                evt.prevent_default();
-                evt.stop_propagation();
-                empty_held_moves.set(0);
-                refresh_rects(mounteds, rects, generations);
-                capture_anchor(anchor_ctx);
-                let pid = PointerId::new(evt.pointer_id());
-                drag_state.set(GridDragState::Pressed { from: ix });
-                captured.set(match mounted_at(ix, index_keys, mounteds) {
-                    Some(n) => platform::capture_pointer(&n, pid),
-                    None => false,
-                });
-                feed(GestureEvent::Down {
-                    at: pointer_client(&evt),
-                    pointer_id: pid,
-                });
-            };
-            let tile_content = render.call(ix);
-            render_element_tag!(item_tag, key: key_str, {
-                class: tile_class,
-                "data-dnd-motion": true,
-                style: tile_style.as_ref(),
-                "data-dragging": if is_dragging { "true" },
-                "data-drop-target": if is_drop_target { "true" },
-                onmounted: on_tile_mounted,
-                onpointerdown: on_tile_down,
-                {tile_content}
-            })
-        })
-        .collect();
-
-    let show_shield = current_drag.is_dragging() && !captured();
-    let has_aux = reduced_motion_css.is_some() || show_shield;
-    let grid_aux = rsx! {
-        {reduced_motion_css.clone()}
-        if show_shield {
-            CaptureShield {
-                on_pointer_move,
-                on_pointer_up,
-                on_pointer_cancel,
-                on_context_menu,
-            }
-        }
-    };
-    let table_inline_aux = (as_tag == ElementTag::Table && has_aux).then(|| {
-        rsx! {
-            tfoot {
-                aria_hidden: true,
-                style: "position: absolute; width: 0; height: 0; border: 0; padding: 0; margin: 0; overflow: hidden;",
-                tr {
-                    td {
-                        style: "padding: 0; border: 0;",
-                        {grid_aux.clone()}
-                    }
-                }
-            }
-        }
-    });
-    let grid_node = render_element_tag!(as_tag, {
-        style: style,
-        "data-mode": mode_str,
-        onmounted: on_container_mounted,
-        onpointermove: on_pointer_move,
-        onpointerup: on_pointer_up,
-        onpointercancel: on_pointer_cancel,
-        onlostpointercapture: on_lost_pointer_capture,
-        oncontextmenu: on_context_menu,
-        ..attributes,
-        {tiles.into_iter()}
-        {table_inline_aux}
-    });
-
-    match as_tag.content_model() {
-        TagContentModel::Table => rsx! { {grid_node} },
-        TagContentModel::TableRow => rsx! {
-            {grid_node}
-            if has_aux {
-                tr {
-                    aria_hidden: true,
-                    style: "position: absolute; width: 0; height: 0; border: 0; padding: 0; margin: 0; overflow: hidden;",
-                    td {
-                        style: "padding: 0; border: 0;",
-                        {grid_aux}
-                    }
-                }
-            }
+    attributes.push(Attribute::new("style", style, None, false));
+    // Exposed for styling; the mode itself does not change emitted `SortEvent`s.
+    attributes.push(Attribute::new("data-mode", mode.as_str(), None, false));
+    use_indexed_sortable(IndexedSortableProps {
+        len,
+        render,
+        on_sort,
+        strategy: match mode {
+            ReorderMode::Insert => SortStrategy::GridInsert,
+            ReorderMode::Swap => SortStrategy::GridSwap,
         },
-        TagContentModel::TableBody if as_tag == ElementTag::Tfoot => rsx! {
-            {grid_node}
-            if has_aux {
-                tbody {
-                    aria_hidden: true,
-                    style: "position: absolute; width: 0; height: 0; border: 0; padding: 0; margin: 0; overflow: hidden;",
-                    tr {
-                        td {
-                            style: "padding: 0; border: 0;",
-                            {grid_aux}
-                        }
-                    }
-                }
-            }
-        },
-        TagContentModel::TableBody => {
-            // Inside `<table>`, wrap auxiliary `<style>`/`<div>` elements in a hidden
-            // `<tfoot><tr><td>` so neither `<tbody>`/`<thead>` nor `<table>` receives invalid children.
-            rsx! {
-                {grid_node}
-                if has_aux {
-                    tfoot {
-                        aria_hidden: true,
-                        style: "position: absolute; width: 0; height: 0; border: 0; padding: 0; margin: 0;",
-                        tr {
-                            td {
-                                style: "padding: 0; border: 0;",
-                                {grid_aux}
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        TagContentModel::Flow | TagContentModel::List => rsx! {
-            // Placed outside the grid container so <style> is not counted as a grid child
-            // or injected into restricted parent tags (<ul>, <ol>, <tbody>).
-            {reduced_motion_css}
-            {grid_node}
-            if show_shield {
-                CaptureShield {
-                    on_pointer_move,
-                    on_pointer_up,
-                    on_pointer_cancel,
-                    on_context_menu,
-                }
-            }
-        },
-    }
+        gap: GapPreview::from_live_preview(live_preview),
+        transition,
+        overlay: None,
+        // Tiles start dragging on contact, as touch has no scroll to keep.
+        handle: DragHandleMode::WholeRow(TouchSense::Immediate),
+        item_key,
+        as_tag,
+        item_tag,
+        item_class,
+        attributes,
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use super::*;
     use crate::test::harness::TestDom;
 
@@ -678,36 +166,13 @@ mod tests {
     }
 
     #[test]
-    fn grid_target_resolves_hit_and_falls_back_cleanly() {
-        let rects = HashMap::from([
-            (0, Rect::new(0.0, 0.0, 50.0, 50.0)),
-            (1, Rect::new(60.0, 0.0, 50.0, 50.0)),
-            (2, Rect::new(0.0, 60.0, 50.0, 50.0)),
-        ]);
-
-        assert_eq!(
-            grid_target(&rects, 0, Some(1), Point::new(25.0, 80.0)),
-            Some(2)
-        );
-        assert_eq!(
-            grid_target(&rects, 0, Some(1), Point::new(55.0, 25.0)),
-            Some(1)
-        );
-        assert_eq!(
-            grid_target(&rects, 0, Some(1), Point::new(10.0, 10.0)),
-            None
-        );
-        assert_eq!(grid_target(&rects, 0, None, Point::new(10.0, 10.0)), None);
-    }
-
-    #[test]
     fn sortable_grid_renders_tiles_and_default_insert_mode() {
         fn app() -> Element {
             rsx! {
                 SortableGrid {
                     len: 3,
                     cols: 2,
-                    render: move |ix| rsx! { "tile-{ix}" },
+                    render: move |ix: usize| rsx! { "tile-{ix}" },
                     on_sort: move |_| {},
                 }
             }
@@ -727,7 +192,7 @@ mod tests {
                 SortableGrid {
                     len: 2,
                     cols: 0,
-                    render: move |ix| rsx! { "tile-{ix}" },
+                    render: move |ix: usize| rsx! { "tile-{ix}" },
                     on_sort: move |_| {},
                 }
             }
@@ -746,54 +211,6 @@ mod tests {
     }
 
     #[test]
-    fn grid_preview_slot_maps_insert_and_swap_modes() {
-        // Insert: moving 3 -> 1 shifts 1 -> 2 and 2 -> 3.
-        assert_eq!(grid_preview_slot(0, 3, 1, ReorderMode::Insert), 0);
-        assert_eq!(grid_preview_slot(1, 3, 1, ReorderMode::Insert), 2);
-        assert_eq!(grid_preview_slot(2, 3, 1, ReorderMode::Insert), 3);
-        assert_eq!(grid_preview_slot(3, 3, 1, ReorderMode::Insert), 1);
-        assert_eq!(grid_preview_slot(4, 3, 1, ReorderMode::Insert), 4);
-
-        // Insert forward: moving 1 -> 3 shifts 2 -> 1 and 3 -> 2.
-        assert_eq!(grid_preview_slot(1, 1, 3, ReorderMode::Insert), 3);
-        assert_eq!(grid_preview_slot(2, 1, 3, ReorderMode::Insert), 1);
-        assert_eq!(grid_preview_slot(3, 1, 3, ReorderMode::Insert), 2);
-
-        // Swap: only 3 and 1 exchange slots; 2 stays in place.
-        assert_eq!(grid_preview_slot(1, 3, 1, ReorderMode::Swap), 3);
-        assert_eq!(grid_preview_slot(2, 3, 1, ReorderMode::Swap), 2);
-        assert_eq!(grid_preview_slot(3, 3, 1, ReorderMode::Swap), 1);
-    }
-
-    #[test]
-    fn grid_tile_style_translates_active_and_target_in_2d() {
-        let rects = HashMap::from([
-            (0, Rect::new(0.0, 0.0, 100.0, 80.0)),
-            (1, Rect::new(110.0, 0.0, 100.0, 80.0)),
-            (3, Rect::new(0.0, 90.0, 100.0, 80.0)),
-        ]);
-        let drag = GridDragState::Dragging {
-            from: 3,
-            over: Some(1),
-        };
-        let dur = Duration::from_millis(200);
-
-        let moved_src = grid_tile_style(3, drag, &rects, ReorderMode::Swap, true, dur);
-        assert!(moved_src.contains("translate(110px, -90px)"));
-        assert!(moved_src.contains("z-index: 10;"));
-
-        let moved_dst = grid_tile_style(1, drag, &rects, ReorderMode::Swap, true, dur);
-        assert!(moved_dst.contains("translate(-110px, 90px)"));
-        assert!(!moved_dst.contains("z-index: 10;"));
-
-        let idle = grid_tile_style(3, GridDragState::Idle, &rects, ReorderMode::Swap, true, dur);
-        assert!(idle.contains("transition: none;"));
-
-        let disabled = grid_tile_style(3, drag, &rects, ReorderMode::Swap, false, dur);
-        assert!(disabled.contains("translate(0px, 0px); transition: none;"));
-    }
-
-    #[test]
     fn sortable_grid_renders_ul_and_li_semantic_tags() {
         fn app() -> Element {
             rsx! {
@@ -804,7 +221,7 @@ mod tests {
                     item_tag: ElementTag::Li,
                     class: "tile-grid",
                     item_class: "tile-cell".to_string(),
-                    render: move |ix| rsx! { "tile-{ix}" },
+                    render: move |ix: usize| rsx! { "tile-{ix}" },
                     on_sort: move |_| {},
                 }
             }
@@ -812,8 +229,12 @@ mod tests {
         let mut dom = TestDom::new(app);
         dom.rebuild_in_place();
         let html = dioxus_ssr::render(dom.vdom());
+        let ul_start = html.find("<ul ").expect("<ul> rendered");
+        let ul = &html[ul_start..ul_start + html[ul_start..].find('>').expect("tag closes")];
         assert!(
-            html.contains(r#"<ul style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));" data-mode="insert" class="tile-grid">"#),
+            ul.contains("display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));")
+                && ul.contains(r#"data-mode="insert""#)
+                && ul.contains(r#"class="tile-grid""#),
             "root container must render <ul> with grid style, mode, and forwarded class: {html}"
         );
         assert_eq!(
@@ -865,7 +286,7 @@ mod tests {
                     SortableGrid {
                         len: props.len.get(),
                         cols: 2,
-                        render: move |ix| rsx! { "tile-{ix}" },
+                        render: move |ix: usize| rsx! { "tile-{ix}" },
                         on_sort: move |ev| events.borrow_mut().push(ev),
                     }
                 }
@@ -950,14 +371,14 @@ mod tests {
             rsx! {
                 SortableList {
                     len: 2,
-                    render: move |ix| rsx! { "row-{ix}" },
+                    render: move |ix: usize| rsx! { "row-{ix}" },
                     on_sort: move |ev| list_events.borrow_mut().push(ev),
                 }
                 if props.show_grid.get() {
                     SortableGrid {
                         len: 4,
                         cols: 2,
-                        render: move |ix| rsx! { "tile-{ix}" },
+                        render: move |ix: usize| rsx! { "tile-{ix}" },
                         on_sort: move |ev| grid_events.borrow_mut().push(ev),
                     }
                 }
@@ -1020,7 +441,7 @@ mod tests {
                         cols: 2,
                         as_tag: ElementTag::Tbody,
                         item_tag: ElementTag::Tr,
-                        render: move |ix| rsx! { td { "cell-{ix}" } },
+                        render: move |ix: usize| rsx! { td { "cell-{ix}" } },
                         on_sort: move |_| {},
                     }
                 }

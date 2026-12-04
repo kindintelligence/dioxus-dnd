@@ -17,27 +17,28 @@ use dioxus::prelude::*;
 
 use crate::core::components::{
     current_settle_token, duration_ms, merge_style_invariant_last, peek_settle_token,
-    protect_attributes, render_element_tag, retarget_settle_node, set_or_push_attr, FlatDropZone,
-    DRAGGABLE_INVARIANT_STYLE_PROPS, DRAGGABLE_PROTECTED_ATTRS,
+    protect_attributes, render_element_tag, retarget_settle_node, set_or_push_attr,
+    ActivatorContext, FlatDropZone, PendingActivation, DRAGGABLE_INVARIANT_STYLE_PROPS,
+    DRAGGABLE_PROTECTED_ATTRS,
 };
 use crate::core::{
     use_draggable_attrs, use_drop_zone_attrs, use_joined_window, use_zone_id, use_zone_registry,
     ActivationPolicy, Direction, DndContext, DndEvent, DndProvider, DragModifier, DragOverlay,
-    DragSnapshot, DraggableOptions, DropOutcome, DropQuery, DropZoneOptions, ElementTag,
-    ParentZone, Point, ReleasePolicy, SettleConfig, TouchSense, ZoneId,
+    DragSnapshot, DraggableOptions, DropOutcome, DropQuery, DropZoneOptions, Easing, ElementTag,
+    ParentZone, Point, ReleasePolicy, SettleConfig, SettleGeneration, TouchSense, ZoneId,
 };
 use crate::multiselect::Selection;
 
 use super::keys::{report_duplicate_item_ids, unique_render_keys, KeySource};
 use super::preview::{
-    compute_selected_batch_from_items, pointer_over_selected_peer, use_projected_offsets,
-    GroupContext, LastDropTargetGroup, LivePreviewOffset, PreviewInputs, SelectedBatch,
+    compute_selected_batch_from_items, pointer_over_selected_peer, use_group_preview, GroupContext,
+    GroupPreview, LastDropTargetGroup, LivePreviewOffset, PreviewInputs, SelectedBatch,
     SelectedSet,
 };
 use super::types::{
     item_drop_placement, DropPlacement, ItemSettleState, ItemSlot, LivePreviewStyle, MountedItem,
-    ReorderEvent, Revision, SettleVisibility, SortStrategy, SortableGroupId, SortableKey,
-    SortablePayload,
+    ReorderEvent, Revision, SettleVisibility, SortStrategy, SortTargeting, SortableGroupId,
+    SortableKey, SortablePayload, SourcePreview,
 };
 
 /// Dioxus keys for `items`, one per item. Duplicate ids or render keys panic
@@ -106,6 +107,7 @@ fn use_synced_signal<V: PartialEq + 'static>(value: V) -> Signal<V> {
 
 const SORTABLE_ITEM_EXTRA_PROTECTED_ATTRS: &[&str] = &[
     "data-sortable-item",
+    "data-drop-target",
     "data-selected",
     "data-settling",
     "data-dnd-motion",
@@ -115,32 +117,168 @@ const SORTABLE_ITEM_EXTRA_PROTECTED_ATTRS: &[&str] = &[
     "data-edge",
 ];
 
-const SORTABLE_ITEM_SETTLE_STYLE_PROPS: &[&str] = &[
-    "touch-action",
-    "user-select",
-    "-webkit-user-select",
-    "-webkit-touch-callout",
-    "visibility",
-];
+/// What the dragged item itself shows this render, per [`SourcePreview`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum SourceMotion {
+    /// Not dragged here, or [`SourcePreview::Stay`].
+    Stay,
+    /// [`SourcePreview::Hide`].
+    Hide,
+    /// [`SourcePreview::Follow`]: raised and moved by `offset` every frame.
+    Follow { offset: Point },
+    /// [`SourcePreview::Slot`]: raised and animated by `offset` into its slot.
+    Slot { offset: Point },
+}
 
-const SORTABLE_ITEM_MOTION_STYLE_PROPS: &[&str] = &[
-    "touch-action",
-    "user-select",
-    "-webkit-user-select",
-    "-webkit-touch-callout",
-    "transform",
-    "transition",
-];
+/// Inline style a sortable item owes the DOM this render. Each part is
+/// `Unchanged` at rest and emits an explicit reset once when it ends, because
+/// dioxus-web re-applies any inline property a new `style` string omits, so
+/// an omitted property would otherwise stay stuck.
+struct ItemStyle<'a> {
+    surface: &'static str,
+    surface_props: &'static [&'static str],
+    visibility: SettleVisibility,
+    motion: LivePreviewStyle,
+    lift: Lift,
+    fade: Fade,
+    easing: &'a Easing,
+}
 
-const SORTABLE_ITEM_MOTION_SETTLE_STYLE_PROPS: &[&str] = &[
-    "touch-action",
-    "user-select",
-    "-webkit-user-select",
-    "-webkit-touch-callout",
-    "visibility",
-    "transform",
-    "transition",
-];
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Lift {
+    Unchanged,
+    Raised {
+        offset: Point,
+        transition_ms: Option<f64>,
+    },
+    Reset,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fade {
+    Unchanged,
+    Hidden,
+    Reset,
+}
+
+impl ItemStyle<'_> {
+    const fn at_rest(&self) -> bool {
+        !self.visibility.overrides_visibility()
+            && !self.motion.overrides_motion()
+            && matches!(self.lift, Lift::Unchanged)
+            && matches!(self.fade, Fade::Unchanged)
+    }
+
+    /// The declarations this item owns, and the property names a caller's
+    /// `style` may not override.
+    fn functional(&self) -> (String, Vec<&'static str>) {
+        use std::fmt::Write as _;
+        let mut css = String::with_capacity(192);
+        let mut props = self.surface_props.to_vec();
+        css.push_str(self.surface);
+        if let Some(vis) = self.visibility.css_decl() {
+            css.push_str(vis);
+            props.push("visibility");
+        }
+        match self.lift {
+            Lift::Raised {
+                offset,
+                transition_ms,
+            } => {
+                let _ = write!(
+                    css,
+                    " position: relative; z-index: 10; transform: translate3d({}px, {}px, 0);",
+                    offset.x, offset.y
+                );
+                match transition_ms {
+                    Some(ms) => {
+                        let _ = write!(css, " transition: transform {ms}ms {};", self.easing);
+                    }
+                    None => css.push_str(" transition: none;"),
+                }
+                props.extend(["position", "z-index", "transform", "transition"]);
+            }
+            Lift::Reset => {
+                // `revert-layer` hands position and stacking back to the app's
+                // stylesheets rather than pinning a value over them.
+                css.push_str(
+                    " position: revert-layer; z-index: revert-layer; transform: none; transition: none;",
+                );
+                props.extend(["position", "z-index", "transform", "transition"]);
+            }
+            Lift::Unchanged => match self.motion {
+                LivePreviewStyle::Active(LivePreviewOffset {
+                    offset,
+                    transition_ms,
+                }) => {
+                    let _ = write!(
+                        css,
+                        " transform: translate3d({}px, {}px, 0); transition: transform {transition_ms}ms {};",
+                        offset.x, offset.y, self.easing
+                    );
+                    props.extend(["transform", "transition"]);
+                }
+                LivePreviewStyle::Reset => {
+                    css.push_str(" transform: none; transition: none;");
+                    props.extend(["transform", "transition"]);
+                }
+                LivePreviewStyle::Unchanged => {}
+            },
+        }
+        match self.fade {
+            Fade::Hidden => {
+                css.push_str(" opacity: 0;");
+                props.push("opacity");
+            }
+            Fade::Reset => {
+                css.push_str(" opacity: revert-layer;");
+                props.push("opacity");
+            }
+            Fade::Unchanged => {}
+        }
+        (css, props)
+    }
+}
+
+/// Where a group's zones send a pointer drop under
+/// [`SortTargeting::Slot`]: whichever of them caught it, a drop from inside
+/// the group lands in the slot the group's tracker resolved.
+struct SlotDrop<K: SortableKey> {
+    group_id: SortableGroupId,
+    preview: GroupPreview<K>,
+    last_target: Option<LastDropTargetGroup<K>>,
+    reorder: Callback<ReorderEvent<K>>,
+}
+
+impl<K: SortableKey> SlotDrop<K> {
+    /// Deliver `outcome` to its slot, or hand it back when it is not a slot
+    /// drop (edge targeting, a keyboard drop, or a drag from another group).
+    fn deliver(
+        self,
+        outcome: DropOutcome<SortablePayload<K>>,
+        targeting: SortTargeting,
+        settle_token: Option<SettleGeneration>,
+    ) -> Option<DropOutcome<SortablePayload<K>>> {
+        let is_slot_drop = targeting == SortTargeting::Slot
+            && outcome.mode.is_pointer()
+            && outcome.payload.group == self.group_id;
+        if !is_slot_drop {
+            return Some(outcome);
+        }
+        // The dragged item settles into its own (possibly unchanged) slot.
+        if let Some(last_target) = self.last_target {
+            last_target.record(settle_token, self.group_id);
+        }
+        let active = outcome.payload;
+        if let Some(target) = self.preview.tracker.slot_drop(&active.item, outcome.client) {
+            self.reorder.call(
+                ReorderEvent::new(active.item, self.group_id, self.group_id, target)
+                    .with_selected(active.selected),
+            );
+        }
+        None
+    }
+}
 
 #[component]
 fn ProvideParentZone(zone_id: ZoneId, children: Element) -> Element {
@@ -249,7 +387,8 @@ pub fn SortableGroup<K: SortableKey>(
     #[props(default)] strategy: SortStrategy,
     #[props(default)] activation: Option<ActivationPolicy>,
     /// Optional filter gating drops onto this group and all of its [`SortableItem`] children
-    /// (for example, WIP limits or category rules).
+    /// (for example, WIP limits or category rules). The [`DropQuery`] carries the
+    /// payload, source zone, proposed effect, input mode, and drag id.
     #[props(default)]
     accepts: Option<Callback<SortablePayload<K>, bool>>,
     /// Collision priority for overlapping or competing groups (higher wins; default `0`).
@@ -264,6 +403,17 @@ pub fn SortableGroup<K: SortableKey>(
     /// Transition duration for `live_preview` item shifts (defaults to `200ms`).
     #[props(default = Duration::from_millis(200))]
     transition: Duration,
+    /// Easing for `live_preview` item shifts (defaults to [`Easing::Ease`]).
+    #[props(default, into)]
+    easing: Easing,
+    /// How the pointer picks where a drag lands (defaults to
+    /// [`SortTargeting::Edge`]).
+    #[props(default)]
+    targeting: SortTargeting,
+    /// What the dragged item shows during a pointer drag in this group
+    /// (defaults to [`SourcePreview::Stay`]).
+    #[props(default)]
+    source_preview: SourcePreview,
     /// Semantic HTML element tag to render (defaults to [`ElementTag::Div`]).
     #[props(default)]
     as_tag: ElementTag,
@@ -274,6 +424,7 @@ pub fn SortableGroup<K: SortableKey>(
     let group_id = id.unwrap_or(auto_group_id);
     let mut label = label;
     let mut activation = activation;
+    let mut easing = Some(easing);
     let mut attributes = Some(attributes);
     let mut children = Some(children);
     rsx! {
@@ -289,6 +440,9 @@ pub fn SortableGroup<K: SortableKey>(
                 selection,
                 live_preview,
                 transition,
+                easing: easing.take().unwrap_or_default(),
+                targeting,
+                source_preview,
                 as_tag,
                 on_reorder,
                 attributes: attributes.take().unwrap_or_default(),
@@ -309,6 +463,9 @@ fn SortableGroupInstance<K: SortableKey>(
     selection: Option<Selection<K>>,
     live_preview: bool,
     transition: Duration,
+    easing: Easing,
+    targeting: SortTargeting,
+    source_preview: SourcePreview,
     as_tag: ElementTag,
     on_reorder: EventHandler<ReorderEvent<K>>,
     attributes: Vec<Attribute>,
@@ -326,6 +483,9 @@ fn SortableGroupInstance<K: SortableKey>(
     let selection_state = use_synced_signal(selection);
     let live_preview_state = use_synced_signal(live_preview);
     let transition_state = use_synced_signal(transition);
+    let easing_state = use_synced_signal(easing);
+    let targeting_state = use_synced_signal(targeting);
+    let source_preview_state = use_synced_signal(source_preview);
     let mounted_items = use_hook(|| CopyValue::new(HashMap::<K, MountedItem>::new()));
     let mounted_rev = use_hook(|| CopyValue::new(Revision::default()));
     let mut batch_mounted_rev = use_hook(|| CopyValue::new(Revision::default()));
@@ -364,13 +524,15 @@ fn SortableGroupInstance<K: SortableKey>(
         SelectedBatch(Rc::new(batch))
     });
 
-    let projected_offsets = use_projected_offsets(PreviewInputs {
+    let preview = use_group_preview(PreviewInputs {
         group_id,
         zone,
         dnd,
         joined,
         registry,
         strategy: strategy_state,
+        targeting: targeting_state,
+        source_preview: source_preview_state,
         live_preview: live_preview_state,
         mounted_items,
         mounted_rev,
@@ -389,7 +551,10 @@ fn SortableGroupInstance<K: SortableKey>(
         selected_batch,
         live_preview: live_preview_state,
         transition: transition_state,
-        projected_offsets,
+        easing: easing_state,
+        targeting: targeting_state,
+        source_preview: source_preview_state,
+        preview,
         mounted_items,
         mounted_rev,
         batch_mounted_rev,
@@ -401,6 +566,14 @@ fn SortableGroupInstance<K: SortableKey>(
             if !cb.call(query.payload.clone()) {
                 return false;
             }
+        }
+        // Slot targeting gives keyboard drags within the group one stop per
+        // item; the background would only repeat "after the last item".
+        if *targeting_state.peek() == SortTargeting::Slot
+            && !query.mode.is_pointer()
+            && query.payload.group == group_id
+        {
+            return false;
         }
         if query.mode.is_pointer() && query.payload.selected.len() > 1 && dnd.dragging_peek() {
             let pointer = crate::core::hooks::zone_pointer_peek(&dnd, joined);
@@ -429,6 +602,17 @@ fn SortableGroupInstance<K: SortableKey>(
             priority,
             as_tag,
             on_drop: move |outcome: DropOutcome<SortablePayload<K>>| {
+                let slot = SlotDrop {
+                    group_id,
+                    preview,
+                    last_target: last_drop_target,
+                    reorder,
+                };
+                let Some(outcome) =
+                    slot.deliver(outcome, *targeting_state.peek(), peek_settle_token(&dnd, joined))
+                else {
+                    return;
+                };
                 let active = outcome.payload;
                 if outcome.mode.is_pointer()
                     && pointer_over_selected_peer(
@@ -489,6 +673,17 @@ pub fn SortableCollection<K: SortableKey>(
     /// Transition duration for `live_preview` item shifts (defaults to `200ms`).
     #[props(default = Duration::from_millis(200))]
     transition: Duration,
+    /// Easing for `live_preview` item shifts (defaults to [`Easing::Ease`]).
+    #[props(default, into)]
+    easing: Easing,
+    /// How the pointer picks where a drag lands (defaults to
+    /// [`SortTargeting::Edge`]).
+    #[props(default)]
+    targeting: SortTargeting,
+    /// What the dragged item shows during a pointer drag in this group
+    /// (defaults to [`SourcePreview::Stay`]).
+    #[props(default)]
+    source_preview: SourcePreview,
     /// Semantic HTML element tag rendered for the group container (defaults to [`ElementTag::Div`]).
     #[props(default)]
     as_tag: ElementTag,
@@ -509,6 +704,9 @@ pub fn SortableCollection<K: SortableKey>(
             selection,
             live_preview,
             transition,
+            easing,
+            targeting,
+            source_preview,
             as_tag,
             on_reorder,
             attributes,
@@ -717,6 +915,8 @@ pub fn SortableItem<K: SortableKey>(
     let mut mounted_node = use_hook(|| CopyValue::new(None::<Rc<MountedData>>));
     let mut was_settling = use_hook(|| CopyValue::new(false));
     let mut was_displaced = use_hook(|| CopyValue::new(false));
+    let mut was_raised = use_hook(|| CopyValue::new(false));
+    let mut was_hidden = use_hook(|| CopyValue::new(false));
 
     let is_selected_memo = use_memo(move || {
         let set = group.selected_set.read();
@@ -744,7 +944,16 @@ pub fn SortableItem<K: SortableKey>(
     );
 
     let strategy = *group.strategy.read();
+    let targeting = *group.targeting.read();
     let activation = group.activation.read().clone().unwrap_or_default();
+    // A handle owns the gesture: it drags on first movement, and the rest of
+    // the item stays free to scroll and select.
+    let uses_handle = activation.uses_handle();
+    let touch = if uses_handle {
+        TouchSense::Immediate
+    } else {
+        touch
+    };
     let accepts_query = use_callback(move |query: DropQuery<SortablePayload<K>>| {
         if let Some(cb) = *group.accepts.peek() {
             if !cb.call(query.payload.clone()) {
@@ -758,6 +967,19 @@ pub fn SortableItem<K: SortableKey>(
         query.mode.is_pointer() || query.payload.group != group.id || query.payload.item != *target
     });
     let on_drop = use_callback(move |outcome: DropOutcome<SortablePayload<K>>| {
+        let slot = SlotDrop {
+            group_id: group.id,
+            preview: group.preview,
+            last_target: last_drop_target,
+            reorder: group.on_reorder,
+        };
+        let Some(outcome) = slot.deliver(
+            outcome,
+            *group.targeting.peek(),
+            peek_settle_token(&dnd, joined),
+        ) else {
+            return;
+        };
         let active = outcome.payload;
         let target = item_id_sig.peek().clone();
         if (active.group == group.id && active.item == target)
@@ -864,6 +1086,7 @@ pub fn SortableItem<K: SortableKey>(
         }
     }));
 
+    let on_drag_start = use_callback(move |()| group.preview.tracker.pick_up());
     let payload = SortablePayload::new(group.id, id, position);
     let mut drag_opts = DraggableOptions::new(payload)
         .with_zone(group.zone)
@@ -872,6 +1095,7 @@ pub fn SortableItem<K: SortableKey>(
         .with_touch(touch)
         .with_as_tag(as_tag)
         .with_on_click((has_selection || has_caller_click).then_some(composed_click))
+        .with_on_drag_start(on_drag_start)
         .with_payload_resolver(payload_resolver);
     if custom_role.is_some() {
         drag_opts = drag_opts.with_role(None);
@@ -880,6 +1104,9 @@ pub fn SortableItem<K: SortableKey>(
         drag_opts = drag_opts.with_label(drag_label);
     }
     let drag_attrs = use_draggable_attrs(drag_opts);
+    // Provided by `use_draggable_attrs` on this scope; the press guard below
+    // must spend a handle's activation token the same way the draggable does.
+    let activator = try_use_context::<ActivatorContext>();
 
     // Isolate per-item displacement so crossing one slot boundary only re-renders
     // the 1-2 items whose offset actually changed.
@@ -896,7 +1123,7 @@ pub fn SortableItem<K: SortableKey>(
         if !active_in_group {
             return None;
         }
-        let offsets = group.projected_offsets.read();
+        let offsets = group.preview.offsets.read();
         Some(
             offsets
                 .0
@@ -907,18 +1134,73 @@ pub fn SortableItem<K: SortableKey>(
         )
     });
 
+    // The dragged item's own preview, isolated so only it re-renders per move.
+    let source_motion = use_memo(move || -> SourceMotion {
+        let preview = *group.source_preview.read();
+        if preview == SourcePreview::Stay || !dnd.dragging() || !dnd.mode().is_pointer() {
+            return SourceMotion::Stay;
+        }
+        let id_ref = item_id_sig.read();
+        let is_source =
+            dnd.with_payload(|p| p.is_some_and(|p| p.group == group.id && p.item == *id_ref));
+        if !is_source {
+            return SourceMotion::Stay;
+        }
+        match preview {
+            SourcePreview::Stay => SourceMotion::Stay,
+            SourcePreview::Hide => SourceMotion::Hide,
+            SourcePreview::Follow => {
+                let pointer = crate::core::hooks::zone_pointer(&dnd, joined);
+                group
+                    .preview
+                    .tracker
+                    .follow(&id_ref, pointer, dnd.grab())
+                    .map_or(SourceMotion::Stay, |offset| SourceMotion::Follow { offset })
+            }
+            SourcePreview::Slot => {
+                if !*group.live_preview.read() {
+                    return SourceMotion::Stay;
+                }
+                let offset = group
+                    .preview
+                    .offsets
+                    .read()
+                    .0
+                    .get(&*id_ref)
+                    .copied()
+                    .filter(|p| p.is_finite())
+                    .unwrap_or_default();
+                SourceMotion::Slot { offset }
+            }
+        }
+    });
+
+    let in_group_drag = use_memo(move || {
+        dnd.dragging() && dnd.with_payload(|p| p.is_some_and(|p| p.group == group.id))
+    });
+
+    // Slot targeting marks the item whose slot the drop takes.
+    let is_drop_target = use_memo(move || {
+        *group.targeting.read() == SortTargeting::Slot
+            && group
+                .preview
+                .target_slot()
+                .is_some_and(|index| group.preview.tracker.holds_slot(index, &item_id_sig.read()))
+    });
+
+    let transition_ms = duration_ms(*group.transition.read());
     let live_preview_transform = if !drag_attrs.dragging {
         item_offset().map(|offset| LivePreviewOffset {
             offset,
-            transition_ms: duration_ms(*group.transition.read()),
+            transition_ms,
         })
     } else {
         None
     };
 
     // `dioxus-web` updates `style` incrementally via `setProperty` without removing omitted
-    // properties, so items leaving `live_preview` must explicitly reset `transform`/`transition`.
-    let prev_displaced = was_displaced.try_read().is_ok_and(|v| *v);
+    // properties, so every preview part explicitly resets once when it ends.
+    let prev_displaced = *was_displaced.peek();
     let motion_style = match live_preview_transform {
         Some(active) => {
             if !prev_displaced {
@@ -933,7 +1215,52 @@ pub fn SortableItem<K: SortableKey>(
         None => LivePreviewStyle::Unchanged,
     };
 
-    let prev_settling = was_settling.try_read().is_ok_and(|v| *v);
+    let source_motion = source_motion();
+    let prev_raised = *was_raised.peek();
+    let raised = match source_motion {
+        SourceMotion::Follow { offset } => Some(Lift::Raised {
+            offset,
+            transition_ms: None,
+        }),
+        SourceMotion::Slot { offset } => Some(Lift::Raised {
+            offset,
+            transition_ms: Some(transition_ms),
+        }),
+        SourceMotion::Stay | SourceMotion::Hide => None,
+    };
+    let lift = match raised {
+        Some(lift) => {
+            if !prev_raised {
+                was_raised.set(true);
+            }
+            lift
+        }
+        None if prev_raised => {
+            was_raised.set(false);
+            Lift::Reset
+        }
+        None => Lift::Unchanged,
+    };
+    let prev_hidden = *was_hidden.peek();
+    let fade = match source_motion {
+        SourceMotion::Hide => {
+            if !prev_hidden {
+                was_hidden.set(true);
+            }
+            Fade::Hidden
+        }
+        SourceMotion::Stay | SourceMotion::Follow { .. } | SourceMotion::Slot { .. }
+            if prev_hidden =>
+        {
+            was_hidden.set(false);
+            Fade::Reset
+        }
+        SourceMotion::Stay | SourceMotion::Follow { .. } | SourceMotion::Slot { .. } => {
+            Fade::Unchanged
+        }
+    };
+
+    let prev_settling = *was_settling.peek();
     let visibility_override = if auto_settling {
         if !prev_settling {
             was_settling.set(true);
@@ -946,61 +1273,43 @@ pub fn SortableItem<K: SortableKey>(
         SettleVisibility::Unchanged
     };
 
-    let style_attr = match (motion_style, visibility_override.css_decl()) {
-        (LivePreviewStyle::Unchanged, None) if attributes.is_empty() => {
-            Attribute::new("style", drag_attrs.base_style(), None, false)
-        }
-        (LivePreviewStyle::Unchanged, None) => Attribute::new(
-            "style",
-            merge_style_invariant_last(
-                &mut attributes,
-                drag_attrs.base_style(),
-                DRAGGABLE_INVARIANT_STYLE_PROPS,
-            ),
-            None,
-            false,
-        ),
-        (motion, vis_decl) => {
-            let mut functional_style = String::with_capacity(160);
-            functional_style.push_str(drag_attrs.base_style());
-            if let Some(vis) = vis_decl {
-                functional_style.push_str(vis);
-            }
-            match motion {
-                LivePreviewStyle::Active(LivePreviewOffset {
-                    offset,
-                    transition_ms,
-                }) => {
-                    let _ = std::fmt::Write::write_fmt(
-                        &mut functional_style,
-                        format_args!(
-                            " transform: translate3d({}px, {}px, 0); transition: transform {transition_ms}ms ease;",
-                            offset.x, offset.y
-                        ),
-                    );
-                }
-                LivePreviewStyle::Reset => {
-                    functional_style.push_str(" transform: none; transition: none;");
-                }
-                LivePreviewStyle::Unchanged => {}
-            }
-            let style = if attributes.is_empty() {
-                functional_style
-            } else {
-                let invariant_props = match (
-                    motion.overrides_motion(),
-                    visibility_override.overrides_visibility(),
-                ) {
-                    (true, true) => SORTABLE_ITEM_MOTION_SETTLE_STYLE_PROPS,
-                    (true, false) => SORTABLE_ITEM_MOTION_STYLE_PROPS,
-                    (false, true) => SORTABLE_ITEM_SETTLE_STYLE_PROPS,
-                    (false, false) => DRAGGABLE_INVARIANT_STYLE_PROPS,
-                };
-                merge_style_invariant_last(&mut attributes, &functional_style, invariant_props)
-            };
-            Attribute::new("style", style, None, false)
-        }
+    let easing = group.easing.read().clone();
+    let item_style = ItemStyle {
+        surface: if uses_handle {
+            ""
+        } else {
+            drag_attrs.base_style()
+        },
+        surface_props: if uses_handle {
+            &[]
+        } else {
+            DRAGGABLE_INVARIANT_STYLE_PROPS
+        },
+        visibility: visibility_override,
+        motion: motion_style,
+        lift,
+        fade,
+        easing: &easing,
     };
+    let style_attr = if item_style.at_rest() && attributes.is_empty() {
+        Attribute::new("style", item_style.surface, None, false)
+    } else {
+        let (functional, props) = item_style.functional();
+        let style = if attributes.is_empty() {
+            functional
+        } else {
+            merge_style_invariant_last(&mut attributes, &functional, &props)
+        };
+        Attribute::new("style", style, None, false)
+    };
+    let animates = motion_style.is_active()
+        || matches!(
+            lift,
+            Lift::Raised {
+                transition_ms: Some(_),
+                ..
+            }
+        );
 
     let aux = drag_attrs.aux_for_tag(as_tag);
     let zone_id = drop_attrs.zone_id;
@@ -1023,6 +1332,39 @@ pub fn SortableItem<K: SortableKey>(
             }
         }
     }
+    // One gesture per provider: a second pointer pressing another item never
+    // takes over a drag in flight (the dragged item still sees it, for pinch).
+    // A press that may start a drag re-measures the group while it is still
+    // at rest, so renderers that measure asynchronously have clean slots by
+    // the time the drag picks up.
+    if let Some(slot) = merged_attrs
+        .iter_mut()
+        .find(|attr| attr.name == "onpointerdown")
+    {
+        if let dioxus::core::AttributeValue::Listener(drag_listener) = slot.value.clone() {
+            let drag_id = drag_attrs.drag_id;
+            let tracks_drags = *group.live_preview.peek()
+                || *group.targeting.peek() == SortTargeting::Slot
+                || *group.source_preview.peek() == SourcePreview::Follow;
+            slot.value = dioxus::core::AttributeValue::listener(
+                move |evt: Event<dioxus::html::PlatformEventData>| {
+                    if dnd.dragging_peek() {
+                        if dnd.drag_id_peek() != Some(drag_id) {
+                            // A grip pressed here armed this item; disarm it so
+                            // a later surface press cannot ride that token.
+                            if let Some(mut activator) = activator {
+                                activator.pending.set(PendingActivation::None);
+                            }
+                            return;
+                        }
+                    } else if tracks_drags {
+                        registry.refresh_rects();
+                    }
+                    drag_listener.call(evt.into_any());
+                },
+            );
+        }
+    }
     if let Some(role) = custom_role {
         set_or_push_attr(&mut merged_attrs, Attribute::new("role", role, None, false));
     }
@@ -1033,6 +1375,11 @@ pub fn SortableItem<K: SortableKey>(
         );
     }
     drop_attrs.push_data_attrs(&mut merged_attrs);
+    // Slot targeting ignores edges for drags within the group (they still
+    // place drags arriving from another group), so it does not show them.
+    if targeting == SortTargeting::Slot && in_group_drag() {
+        merged_attrs.retain(|attr| attr.name != "data-edge");
+    }
     merged_attrs.push(Attribute::new("data-sortable-item", "true", None, false));
     if is_selected {
         merged_attrs.push(Attribute::new("data-selected", "true", None, false));
@@ -1040,8 +1387,11 @@ pub fn SortableItem<K: SortableKey>(
     if auto_settling {
         merged_attrs.push(Attribute::new("data-settling", "true", None, false));
     }
-    if motion_style.is_active() {
+    if animates {
         merged_attrs.push(Attribute::new("data-dnd-motion", "true", None, false));
+    }
+    if is_drop_target() {
+        merged_attrs.push(Attribute::new("data-drop-target", "true", None, false));
     }
     merged_attrs.push(style_attr);
     merged_attrs.push(crate::core::components::event_attr(

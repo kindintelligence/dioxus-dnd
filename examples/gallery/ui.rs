@@ -22,8 +22,8 @@ pub const ZONE: &str = "rounded-lg border border-dashed border-zinc-300 bg-white
 /// Recessed panel container for lists, columns, and trays.
 pub const PANEL: &str = "rounded-lg border border-zinc-200/75 bg-white/85 shadow-[0_1px_2px_rgba(9,9,11,0.03)] dark:border-zinc-800/65 dark:bg-zinc-900/70 dark:shadow-none";
 
-/// Shared `SortableList` rail container and `[data-dnd-motion]` divider, hover, and dragging classes.
-pub const SORTABLE_RAIL: &str = "relative overflow-hidden rounded-lg border border-zinc-200/80 bg-white/95 shadow-[0_1px_2px_rgba(9,9,11,0.03)] dark:border-zinc-800/80 dark:bg-zinc-900/90 dark:shadow-none [&>[data-dnd-motion]]:bg-white [&>[data-dnd-motion]]:transition-colors dark:[&>[data-dnd-motion]]:bg-zinc-900 [&>[data-dnd-motion]+[data-dnd-motion]]:border-t [&>[data-dnd-motion]+[data-dnd-motion]]:border-zinc-100/90 dark:[&>[data-dnd-motion]+[data-dnd-motion]]:border-zinc-800/70 [&>[data-dnd-motion]:hover]:bg-zinc-50 dark:[&>[data-dnd-motion]:hover]:bg-zinc-800/50 [&>[data-dnd-motion][data-dragging]]:relative [&>[data-dnd-motion][data-dragging]]:z-10 [&>[data-dnd-motion][data-dragging]]:bg-zinc-100 [&>[data-dnd-motion][data-dragging]]:shadow-[0_6px_18px_-6px_rgba(9,9,11,0.16)] dark:[&>[data-dnd-motion][data-dragging]]:bg-zinc-800 dark:[&>[data-dnd-motion][data-dragging]]:shadow-[0_8px_22px_-6px_rgba(0,0,0,0.65)]";
+/// Shared `SortableList` rail container and `[data-sortable-item]` divider, hover, and dragging classes.
+pub const SORTABLE_RAIL: &str = "relative overflow-hidden rounded-lg border border-zinc-200/80 bg-white/95 shadow-[0_1px_2px_rgba(9,9,11,0.03)] dark:border-zinc-800/80 dark:bg-zinc-900/90 dark:shadow-none [&>[data-sortable-item]]:bg-white [&>[data-sortable-item]]:transition-colors dark:[&>[data-sortable-item]]:bg-zinc-900 [&>[data-sortable-item]+[data-sortable-item]]:border-t [&>[data-sortable-item]+[data-sortable-item]]:border-zinc-100/90 dark:[&>[data-sortable-item]+[data-sortable-item]]:border-zinc-800/70 [&>[data-sortable-item]:hover]:bg-zinc-50 dark:[&>[data-sortable-item]:hover]:bg-zinc-800/50 [&>[data-sortable-item][data-dragging]]:relative [&>[data-sortable-item][data-dragging]]:z-10 [&>[data-sortable-item][data-dragging]]:bg-zinc-100 [&>[data-sortable-item][data-dragging]]:shadow-[0_6px_18px_-6px_rgba(9,9,11,0.16)] dark:[&>[data-sortable-item][data-dragging]]:bg-zinc-800 dark:[&>[data-sortable-item][data-dragging]]:shadow-[0_8px_22px_-6px_rgba(0,0,0,0.65)]";
 
 /// Flush squircle track for segmented tab controls.
 pub const SEG_TRACK: &str = "inline-flex items-center rounded-md bg-zinc-100 dark:bg-zinc-800/60";
@@ -346,7 +346,7 @@ html.dark .dnd-mail-ghost-stack::before {
   border-color: rgba(63, 63, 70, 0.75);
   background: #111114;
 }
-.dnd-tabs-rail > [data-dnd-motion][data-dragging] {
+.dnd-tabs-rail > [data-sortable-item][data-dragging] {
   position: relative;
   z-index: 25;
   background: #FFFFFF;
@@ -354,19 +354,19 @@ html.dark .dnd-mail-ghost-stack::before {
     inset 0 0 0 1px rgba(24, 24, 27, 0.14),
     0 6px 18px -4px rgba(9, 9, 11, 0.2);
 }
-.dnd-tabs-rail > [data-dnd-motion][data-dragging] .dnd-tab-item {
+.dnd-tabs-rail > [data-sortable-item][data-dragging] .dnd-tab-item {
   background: transparent;
   border-color: transparent;
 }
 @media (prefers-color-scheme: dark) {
-  :root:not(.light) .dnd-tabs-rail > [data-dnd-motion][data-dragging] {
+  :root:not(.light) .dnd-tabs-rail > [data-sortable-item][data-dragging] {
     background: #1F1F24;
     box-shadow:
       inset 0 0 0 1px rgba(255, 255, 255, 0.16),
       0 8px 22px -4px rgba(0, 0, 0, 0.8);
   }
 }
-html.dark .dnd-tabs-rail > [data-dnd-motion][data-dragging] {
+html.dark .dnd-tabs-rail > [data-sortable-item][data-dragging] {
   background: #1F1F24;
   box-shadow:
     inset 0 0 0 1px rgba(255, 255, 255, 0.16),
@@ -401,7 +401,7 @@ html.dark .dnd-tabs-rail > [data-dnd-motion][data-dragging] {
   background: linear-gradient(to bottom, rgba(255, 255, 255, 0), rgba(250, 250, 250, 0.94));
   z-index: 15;
 }
-.dnd-podcast-rail > [data-dnd-motion][data-dragging] {
+.dnd-podcast-rail > [data-sortable-item][data-dragging] {
   position: relative;
   z-index: 20;
   box-shadow:
@@ -412,7 +412,7 @@ html.dark .dnd-tabs-rail > [data-dnd-motion][data-dragging] {
   :root:not(.light) .dnd-podcast-fade {
     background: linear-gradient(to bottom, rgba(9, 9, 11, 0), rgba(9, 9, 11, 0.94));
   }
-  :root:not(.light) .dnd-podcast-rail > [data-dnd-motion][data-dragging] {
+  :root:not(.light) .dnd-podcast-rail > [data-sortable-item][data-dragging] {
     box-shadow:
       inset 0 0 0 1px rgba(255, 255, 255, 0.16),
       0 10px 26px -6px rgba(0, 0, 0, 0.8);
@@ -421,7 +421,7 @@ html.dark .dnd-tabs-rail > [data-dnd-motion][data-dragging] {
 html.dark .dnd-podcast-fade {
   background: linear-gradient(to bottom, rgba(9, 9, 11, 0), rgba(9, 9, 11, 0.94));
 }
-html.dark .dnd-podcast-rail > [data-dnd-motion][data-dragging] {
+html.dark .dnd-podcast-rail > [data-sortable-item][data-dragging] {
   box-shadow:
     inset 0 0 0 1px rgba(255, 255, 255, 0.16),
     0 10px 26px -6px rgba(0, 0, 0, 0.8);

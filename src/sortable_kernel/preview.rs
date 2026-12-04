@@ -1,3 +1,9 @@
+//! Live preview state for one sortable group: the projected offsets that
+//! slide displaced items, the selected batch, and the slots frozen at pickup
+//! (`PreviewTracker`). `use_group_preview` is the one way in; it recomputes
+//! on drag, hover and layout changes and is read by the group's items through
+//! `GroupContext`. Geometry lives in `slots.rs`, placement in `ops.rs`.
+
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::rc::Rc;
@@ -8,15 +14,17 @@ use dioxus::prelude::*;
 use crate::core::access::TryAccess;
 use crate::core::types::DragGeneration;
 use crate::core::{
-    ActivationPolicy, Direction, DndContext, JoinedWindow, Point, Rect, SettleGeneration, ZoneId,
-    ZoneRegistry,
+    ActivationPolicy, Axis, Direction, DndContext, DropQuery, Easing, JoinedWindow, Point, Rect,
+    SettleGeneration, ZoneId, ZoneRegistry,
 };
 use crate::multiselect::Selection;
 
 use super::ops::project_offsets_fast;
+use super::slots::{follow_offset, linear_offsets, slots_bounds, target_slot, SlotLayout};
 use super::types::{
     item_drop_placement, DropPlacement, DropTargetRecord, MountedItem, OrderedItem, Placement,
-    ReorderEvent, Revision, SortStrategy, SortableGroupId, SortableKey, SortablePayload,
+    ReorderEvent, Revision, SortStrategy, SortTargeting, SortableGroupId, SortableKey,
+    SortablePayload, SourcePreview,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -72,8 +80,13 @@ impl<K: PartialEq> PartialEq for SelectedBatch<K> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CachedPlacement {
-    Slot { index: usize, placement: Placement },
+    Slot {
+        index: usize,
+        placement: Placement,
+    },
     Append,
+    /// Slot targeting with the pointer back on the dragged item's own slot.
+    Origin,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,7 +157,11 @@ struct LivePreviewCache<K> {
     zone_to_index: HashMap<ZoneId, usize>,
     base_group_origin: Option<Point>,
     base_rects: HashMap<K, Rect>,
+    /// `base_rects` in `ordered` order: the group's slots for slot targeting.
+    slots: Vec<Option<Rect>>,
     last_placement: Option<CachedPlacement>,
+    /// Slot the dragged item targets under slot targeting (`None` = its own).
+    slot_target: Option<usize>,
 }
 
 impl<K> LivePreviewCache<K> {
@@ -160,7 +177,9 @@ impl<K> LivePreviewCache<K> {
             zone_to_index: HashMap::new(),
             base_group_origin: None,
             base_rects: HashMap::new(),
+            slots: Vec::new(),
             last_placement: None,
+            slot_target: None,
         }
     }
 
@@ -175,7 +194,9 @@ impl<K> LivePreviewCache<K> {
         self.zone_to_index.clear();
         self.base_group_origin = None;
         self.base_rects.clear();
+        self.slots.clear();
         self.last_placement = None;
+        self.slot_target = None;
     }
 }
 
@@ -216,12 +237,30 @@ impl<K: SortableKey> LivePreviewCache<K> {
             self.mounted_rev = current_mounted_rev;
             self.synced = true;
             self.last_placement = None;
+            self.slot_target = None;
             self.has_missing_base_rects = self.fill_missing_base_rects(delta, registry);
+            self.rebuild_slots();
         } else if self.has_missing_base_rects {
             self.has_missing_base_rects = self.fill_missing_base_rects(delta, registry);
+            self.rebuild_slots();
         }
 
         delta
+    }
+
+    fn rebuild_slots(&mut self) {
+        self.slots.clear();
+        self.slots.extend(
+            self.ordered
+                .iter()
+                .map(|item| self.base_rects.get(&item.key).copied()),
+        );
+    }
+
+    fn index_of(&self, key: &K) -> Option<usize> {
+        self.ordered_ids
+            .iter()
+            .position(|candidate| candidate == key)
     }
 
     fn fill_missing_base_rects(
@@ -302,14 +341,199 @@ pub(super) struct PreviewInputs<K: SortableKey> {
     pub(super) joined: Option<JoinedWindow<SortablePayload<K>>>,
     pub(super) registry: ZoneRegistry<SortablePayload<K>>,
     pub(super) strategy: Signal<SortStrategy>,
+    pub(super) targeting: Signal<SortTargeting>,
+    pub(super) source_preview: Signal<SourcePreview>,
     pub(super) live_preview: Signal<bool>,
     pub(super) mounted_items: CopyValue<HashMap<K, MountedItem>>,
     pub(super) mounted_rev: CopyValue<Revision>,
 }
 
-pub(super) fn use_projected_offsets<K: SortableKey>(
-    inputs: PreviewInputs<K>,
-) -> Memo<ProjectedOffsets<K>> {
+const fn slot_layout(strategy: SortStrategy) -> SlotLayout {
+    match strategy {
+        SortStrategy::LinearVertical => SlotLayout::Linear(Axis::Vertical),
+        SortStrategy::LinearHorizontal => SlotLayout::Linear(Axis::Horizontal),
+        SortStrategy::GridInsert | SortStrategy::GridSwap => SlotLayout::Grid,
+    }
+}
+
+/// Placement of an item moving from slot `from` to slot `to`.
+const fn slot_placement(strategy: SortStrategy, from: usize, to: usize) -> Placement {
+    if matches!(strategy, SortStrategy::GridSwap) {
+        Placement::On
+    } else if to > from {
+        Placement::After
+    } else {
+        Placement::Before
+    }
+}
+
+/// One group's view of the drag in flight: the item order and slots frozen
+/// at pickup, kept in a cache the preview memos and the drop both read.
+/// `Copy` handle. [`Self::pick_up`] freezes the cache for each drag that
+/// starts in the group and the preview methods re-sync it as the drag runs;
+/// [`Self::slot_drop`] and [`Self::holds_slot`] read it as it stands, since
+/// by drop time the drag state they would sync against is already gone.
+pub(super) struct PreviewTracker<K: SortableKey> {
+    cache: CopyValue<LivePreviewCache<K>>,
+    zone: ZoneId,
+    dnd: DndContext<SortablePayload<K>>,
+    registry: ZoneRegistry<SortablePayload<K>>,
+    strategy: Signal<SortStrategy>,
+    mounted_items: CopyValue<HashMap<K, MountedItem>>,
+    mounted_rev: CopyValue<Revision>,
+}
+
+impl<K: SortableKey> Copy for PreviewTracker<K> {}
+impl<K: SortableKey> Clone for PreviewTracker<K> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<K: SortableKey> PreviewTracker<K> {
+    /// Sync the cache to the current drag and return how far the group has
+    /// moved (scrolled) since pickup.
+    fn sync(&self) -> Option<Point> {
+        let current_gen = self.dnd.drag_generation_peek();
+        let current_group_origin = self.registry.cached_rect(self.zone).map(|r| r.origin());
+        let current_mounted_rev = *self.mounted_rev.try_peek().while_alive()?;
+        let mut cache = self.cache;
+        let mut cache = cache.try_write().while_alive()?;
+        Some(cache.sync(
+            current_gen,
+            current_group_origin,
+            current_mounted_rev,
+            &self.mounted_items,
+            &self.registry,
+        ))
+    }
+
+    /// How far the group has moved since pickup, without re-syncing.
+    fn scroll_since_pickup(&self, cache: &LivePreviewCache<K>) -> Point {
+        let now = self.registry.cached_rect(self.zone).map(|r| r.origin());
+        match (cache.base_group_origin, now) {
+            (Some(then), Some(now)) => now - then,
+            _ => Point::default(),
+        }
+    }
+
+    fn clear_target(&self) {
+        let mut cache = self.cache;
+        let Some(mut cache) = cache.try_write().while_alive() else {
+            return;
+        };
+        cache.last_placement = None;
+        cache.slot_target = None;
+    }
+
+    /// Slot targeting for a pointer at `pointer` (client coordinates): the
+    /// slot the item dragged out of slot `from` takes, remembered for the
+    /// next move.
+    fn track_slot(&self, from: usize, pointer: Point) -> Option<Option<usize>> {
+        let delta = self.sync()?;
+        let layout = slot_layout(*self.strategy.peek());
+        let mut cache = self.cache;
+        let mut cache = cache.try_write().while_alive()?;
+        let target = target_slot(
+            &cache.slots,
+            from,
+            cache.slot_target,
+            pointer - delta,
+            layout,
+        );
+        cache.slot_target = target;
+        Some(target)
+    }
+
+    /// Freeze this group's order and slots for a drag that just picked up
+    /// one of its items, so a drop always reads the drag it ends.
+    pub(super) fn pick_up(&self) {
+        let _ = self.sync();
+    }
+
+    /// Where a pointer release at `client` puts `active` under slot
+    /// targeting; `None` commits nothing (released on its own slot or
+    /// outside the slots).
+    ///
+    /// Reads the order and target the drag ended with (frozen at
+    /// [`Self::pick_up`]): by the time a drop is delivered the drag state is
+    /// already taken, so re-syncing would throw away the target the user saw.
+    pub(super) fn slot_drop(&self, active: &K, client: Point) -> Option<DropPlacement<K>> {
+        let delta = {
+            let cache = self.cache.try_read().while_alive()?;
+            self.scroll_since_pickup(&cache)
+        };
+        let strategy = *self.strategy.peek();
+        let cache = self.cache.try_read().while_alive()?;
+        let at = client - delta;
+        if !slots_bounds(&cache.slots)?.contains(at) {
+            return None;
+        }
+        let from = cache.index_of(active)?;
+        let to = target_slot(
+            &cache.slots,
+            from,
+            cache.slot_target,
+            at,
+            slot_layout(strategy),
+        )?;
+        let target = cache.ordered_ids.get(to)?.clone();
+        Some(DropPlacement::from_item(
+            target,
+            slot_placement(strategy, from, to),
+        ))
+    }
+
+    /// Translation that keeps the dragged `key` under the pointer, within the
+    /// group's slots (along the axis for linear strategies).
+    pub(super) fn follow(&self, key: &K, pointer: Point, grab: Point) -> Option<Point> {
+        let delta = self.sync()?;
+        let axis = match *self.strategy.peek() {
+            SortStrategy::LinearVertical => Some(Axis::Vertical),
+            SortStrategy::LinearHorizontal => Some(Axis::Horizontal),
+            SortStrategy::GridInsert | SortStrategy::GridSwap => None,
+        };
+        let cache = self.cache.try_read().while_alive()?;
+        let slot = cache.base_rects.get(key)?.translate(delta);
+        let bounds = slots_bounds(&cache.slots)?.translate(delta);
+        Some(follow_offset(slot, bounds, pointer, grab, axis))
+    }
+
+    /// Whether `key` holds slot `index` in the frozen order.
+    pub(super) fn holds_slot(&self, index: usize, key: &K) -> bool {
+        self.cache
+            .try_read()
+            .while_alive()
+            .is_some_and(|cache| cache.ordered_ids.get(index) == Some(key))
+    }
+}
+
+/// Live drag tracking for one group: the frozen-order [`PreviewTracker`],
+/// the resolved target, and the projected item offsets.
+pub(super) struct GroupPreview<K: SortableKey> {
+    pub(super) tracker: PreviewTracker<K>,
+    placement: Memo<Option<ProjectedPlacementKey>>,
+    pub(super) offsets: Memo<ProjectedOffsets<K>>,
+}
+
+impl<K: SortableKey> Copy for GroupPreview<K> {}
+impl<K: SortableKey> Clone for GroupPreview<K> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<K: SortableKey> GroupPreview<K> {
+    /// Subscribing read of the slot the drop would take (slot targeting).
+    pub(super) fn target_slot(&self) -> Option<usize> {
+        match (*self.placement.read())?.placement {
+            CachedPlacement::Slot { index, .. } => Some(index),
+            CachedPlacement::Append | CachedPlacement::Origin => None,
+        }
+    }
+}
+
+pub(super) fn use_group_preview<K: SortableKey>(inputs: PreviewInputs<K>) -> GroupPreview<K> {
     let PreviewInputs {
         group_id,
         zone,
@@ -317,17 +541,32 @@ pub(super) fn use_projected_offsets<K: SortableKey>(
         joined,
         registry,
         strategy: strategy_state,
+        targeting: targeting_state,
+        source_preview: source_preview_state,
         live_preview: live_preview_state,
         mounted_items,
         mounted_rev,
     } = inputs;
 
     let mut preview_cache = use_hook(|| CopyValue::new(LivePreviewCache::<K>::new()));
+    let tracker = PreviewTracker {
+        cache: preview_cache,
+        zone,
+        dnd,
+        registry,
+        strategy: strategy_state,
+        mounted_items,
+        mounted_rev,
+    };
 
     // Stage 1: resolve the hovered `CachedPlacement` in `O(1)` with zero clones.
     // Intra-slot pointer moves return the identical `Copy` key so Stage 2 never runs.
     let projected_placement = use_memo(move || -> Option<ProjectedPlacementKey> {
-        if !*live_preview_state.read() || !dnd.dragging() {
+        let targeting = *targeting_state.read();
+        let tracks = *live_preview_state.read()
+            || targeting == SortTargeting::Slot
+            || *source_preview_state.read() == SourcePreview::Follow;
+        if !tracks || !dnd.dragging() {
             if let Some(mut cache) = preview_cache.try_write().while_alive() {
                 cache.clear();
             }
@@ -341,124 +580,135 @@ pub(super) fn use_projected_offsets<K: SortableKey>(
             return None;
         };
         if active_group != group_id {
-            if let Ok(mut cache) = preview_cache.try_write() {
-                cache.last_placement = None;
-            }
+            tracker.clear_target();
             return None;
         }
 
         // Snapshot untranslated base rects once per drag generation so mid-drag
         // `RectRefresh` passes measuring CSS-translated items never corrupt offsets.
         let current_gen = dnd.drag_generation_peek();
-        let current_group_origin = registry.cached_rect(zone).map(|r| r.origin());
-        let current_mounted_rev = mounted_rev.try_read().map(|r| *r).unwrap_or_default();
-        let group_delta = {
-            let Ok(mut cache) = preview_cache.try_write() else {
-                return None;
-            };
-            cache.sync(
-                current_gen,
-                current_group_origin,
-                current_mounted_rev,
-                &mounted_items,
-                &registry,
-            )
-        };
-
-        let Some(over_zone) = current_over_zone(&dnd, joined) else {
-            if let Ok(mut cache) = preview_cache.try_write() {
-                cache.last_placement = None;
-            }
-            return None;
-        };
+        let group_delta = tracker.sync()?;
 
         let strategy = *strategy_state.read();
-        let placement = if over_zone == zone {
-            let is_empty = preview_cache
-                .try_read()
-                .ok()
-                .is_none_or(|cache| cache.ordered.is_empty());
-            if is_empty || !dnd.mode().is_pointer() {
-                CachedPlacement::Append
-            } else {
-                let pointer = crate::core::hooks::zone_pointer(&dnd, joined);
-                let (last_rect, prev_placement) = {
-                    let Ok(cache) = preview_cache.try_read() else {
+        let placement = if targeting == SortTargeting::Slot {
+            let over = current_over_zone(&dnd, joined);
+            let (from, over_index) = {
+                let cache = preview_cache.try_read().while_alive()?;
+                let from = dnd.with_payload_peek(|p| p.and_then(|p| cache.index_of(&p.item)))?;
+                match over {
+                    // Another group took the hover: hand the drag off.
+                    Some(z) if z != zone && !cache.zone_to_index.contains_key(&z) => {
+                        drop(cache);
+                        tracker.clear_target();
                         return None;
-                    };
-                    let last = cache
-                        .ordered
-                        .last()
-                        .and_then(|item| cache.base_rects.get(&item.key).copied())
-                        .map(|r| r.translate(group_delta));
-                    (last, cache.last_placement)
-                };
-                let is_tail = match last_rect {
-                    None => true,
-                    Some(r) => is_pointer_past_last_item(
-                        pointer,
-                        r,
-                        strategy,
-                        registry.direction() == Direction::Rtl,
-                    ),
-                };
-                if is_tail {
-                    CachedPlacement::Append
-                } else {
-                    prev_placement?
+                    }
+                    Some(z) => (from, cache.zone_to_index.get(&z).copied()),
+                    None => (from, None),
                 }
+            };
+            let target = if dnd.mode().is_pointer() {
+                let pointer = crate::core::hooks::zone_pointer(&dnd, joined);
+                tracker.track_slot(from, pointer)?
+            } else {
+                over_index.filter(|&index| index != from)
+            };
+            match target {
+                Some(index) => CachedPlacement::Slot {
+                    index,
+                    placement: slot_placement(strategy, from, index),
+                },
+                None => CachedPlacement::Origin,
             }
         } else {
-            let hit = {
-                let Ok(cache) = preview_cache.try_read() else {
+            let Some(over_zone) = current_over_zone(&dnd, joined) else {
+                if let Some(mut cache) = preview_cache.try_write().while_alive() {
+                    cache.last_placement = None;
+                }
+                return None;
+            };
+            if over_zone == zone {
+                let is_empty = preview_cache
+                    .try_read()
+                    .while_alive()
+                    .is_none_or(|cache| cache.ordered.is_empty());
+                if is_empty || !dnd.mode().is_pointer() {
+                    CachedPlacement::Append
+                } else {
+                    let pointer = crate::core::hooks::zone_pointer(&dnd, joined);
+                    let (last_rect, prev_placement) = {
+                        let cache = preview_cache.try_read().while_alive()?;
+                        let last = cache
+                            .ordered
+                            .last()
+                            .and_then(|item| cache.base_rects.get(&item.key).copied())
+                            .map(|r| r.translate(group_delta));
+                        (last, cache.last_placement)
+                    };
+                    let is_tail = match last_rect {
+                        None => true,
+                        Some(r) => is_pointer_past_last_item(
+                            pointer,
+                            r,
+                            strategy,
+                            registry.direction() == Direction::Rtl,
+                        ),
+                    };
+                    if is_tail {
+                        CachedPlacement::Append
+                    } else {
+                        prev_placement?
+                    }
+                }
+            } else {
+                let hit = {
+                    let cache = preview_cache.try_read().while_alive()?;
+                    cache.zone_to_index.get(&over_zone).copied().map(|idx| {
+                        let item = &cache.ordered[idx];
+                        let is_dragged_or_selected = dnd.with_payload_peek(|p| {
+                            p.is_some_and(|p| {
+                                p.item == item.key
+                                    || (p.selected.len() > 1 && p.selected.contains(&item.key))
+                            })
+                        });
+                        (idx, item.position, item.zone, is_dragged_or_selected)
+                    })
+                };
+                let Some((idx, over_pos, item_zone, is_dragged_or_selected)) = hit else {
+                    // Hovering outside this group: return without subscribing to pointer moves.
+                    if let Some(mut cache) = preview_cache.try_write().while_alive() {
+                        cache.last_placement = None;
+                    }
                     return None;
                 };
-                cache.zone_to_index.get(&over_zone).copied().map(|idx| {
-                    let item = &cache.ordered[idx];
-                    let is_dragged_or_selected = dnd.with_payload_peek(|p| {
-                        p.is_some_and(|p| {
-                            p.item == item.key
-                                || (p.selected.len() > 1 && p.selected.contains(&item.key))
-                        })
-                    });
-                    (idx, item.position, item.zone, is_dragged_or_selected)
-                })
-            };
-            let Some((idx, over_pos, item_zone, is_dragged_or_selected)) = hit else {
-                // Hovering outside this group: return without subscribing to pointer moves.
-                if let Ok(mut cache) = preview_cache.try_write() {
-                    cache.last_placement = None;
+                if is_dragged_or_selected {
+                    if let Some(mut cache) = preview_cache.try_write().while_alive() {
+                        cache.last_placement = None;
+                    }
+                    return None;
                 }
-                return None;
-            };
-            if is_dragged_or_selected {
-                if let Ok(mut cache) = preview_cache.try_write() {
-                    cache.last_placement = None;
+                let mode = dnd.mode();
+                let edge = if mode.is_pointer() {
+                    strategy.edges().and_then(|edges| {
+                        let rect = registry.cached_rect(item_zone)?;
+                        let pointer = crate::core::hooks::zone_pointer(&dnd, joined);
+                        Some(crate::core::edge_of(pointer, rect, edges))
+                    })
+                } else {
+                    None
+                };
+                let pl = item_drop_placement(
+                    strategy,
+                    mode,
+                    active_group,
+                    group_id,
+                    active_position,
+                    over_pos,
+                    edge,
+                );
+                CachedPlacement::Slot {
+                    index: idx,
+                    placement: pl,
                 }
-                return None;
-            }
-            let mode = dnd.mode();
-            let edge = if mode.is_pointer() {
-                strategy.edges().and_then(|edges| {
-                    let rect = registry.cached_rect(item_zone)?;
-                    let pointer = crate::core::hooks::zone_pointer(&dnd, joined);
-                    Some(crate::core::edge_of(pointer, rect, edges))
-                })
-            } else {
-                None
-            };
-            let pl = item_drop_placement(
-                strategy,
-                mode,
-                active_group,
-                group_id,
-                active_position,
-                over_pos,
-                edge,
-            );
-            CachedPlacement::Slot {
-                index: idx,
-                placement: pl,
             }
         };
 
@@ -477,10 +727,15 @@ pub(super) fn use_projected_offsets<K: SortableKey>(
 
     // Stage 2: project displaced offsets only when the resolved slot changes.
     let empty_offsets = use_hook(ProjectedOffsets::<K>::default);
-    use_memo(move || -> ProjectedOffsets<K> {
+    let offsets = use_memo(move || -> ProjectedOffsets<K> {
         let Some(key) = *projected_placement.read() else {
             return empty_offsets.clone();
         };
+        if !*live_preview_state.read() {
+            return empty_offsets.clone();
+        }
+        let linear_slots = *targeting_state.read() == SortTargeting::Slot;
+        let strategy = *strategy_state.read();
         let Some(cache) = preview_cache.try_read().while_alive() else {
             return empty_offsets.clone();
         };
@@ -491,6 +746,7 @@ pub(super) fn use_projected_offsets<K: SortableKey>(
             return empty_offsets.clone();
         }
         let placement = match key.placement {
+            CachedPlacement::Origin => return empty_offsets.clone(),
             CachedPlacement::Append => DropPlacement::Append,
             CachedPlacement::Slot { index, placement } => {
                 let Some(item) = cache.ordered.get(index) else {
@@ -506,6 +762,22 @@ pub(super) fn use_projected_offsets<K: SortableKey>(
             if active.group != group_id {
                 return HashMap::new();
             }
+            // Slot targeting in a row or column shifts by measured pitch so
+            // rows of different sizes keep their spacing.
+            if let (true, SlotLayout::Linear(axis), CachedPlacement::Slot { index, .. }) =
+                (linear_slots, slot_layout(strategy), key.placement)
+            {
+                if active.selected.len() <= 1 {
+                    if let Some(from) = cache.index_of(&active.item) {
+                        return linear_offsets(&cache.slots, from, index, axis)
+                            .into_iter()
+                            .filter_map(|(slot, offset)| {
+                                Some((cache.ordered_ids.get(slot)?.clone(), offset))
+                            })
+                            .collect();
+                    }
+                }
+            }
             project_offsets_fast(
                 &cache.ordered_ids,
                 &cache.base_rects,
@@ -519,7 +791,13 @@ pub(super) fn use_projected_offsets<K: SortableKey>(
         } else {
             ProjectedOffsets(Rc::new(offsets))
         }
-    })
+    });
+
+    GroupPreview {
+        tracker,
+        placement: projected_placement,
+        offsets,
+    }
 }
 
 fn ordered_items_from<K: SortableKey>(
@@ -612,7 +890,10 @@ pub(super) struct GroupContext<K: SortableKey> {
     pub(super) selected_batch: Memo<SelectedBatch<K>>,
     pub(super) live_preview: Signal<bool>,
     pub(super) transition: Signal<Duration>,
-    pub(super) projected_offsets: Memo<ProjectedOffsets<K>>,
+    pub(super) easing: Signal<Easing>,
+    pub(super) targeting: Signal<SortTargeting>,
+    pub(super) source_preview: Signal<SourcePreview>,
+    pub(super) preview: GroupPreview<K>,
     pub(super) mounted_items: CopyValue<HashMap<K, MountedItem>>,
     pub(super) mounted_rev: CopyValue<Revision>,
     pub(super) batch_mounted_rev: CopyValue<Revision>,

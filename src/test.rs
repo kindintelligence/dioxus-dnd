@@ -1698,7 +1698,7 @@ mod tests {
                 SortSimProbe {
                     SortableList {
                         len: items.read().len(),
-                        render: move |i| rsx! { span { "{items.read()[i]}" } },
+                        render: move |i: usize| rsx! { span { "{items.read()[i]}" } },
                         on_sort: move |ev: SortEvent| apply_sort(&mut items.write(), ev),
                     }
                 }
@@ -1747,7 +1747,7 @@ mod tests {
                 SortSimProbe {
                     SortableList {
                         len: list.read().len(),
-                        render: move |i| rsx! { div { "{list.read()[i]}" } },
+                        render: move |i: usize| rsx! { div { "{list.read()[i]}" } },
                         on_sort: move |ev: SortEvent| {
                             apply_sort(&mut list.write(), ev);
                             *list_out.borrow_mut() = list.peek().clone();
@@ -1756,7 +1756,7 @@ mod tests {
                     SortableGrid {
                         len: grid.read().len(),
                         cols: 2,
-                        render: move |i| rsx! { div { "{grid.read()[i]}" } },
+                        render: move |i: usize| rsx! { div { "{grid.read()[i]}" } },
                         on_sort: move |ev: SortEvent| {
                             apply_swap(&mut grid.write(), ev);
                             *grid_out.borrow_mut() = grid.peek().clone();
@@ -1803,7 +1803,7 @@ mod tests {
                 SortSimProbe {
                     SortableList {
                         len: 2,
-                        render: move |i| rsx! { div { "{i}" } },
+                        render: move |i: usize| rsx! { div { "{i}" } },
                         on_sort: move |_ev: SortEvent| {},
                     }
                 }
@@ -1847,7 +1847,7 @@ mod tests {
                     if show {
                         SortableList {
                             len: 2,
-                            render: move |i| rsx! { div { "{i}" } },
+                            render: move |i: usize| rsx! { div { "{i}" } },
                             on_sort: move |_ev: SortEvent| {},
                         }
                     }

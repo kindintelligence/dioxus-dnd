@@ -64,8 +64,9 @@ and exposed via `DndContext::pointer_kind() -> Option<PointerKind>`. Host glue c
   views.
 - **`Auto` covers pens too:** Pens use hold-or-sideways; only mice promote on plain travel.
 - **Two fingers never drag:** A second finger cancels an active touch press or drag into a pinch.
-- **Self-contained sortables lack keyboard drag:** Pair them with `ReorderButtons`
-  ([Accessibility](accessibility.md)).
+- **Handles drag on first movement:** Under a handle `activation` (and
+  `DragHandleMode::Grip`), a touch on the handle drags without the 250ms hold; the rest of the item
+  keeps native scrolling and selection.
 - **Desktop capture substitute is `position: fixed`:** A transformed ancestor clips it.
 
 ## Related

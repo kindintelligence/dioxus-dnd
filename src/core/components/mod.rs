@@ -115,13 +115,9 @@ where
 pub(crate) use delivery::DropDelivery;
 pub(crate) use delivery::{
     deliver_drop, drop_query, resolve_drag_target, update_drag_hover, DropCompletion, SettleRoute,
-    RELEASE_RECOVERY_MOVES,
 };
-pub(crate) use handle::ActivatorContext;
-pub(crate) use overlay::{is_transform_transition, overlay_style};
-pub(crate) use pointer::{
-    pointer_client, primary_press, primary_press_for, touch_style, CssAnimationTimer, HoldTimer,
-};
+pub(crate) use handle::{ActivatorContext, PendingActivation};
+pub(crate) use pointer::{pointer_client, primary_press, CssAnimationTimer};
 
 /// Z-index for full-viewport pointer-capture fallback shields (below `OVERLAY_Z_INDEX`).
 pub(crate) const CAPTURE_SHIELD_Z_INDEX: u32 = 9998;

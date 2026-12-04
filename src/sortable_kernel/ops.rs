@@ -33,6 +33,56 @@ fn plan_single_move_order(len: usize, from: usize, to: usize) -> Vec<usize> {
     order
 }
 
+/// Where one item moves within its own list: the single-item step of the
+/// planner, shared with index-based callers (`SortableList`'s `SortEvent`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SingleMove {
+    /// Remove the item at `from` and insert it at `to`.
+    Move { from: usize, to: usize },
+    /// Exchange the items at `from` and `with` ([`DropPlacement::On`]).
+    Swap { from: usize, with: usize },
+}
+
+/// Plan moving `active` to `target` within `keys`; the outcome when nothing
+/// moves (`NoOp`) or an item is missing.
+pub(crate) fn plan_single_move<K: PartialEq>(
+    keys: &[K],
+    active: &K,
+    target: &DropPlacement<K>,
+) -> Result<SingleMove, ReorderOutcome> {
+    let position = |key: &K| keys.iter().position(|item| item == key);
+    let from = position(active).ok_or(ReorderOutcome::MissingActive)?;
+    let step = match target {
+        DropPlacement::On(over) => {
+            let with = position(over).ok_or(ReorderOutcome::MissingTarget)?;
+            SingleMove::Swap { from, with }
+        }
+        DropPlacement::Before(over) | DropPlacement::After(over) if over == active => {
+            return Err(ReorderOutcome::NoOp);
+        }
+        DropPlacement::Before(over) => {
+            let over = position(over).ok_or(ReorderOutcome::MissingTarget)?;
+            let to = if from < over { over - 1 } else { over };
+            SingleMove::Move { from, to }
+        }
+        DropPlacement::After(over) => {
+            let over = position(over).ok_or(ReorderOutcome::MissingTarget)?;
+            let to = if from < over { over } else { over + 1 };
+            SingleMove::Move { from, to }
+        }
+        DropPlacement::Append => SingleMove::Move {
+            from,
+            to: keys.len() - 1,
+        },
+    };
+    match step {
+        SingleMove::Move { from, to } | SingleMove::Swap { from, with: to } if from == to => {
+            Err(ReorderOutcome::NoOp)
+        }
+        step => Ok(step),
+    }
+}
+
 fn plan_single_item_same_group<K: PartialEq>(
     keys: &[K],
     active: &K,
