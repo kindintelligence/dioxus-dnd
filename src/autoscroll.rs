@@ -958,7 +958,7 @@ mod tests {
     use std::cell::Cell;
 
     use super::*;
-    use crate::test::harness::TestDom;
+    use crate::test::harness::{flush_effects, TestDom};
 
     #[derive(Clone, Props)]
     struct DynamicPointerProps {
@@ -975,13 +975,6 @@ mod tests {
         let trigger = props.state.get();
         rsx! {
             AutoScroll { trigger, "receiver" }
-        }
-    }
-
-    fn flush_effects(dom: &mut TestDom) {
-        for _ in 0..3 {
-            dom.process_events();
-            dom.render_immediate(&mut dioxus::core::NoOpMutations);
         }
     }
 

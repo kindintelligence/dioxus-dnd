@@ -772,18 +772,47 @@ pub fn css_px(tag: &str, prop: &str) -> f64 {
     panic!("CSS property `{prop}` not found in style `{style}`");
 }
 
-/// Parse `translate3d(Xpx, Ypx, 0)` from an opening tag's `style` attribute.
+/// The vertical part of [`inline_translation`].
 #[track_caller]
-pub fn css_translate3d_y(tag: &str) -> Option<f64> {
-    let marker = "translate3d(";
-    let start = tag.find(marker)? + marker.len();
-    let end = tag[start..].find(')')? + start;
-    let parts: Vec<&str> = tag[start..end].split(',').collect();
-    if parts.len() < 2 {
+pub fn translate_y(tag: &str) -> Option<f64> {
+    inline_translation(tag).map(|at| at.y)
+}
+
+/// An inline style property's value in an opening tag.
+pub fn style_value<'a>(tag: &'a str, property: &str) -> Option<&'a str> {
+    let style_start = tag.find(r#"style=""#)? + r#"style=""#.len();
+    let style = &tag[style_start..style_start + tag[style_start..].find('"')?];
+    style.split(';').find_map(|declaration| {
+        let (name, value) = declaration.split_once(':')?;
+        (name.trim() == property).then(|| value.trim())
+    })
+}
+
+/// The translation an inline `transform` applies; `None` with no transform,
+/// `none`, or a zero translation.
+///
+/// # Panics
+/// On a transform it cannot read, so a changed style format fails the test.
+#[track_caller]
+pub fn inline_translation(tag: &str) -> Option<Point> {
+    let transform = style_value(tag, "transform")?;
+    if transform == "none" {
         return None;
     }
-    let y_str = parts[1].trim().strip_suffix("px")?;
-    y_str.trim().parse::<f64>().ok()
+    let inner = transform
+        .strip_prefix("translate3d(")
+        .or_else(|| transform.strip_prefix("translate("))
+        .unwrap_or_else(|| panic!("unreadable transform `{transform}` in {tag}"));
+    let mut parts = inner.split(',').map(|part| {
+        let number = part.trim().trim_end_matches(')').trim_end_matches("px");
+        number
+            .parse::<f64>()
+            .unwrap_or_else(|_| panic!("unreadable transform `{transform}` in {tag}"))
+    });
+    let (Some(x), Some(y)) = (parts.next(), parts.next()) else {
+        panic!("unreadable transform `{transform}` in {tag}");
+    };
+    (x != 0.0 || y != 0.0).then(|| Point::new(x, y))
 }
 
 /// Extract the full `<tag ...>...</tag>` element containing `marker`.

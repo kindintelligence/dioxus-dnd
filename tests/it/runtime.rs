@@ -7376,34 +7376,6 @@ fn tag_enclosing<'a>(html: &'a str, text: &str) -> &'a str {
     }
 }
 
-/// An inline style property's value in an opening tag.
-fn style_value<'a>(tag: &'a str, property: &str) -> Option<&'a str> {
-    let style_start = tag.find(r#"style=""#)? + r#"style=""#.len();
-    let style = &tag[style_start..style_start + tag[style_start..].find('"')?];
-    style.split(';').find_map(|declaration| {
-        let (name, value) = declaration.split_once(':')?;
-        (name.trim() == property).then(|| value.trim())
-    })
-}
-
-/// The translation an inline `transform` applies, or `None` at rest.
-fn inline_translation(tag: &str) -> Option<Point> {
-    let transform = style_value(tag, "transform")?;
-    let inner = transform
-        .strip_prefix("translate3d(")
-        .or_else(|| transform.strip_prefix("translate("))?;
-    let mut parts = inner.split(',').map(|part| {
-        part.trim()
-            .trim_end_matches(')')
-            .trim_end_matches("px")
-            .parse::<f64>()
-    });
-    let (Some(Ok(x)), Some(Ok(y))) = (parts.next(), parts.next()) else {
-        return None;
-    };
-    (x != 0.0 || y != 0.0).then(|| Point::new(x, y))
-}
-
 #[test]
 fn canvas_drop_zone_accepts_and_effect_negotiation_gate_state_and_drop() {
     #[derive(Clone, Props)]

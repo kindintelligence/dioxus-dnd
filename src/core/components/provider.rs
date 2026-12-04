@@ -101,15 +101,8 @@ mod tests {
     use crate::core::hooks::use_dnd;
     use crate::core::state::DndContext;
     use crate::core::types::{Point, Rect, ZoneId};
-    use crate::test::harness::TestDom;
+    use crate::test::harness::{flush_effects, TestDom};
     use crate::test::{drag_sim, DragSimProbe};
-
-    fn flush_effects(dom: &mut TestDom) {
-        for _ in 0..3 {
-            dom.process_events();
-            dom.render_immediate(&mut dioxus::core::NoOpMutations);
-        }
-    }
 
     #[derive(Clone, Props)]
     struct ProviderEventProps {

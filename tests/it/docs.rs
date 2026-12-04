@@ -69,7 +69,10 @@ fn collect_src_data_attributes(dir: &Path, out: &mut BTreeSet<String>) {
         if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
             continue;
         }
-        if path.file_name().and_then(|name| name.to_str()) == Some("debug.rs") {
+        if matches!(
+            path.file_name().and_then(|name| name.to_str()),
+            Some("debug.rs" | "tests.rs")
+        ) {
             continue;
         }
         let raw = std::fs::read_to_string(&path)

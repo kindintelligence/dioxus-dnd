@@ -272,8 +272,8 @@ fn sortable_group_live_preview_gap_hover_does_not_flash_append() {
     let html_over_2 = dioxus_ssr::render(dom.vdom());
     let item2_over_2 = opening_tag_for(&html_over_2, r#"data-test-id="gap-item-2""#);
     let item3_over_2 = opening_tag_for(&html_over_2, r#"data-test-id="gap-item-3""#);
-    assert_eq!(css_translate3d_y(item2_over_2), Some(-48.0));
-    assert_eq!(css_translate3d_y(item3_over_2).unwrap_or(0.0), 0.0);
+    assert_eq!(translate_y(item2_over_2), Some(-48.0));
+    assert_eq!(translate_y(item3_over_2).unwrap_or(0.0), 0.0);
 
     // 8px gap between item 2 (y=48..88) and item 3 (y=96..136).
     sim.move_to(dom.vdom(), Point::new(100.0, 92.0));
@@ -281,7 +281,7 @@ fn sortable_group_live_preview_gap_hover_does_not_flash_append() {
     let html_gap = dioxus_ssr::render(dom.vdom());
     let item3_gap = opening_tag_for(&html_gap, r#"data-test-id="gap-item-3""#);
     assert!(
-        css_translate3d_y(item3_gap).unwrap_or(0.0).abs() < 1e-6,
+        translate_y(item3_gap).unwrap_or(0.0).abs() < 1e-6,
         "hovering inter-item gap must not flash DropPlacement::Append on item 3: {item3_gap}"
     );
 
@@ -290,7 +290,7 @@ fn sortable_group_live_preview_gap_hover_does_not_flash_append() {
     let html_tail = dioxus_ssr::render(dom.vdom());
     let item3_tail = opening_tag_for(&html_tail, r#"data-test-id="gap-item-3""#);
     assert_eq!(
-        css_translate3d_y(item3_tail),
+        translate_y(item3_tail),
         Some(-48.0),
         "hovering empty tail space below last item must project Append on item 3: {item3_tail}"
     );
@@ -396,8 +396,8 @@ fn a_slot_source_preview_opens_its_slot_without_live_preview() {
     let html = dioxus_ssr::render(dom.vdom());
     let source = opening_tag_for(&html, r#"data-test-id="slot-item-1""#);
     let neighbour = opening_tag_for(&html, r#"data-test-id="slot-item-2""#);
-    assert_eq!(css_translate3d_y(source), Some(48.0), "{source}");
-    assert_eq!(css_translate3d_y(neighbour), Some(-48.0), "{neighbour}");
+    assert_eq!(translate_y(source), Some(48.0), "{source}");
+    assert_eq!(translate_y(neighbour), Some(-48.0), "{neighbour}");
 }
 
 // --- SortableGroup live_preview survives mid-drag RectRefresh -------------
@@ -477,12 +477,12 @@ fn sortable_group_live_preview_survives_mid_drag_rect_refresh_without_corrupting
 
     let before_html = dioxus_ssr::render(dom.vdom());
     assert_eq!(
-        css_translate3d_y(opening_tag_for(&before_html, r#"data-test-id="rr-item-2""#)),
+        translate_y(opening_tag_for(&before_html, r#"data-test-id="rr-item-2""#)),
         Some(-50.0),
         "precondition: item 2 must project -50px before RectRefresh"
     );
     assert_eq!(
-        css_translate3d_y(opening_tag_for(&before_html, r#"data-test-id="rr-item-3""#)),
+        translate_y(opening_tag_for(&before_html, r#"data-test-id="rr-item-3""#)),
         Some(-50.0),
         "precondition: item 3 must project -50px before RectRefresh"
     );
@@ -502,12 +502,12 @@ fn sortable_group_live_preview_survives_mid_drag_rect_refresh_without_corrupting
     let item2_after = opening_tag_for(&after_html, r#"data-test-id="rr-item-2""#);
     let item3_after = opening_tag_for(&after_html, r#"data-test-id="rr-item-3""#);
     assert_eq!(
-        css_translate3d_y(item2_after),
+        translate_y(item2_after),
         Some(-50.0),
         "mid-drag RectRefresh must not corrupt item 2's live_preview offset: {item2_after}"
     );
     assert_eq!(
-        css_translate3d_y(item3_after),
+        translate_y(item3_after),
         Some(-50.0),
         "mid-drag RectRefresh must not corrupt item 3's live_preview offset: {item3_after}"
     );

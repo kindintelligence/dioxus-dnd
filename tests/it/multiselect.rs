@@ -65,7 +65,7 @@ fn sortable_group_live_preview_multi_select_projects_full_batch_displacement() {
     let html = dioxus_ssr::render(dom.vdom());
     let item3 = opening_tag_for(&html, r#"data-test-id="ms-lp-3""#);
     assert_eq!(
-        css_translate3d_y(item3),
+        translate_y(item3),
         Some(-100.0),
         "multi-select batch [1, 2] After(3) must shift item 3 up by 2 slots (-100px), not 1 slot (-50px): {item3}"
     );

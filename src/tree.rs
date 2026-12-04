@@ -976,7 +976,7 @@ pub fn TreeNodeTarget<T: DndPayload>(
 mod tests {
     use super::*;
     use crate::core::DragStart;
-    use crate::test::harness::TestDom;
+    use crate::test::harness::{flush_effects, TestDom};
 
     #[test]
     fn node_id_from_u64() {
@@ -1593,13 +1593,6 @@ mod tests {
             TreeDropOutcome::Cycle
         );
         assert_eq!(nodes, cyclic);
-    }
-
-    fn flush_effects(dom: &mut TestDom) {
-        for _ in 0..3 {
-            dom.process_events();
-            dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
-        }
     }
 
     #[test]
