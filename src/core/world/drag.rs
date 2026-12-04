@@ -12,7 +12,7 @@ use dioxus::prelude::*;
 
 use crate::core::access::TryAccess;
 use crate::core::session::DragCompletion;
-use crate::core::state::PhaseState;
+use crate::core::state::{DragStart, PhaseState};
 use crate::core::types::{
     next_auto_id, DragGeneration, DragSessionId, GlobalPoint, Point, Rect, ScaleFactor, ZoneId,
 };
@@ -120,12 +120,17 @@ const fn drag_token(phase: WorldPhase) -> Option<WorldDragToken> {
 }
 
 impl<T: Clone + 'static> DndWorld<T> {
-    /// Anchor the active drag to `key` and clear stale presentation state.
-    /// Called by `Draggable` at pickup; custom sources must call it, after
-    /// starting the drag on [`Self::context`], so `ctx.pointer()` maps to
-    /// `key`. With no drag in flight it does nothing: an anchor belongs to the
-    /// drag it was recorded for.
-    pub fn begin_from(&self, key: WindowKey) {
+    /// Start a drag from window `key` for a custom source: the drag starts
+    /// on [`Self::context`], anchored to `key` so `ctx.pointer()` maps to it.
+    pub fn start_from(&self, key: WindowKey, start: DragStart<T>) {
+        let mut ctx = self.ctx;
+        ctx.start(start);
+        self.begin_from(key);
+    }
+
+    /// Anchor the active drag to `key` and clear stale presentation state;
+    /// does nothing with no drag in flight.
+    pub(crate) fn begin_from(&self, key: WindowKey) {
         let Some(drag) = self.ctx.drag_generation_peek() else {
             return;
         };
@@ -459,6 +464,7 @@ impl<T: Clone + 'static> DndWorld<T> {
 
 #[cfg(test)]
 mod tests {
+    use crate::core::DragStart;
     use std::cell::RefCell;
 
     use super::*;
@@ -480,12 +486,8 @@ mod tests {
                 REPLACEMENT_ORIGIN.with_borrow(|key| key.expect("replacement origin"));
             let mut ctx = world.context();
             ctx.start(
-                "replacement".to_string(),
-                None,
-                Point::new(20.0, 30.0),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::default(),
+                DragStart::new("replacement".to_string(), Point::new(20.0, 30.0))
+                    .with_mode(DragMode::default()),
             );
             world.begin_from(replacement);
         });
@@ -560,12 +562,8 @@ mod tests {
             assert_eq!(world.drag_session(), Some(session));
 
             ctx.start(
-                "untracked-replacement".to_string(),
-                None,
-                Point::new(20.0, 20.0),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::default(),
+                DragStart::new("untracked-replacement".to_string(), Point::new(20.0, 20.0))
+                    .with_mode(DragMode::default()),
             );
             assert!(ctx.dragging());
             assert!(!ctx.is_session(session));

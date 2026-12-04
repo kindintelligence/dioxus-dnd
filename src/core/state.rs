@@ -363,27 +363,11 @@ impl<T: Clone + 'static> DndContext<T> {
     }
 
     /// Begin a drag. Notifies all fields (state transition).
-    pub fn start(
-        &mut self,
-        payload: T,
-        source: Option<ZoneId>,
-        pointer: Point,
-        grab: Point,
-        effect: DropEffect,
-        mode: DragMode,
-    ) {
+    pub fn start(&mut self, start: DragStart<T>) {
         if self.prepare_start() == StartPrep::Preempted {
             return;
         }
-        self.start_with_metadata(
-            DragIdentity::Generated,
-            None,
-            DragStart::new(payload, pointer)
-                .with_source(source)
-                .with_grab(grab)
-                .with_effect(effect)
-                .with_mode(mode),
-        );
+        self.start_with_metadata(DragIdentity::Generated, None, start);
     }
 
     /// Begin a drag with a stable source identity.
@@ -1142,14 +1126,7 @@ mod tests {
             let announcement = use_signal(String::new);
             let mut dnd = use_hook(|| DndContext::from_parts(state, announcement));
 
-            dnd.start(
-                1,
-                None,
-                Point::new(12.0, 34.0),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::default(),
-            );
+            dnd.start(DragStart::new(1, Point::new(12.0, 34.0)).with_mode(DragMode::default()));
             dnd.update_pointer(Point::new(f64::NAN, 10.0));
             dnd.update_pointer(Point::new(10.0, f64::INFINITY));
             assert_eq!(dnd.pointer_peek(), Point::new(12.0, 34.0));
@@ -1178,24 +1155,10 @@ mod tests {
             assert!(dnd.settle_snapshot().is_none());
 
             // Starting a replacement drag clears any prior settle snapshot.
-            dnd.start(
-                2,
-                None,
-                Point::new(1.0, 2.0),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::default(),
-            );
+            dnd.start(DragStart::new(2, Point::new(1.0, 2.0)).with_mode(DragMode::default()));
             assert!(dnd.take_settling(dest).is_some());
             assert_eq!(dnd.settle_snapshot().map(|s| s.payload), Some(2));
-            dnd.start(
-                3,
-                None,
-                Point::new(3.0, 4.0),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::default(),
-            );
+            dnd.start(DragStart::new(3, Point::new(3.0, 4.0)).with_mode(DragMode::default()));
             assert!(dnd.settle_snapshot().is_none());
             dnd.cancel();
             assert!(dnd.settle_snapshot().is_none());
@@ -1210,14 +1173,7 @@ mod tests {
             assert!(!dnd.has_refocus_peek());
             dnd.request_refocus(10);
             assert!(dnd.has_refocus_peek());
-            dnd.start(
-                4,
-                None,
-                Point::new(0.0, 0.0),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::default(),
-            );
+            dnd.start(DragStart::new(4, Point::new(0.0, 0.0)).with_mode(DragMode::default()));
             assert!(!dnd.has_refocus_peek());
             dnd.cancel();
             rsx! {}

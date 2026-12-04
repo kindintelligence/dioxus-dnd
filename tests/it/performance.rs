@@ -1088,17 +1088,12 @@ fn drag_overlay_non_presenting_world_windows_do_not_rerender_on_pointer_moves() 
     });
 
     dom_a.in_runtime(|| {
-        let mut ctx = world.context();
-        ctx.start(
-            7u32,
-            None,
-            Point::new(50.0, 50.0),
-            Point::new(10.0, 10.0),
-            DropEffect::Move,
-            DragMode::Pointer(PointerKind::Mouse),
+        world.start_from(
+            key_a,
+            DragStart::new(7u32, Point::new(50.0, 50.0))
+                .with_grab(Point::new(10.0, 10.0))
+                .with_source_rect(Some(Rect::new(40.0, 40.0, 80.0, 32.0))),
         );
-        ctx.set_source_rect(Some(Rect::new(40.0, 40.0, 80.0, 32.0)));
-        world.begin_from(key_a);
         world.track_global(GlobalPoint::new(50.0, 50.0));
     });
 
@@ -2224,16 +2219,7 @@ fn rejecting_and_accepting_zones_isolate_over_and_rejected_over_subscriptions() 
         });
 
         dom_a.in_runtime(|| {
-            let mut ctx = world.context();
-            ctx.start(
-                1u32,
-                None,
-                Point::new(250.0, 250.0),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::Pointer(PointerKind::Mouse),
-            );
-            world.begin_from(key_a);
+            world.start_from(key_a, DragStart::new(1u32, Point::new(250.0, 250.0)));
             world.track_global(GlobalPoint::new(250.0, 250.0));
         });
         flush_until_settled(&mut dom_a, 6);
@@ -2542,14 +2528,7 @@ fn selectable_draggable_and_selection_count_avoid_broadcast_rerenders_and_clones
             .map(|id| PerfKey::new(id, clones.clone(), comparisons.clone()))
             .collect();
         dom.in_runtime(|| {
-            dnd.start(
-                batch,
-                None,
-                Point::default(),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::default(),
-            );
+            dnd.start(DragStart::new(batch, Point::default()).with_mode(DragMode::default()));
         });
         flush_until_settled(&mut dom, 6);
 
@@ -2677,15 +2656,14 @@ fn multiwindow_settle_retarget_does_not_rerender_sibling_sortable_items() {
 
     dom_a.in_runtime(|| {
         let mut ctx = world.context();
-        ctx.start(
-            SortablePayload::new(GROUP, keys[0].clone(), 0),
-            None,
-            Point::new(50.0, 20.0),
-            Point::new(10.0, 10.0),
-            DropEffect::Move,
-            DragMode::Pointer(PointerKind::Mouse),
+        world.start_from(
+            key_a,
+            DragStart::new(
+                SortablePayload::new(GROUP, keys[0].clone(), 0),
+                Point::new(50.0, 20.0),
+            )
+            .with_grab(Point::new(10.0, 10.0)),
         );
-        world.begin_from(key_a);
         world.claim_settle(key_a);
         assert!(ctx
             .take_settling(Rect::new(10.0, 20.0, 100.0, 40.0))
@@ -2882,14 +2860,7 @@ fn first_match_collision_dedups_rejects_and_skips_distant_callbacks_over_200_zon
             0,
         );
         dom.in_runtime(|| {
-            dnd.start(
-                payload,
-                None,
-                Point::new(0.0, 0.0),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::default(),
-            );
+            dnd.start(DragStart::new(payload, Point::new(0.0, 0.0)).with_mode(DragMode::default()));
         });
         clones.set(0);
         dom.in_runtime(|| {

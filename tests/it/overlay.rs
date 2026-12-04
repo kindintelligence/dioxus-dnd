@@ -59,12 +59,11 @@ fn overlay_modifiers_hidpi_viewport_clamps_in_css_px() {
             ScaleFactor::new(2.0),
         );
         let mut ctx = world.context();
-        ctx.start_with_id(
-            DragId::auto(),
+        world.start_from(
+            rec.key,
             DragStart::new(1u32, Point::new(0.0, 0.0))
                 .with_source_rect(Some(Rect::new(0.0, 0.0, 100.0, 50.0))),
         );
-        world.begin_from(rec.key);
         ctx.update_pointer(Point::new(950.0, 700.0));
     });
     dom.rerender();
@@ -152,13 +151,11 @@ fn overlay_modifiers_cross_dpi_element_uses_scaled_dimensions() {
             ScaleFactor::new(1.0),
         );
 
-        let mut ctx = world.context();
-        ctx.start_with_id(
-            DragId::auto(),
+        world.start_from(
+            rec_a.key,
             DragStart::new(1u32, Point::new(0.0, 0.0))
                 .with_source_rect(Some(Rect::new(0.0, 0.0, 100.0, 50.0))),
         );
-        world.begin_from(rec_a.key);
         // Move to Window B client (350, 350) -> global (1350, 350).
         world.track_global(GlobalPoint::new(1350.0, 350.0));
     });
@@ -264,14 +261,12 @@ fn overlay_modifiers_foreign_window_does_not_bleed_origin_or_same_zone_id_contai
             .registry
             .set_rect(SHARED_ZONE, Rect::new(0.0, 0.0, 120.0, 120.0));
 
-        let mut ctx = world.context();
-        ctx.start_with_id(
-            DragId::auto(),
+        world.start_from(
+            rec_a.key,
             DragStart::new(1u32, Point::new(20.0, 40.0))
                 .with_source(Some(SHARED_ZONE))
                 .with_source_rect(Some(Rect::new(20.0, 40.0, 50.0, 50.0))),
         );
-        world.begin_from(rec_a.key);
         // Move into Window B at client (250, 250) -> global (750, 350).
         world.track_global(GlobalPoint::new(750.0, 350.0));
     });
@@ -542,14 +537,7 @@ fn overlay_render_snapshot_handles_same_tick_settle_and_replacement_settle() {
     let mut dnd = dnd_slot.get().expect("dnd captured");
 
     dom.in_runtime(|| {
-        dnd.start(
-            10u32,
-            None,
-            Point::new(10.0, 10.0),
-            Point::default(),
-            DropEffect::Move,
-            DragMode::Pointer(PointerKind::Mouse),
-        );
+        dnd.start(DragStart::new(10u32, Point::new(10.0, 10.0)));
         let taken = dnd.take_settling(Rect::new(100.0, 100.0, 40.0, 40.0));
         assert!(taken.is_some());
     });
@@ -565,27 +553,13 @@ fn overlay_render_snapshot_handles_same_tick_settle_and_replacement_settle() {
     dom.rerender();
 
     dom.in_runtime(|| {
-        dnd.start(
-            10u32,
-            None,
-            Point::new(10.0, 10.0),
-            Point::default(),
-            DropEffect::Move,
-            DragMode::Pointer(PointerKind::Mouse),
-        );
+        dnd.start(DragStart::new(10u32, Point::new(10.0, 10.0)));
     });
     dom.rerender();
     assert!(dioxus_ssr::render(dom.vdom()).contains("snap-10"));
 
     dom.in_runtime(|| {
-        dnd.start(
-            20u32,
-            None,
-            Point::new(20.0, 20.0),
-            Point::default(),
-            DropEffect::Move,
-            DragMode::Pointer(PointerKind::Mouse),
-        );
+        dnd.start(DragStart::new(20u32, Point::new(20.0, 20.0)));
         let taken = dnd.take_settling(Rect::new(120.0, 120.0, 40.0, 40.0));
         assert!(taken.is_some());
     });

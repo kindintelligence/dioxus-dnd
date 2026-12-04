@@ -271,6 +271,7 @@ impl<T: Clone + 'static> DndWorld<T> {
 
 #[cfg(test)]
 mod tests {
+    use crate::core::DragStart;
     use std::cell::Cell;
     use std::rc::Rc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -280,9 +281,7 @@ mod tests {
 
     use crate::core::components::{DndProvider, DropZone};
     use crate::core::effects::{DropEffects, DropQuery};
-    use crate::core::types::{
-        DragMode, DropEffect, GlobalPoint, Point, PointerKind, Rect, ScaleFactor, Size, ZoneId,
-    };
+    use crate::core::types::{DropEffect, GlobalPoint, Point, Rect, ScaleFactor, Size, ZoneId};
     use crate::core::world::{use_dnd_world, DndWorld, GlobalDrop, ZoneLocation};
     use crate::test::harness::TestDom;
 
@@ -374,14 +373,7 @@ mod tests {
 
         dom_a.in_runtime(|| {
             let mut ctx = world.context();
-            ctx.start(
-                1u32,
-                None,
-                Point::new(10.0, 10.0),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::Pointer(PointerKind::Mouse),
-            );
+            ctx.start(DragStart::new(1u32, Point::new(10.0, 10.0)));
             world.begin_from(key_a);
             world.track_global(GlobalPoint::new(550.0, 50.0));
             assert_eq!(
@@ -418,25 +410,11 @@ mod tests {
             assert!(world.rejected_locations().is_empty());
 
             // Replacement begin_from clears prior rejected_locations.
-            ctx.start(
-                2u32,
-                None,
-                Point::new(10.0, 10.0),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::Pointer(PointerKind::Mouse),
-            );
+            ctx.start(DragStart::new(2u32, Point::new(10.0, 10.0)));
             world.begin_from(key_a);
             world.track_global(GlobalPoint::new(550.0, 50.0));
             assert_eq!(world.rejected_locations().len(), 1);
-            ctx.start(
-                3u32,
-                None,
-                Point::new(10.0, 10.0),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::Pointer(PointerKind::Mouse),
-            );
+            ctx.start(DragStart::new(3u32, Point::new(10.0, 10.0)));
             world.begin_from(key_a);
             assert!(world.rejected_locations().is_empty());
 
@@ -489,14 +467,7 @@ mod tests {
                     ScaleFactor::ONE,
                 );
                 let mut ctx = world.context();
-                ctx.start(
-                    1u32,
-                    None,
-                    Point::new(10.0, 10.0),
-                    Point::default(),
-                    DropEffect::Move,
-                    DragMode::Pointer(PointerKind::Mouse),
-                );
+                ctx.start(DragStart::new(1u32, Point::new(10.0, 10.0)));
                 world.begin_from(rec_a.key);
                 assert_eq!(
                     world.drop_at_global(GlobalPoint::new(550.0, 50.0)),
@@ -520,14 +491,7 @@ mod tests {
             assert!(!world.update_modifiers_refreshed(Modifiers::CONTROL));
 
             let mut ctx = world.context();
-            ctx.start(
-                1u32,
-                None,
-                Point::new(10.0, 10.0),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::Pointer(PointerKind::Mouse),
-            );
+            ctx.start(DragStart::new(1u32, Point::new(10.0, 10.0)));
             world.begin_from(rec.key);
             // No geometry / global_pointer recorded yet: updates modifier state but cannot refresh hover.
             assert!(!world.update_modifiers_refreshed(Modifiers::CONTROL));

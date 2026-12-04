@@ -31,7 +31,7 @@ over 10,000 virtualized rows) and [Standup](https://kindintelligence.github.io/d
 Drop delivery crosses synchronous user callbacks (`on_drop`, source completion, and cleanup) that
 may unmount participants or start replacement drag N+1 before drag N returns. Protocol rules:
 
-1. Commit N's source result before calling receiver code so a reentrant `begin_from` for N+1 mints a
+1. Commit N's source result before calling receiver code so a reentrant start for N+1 mints a
    fresh world generation and refuses N's committed session.
 2. Take N's completion slot before invoking its source callback so reentrancy cannot run it twice.
 3. After user code returns, re-read source-session ownership and live dragging state before clearing

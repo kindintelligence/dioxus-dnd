@@ -827,6 +827,7 @@ pub fn DragOverlay<T: DndPayload>(
 
 #[cfg(test)]
 mod tests {
+    use crate::core::DragStart;
     use std::cell::Cell;
 
     use super::*;
@@ -850,12 +851,9 @@ mod tests {
         props.captured.set(try_use_context::<SettleFlag<u8>>());
         use_hook(move || {
             dnd.start(
-                1,
-                None,
-                Point::new(10.0, 10.0),
-                Point::default(),
-                crate::core::DropEffect::Move,
-                DragMode::default(),
+                DragStart::new(1, Point::new(10.0, 10.0))
+                    .with_effect(crate::core::DropEffect::Move)
+                    .with_mode(DragMode::default()),
             );
         });
         rsx! {}
@@ -955,12 +953,9 @@ mod tests {
         props.dnd_slot.set(Some(dnd));
         use_hook(move || {
             dnd.start(
-                1,
-                None,
-                Point::new(10.0, 10.0),
-                Point::default(),
-                crate::core::DropEffect::Move,
-                DragMode::default(),
+                DragStart::new(1, Point::new(10.0, 10.0))
+                    .with_effect(crate::core::DropEffect::Move)
+                    .with_mode(DragMode::default()),
             );
             let _ = dnd.take_settling(Rect::new(100.0, 100.0, 40.0, 40.0));
         });
@@ -1094,12 +1089,9 @@ mod tests {
         let mut dnd = dnd_slot.get().unwrap();
         dom.in_runtime(|| {
             dnd.start(
-                42,
-                None,
-                Point::new(30.0, 40.0),
-                Point::default(),
-                crate::core::DropEffect::Move,
-                DragMode::default(),
+                DragStart::new(42, Point::new(30.0, 40.0))
+                    .with_effect(crate::core::DropEffect::Move)
+                    .with_mode(DragMode::default()),
             );
         });
         flush_effects(&mut dom);
@@ -1161,12 +1153,10 @@ mod tests {
         let mut dnd = dnd_slot.get().unwrap();
         dom.in_runtime(|| {
             dnd.start(
-                99,
-                Some(crate::core::ZoneId::new(7)),
-                Point::new(50.0, 60.0),
-                Point::default(),
-                crate::core::DropEffect::Move,
-                DragMode::default(),
+                DragStart::new(99, Point::new(50.0, 60.0))
+                    .with_source(Some(crate::core::ZoneId::new(7)))
+                    .with_effect(crate::core::DropEffect::Move)
+                    .with_mode(DragMode::default()),
             );
         });
         flush_effects(&mut dom);

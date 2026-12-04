@@ -337,12 +337,13 @@ impl<T: Clone + 'static> JoinedWindow<T> {
 
 #[cfg(test)]
 mod tests {
+    use crate::core::DragStart;
     use dioxus::prelude::*;
 
     use super::*;
     use crate::core::hooks::{use_dnd_provider, SettleFlag};
     use crate::core::registry::ZoneRegistry;
-    use crate::core::types::{DragMode, DropEffect, Rect, ScaleFactor, Size};
+    use crate::core::types::{DragMode, Rect, ScaleFactor, Size};
     use crate::test::harness::TestDom;
 
     #[test]
@@ -385,12 +386,9 @@ mod tests {
             let mut ctx = world.context();
             let grab = Point::new(20.0, 10.0);
             ctx.start(
-                "card".to_string(),
-                None,
-                Point::new(1200.0, 200.0),
-                grab,
-                DropEffect::Move,
-                DragMode::default(),
+                DragStart::new("card".to_string(), Point::new(1200.0, 200.0))
+                    .with_grab(grab)
+                    .with_mode(DragMode::default()),
             );
             world.begin_from(key_a);
 

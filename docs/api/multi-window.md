@@ -125,7 +125,7 @@ last of those goes, the world's state is freed. Only a window's outermost `DndPr
 auto-joins; nested providers shadow normally.
 
 The world keeps no drag phase of its own: whether its drag is dragging or settling is read from
-its `DndContext`, joined with the anchor `begin_from` recorded. A drag ended through the context
+its `DndContext`, joined with the window the drag started from. A drag ended through the context
 alone is over for the world too.
 
 Construction, lookup, and geometry:
@@ -147,7 +147,7 @@ callbacks are preserved):
 
 | Method | Behavior |
 |---|---|
-| `begin_from(key)` | Records origin window for the drag in flight and clears stale presentation state (called by `Draggable`; custom sources call it after starting the drag; with no drag in flight it does nothing). |
+| `start_from(key, start)` | Starts a custom source's drag (`DragStart<T>`) from window `key`; `Draggable` does the same at pickup. |
 | `track_global(global: GlobalPoint)` | Converts `GlobalPoint` to origin client px, updates shared pointer, and updates cross-window hover. No-op when idle or origin unknown. |
 | `drop_at_global(global: GlobalPoint) -> GlobalDrop` | Completes drop (`T: PartialEq`) in the window under `global`, choosing the target exactly as the `Draggable` gesture does (re-measure that window's zones, exact hit, then its `recovery_radius`). Returns `GlobalDrop::Delivered(ZoneLocation)`, `Measuring` (rects read asynchronously, as on desktop: the drop lands or cancels when they arrive; until then further releases also return `Measuring` and `track_global` stands down), `Missed` (nothing took it; the drag was cancelled, or a callback replaced it), or `Ignored` (no bridged pointer drag in flight). `.location()` gives `Option<ZoneLocation>`. |
 | `cancel_drag()` | Aborts active drag from host; stays live even when bridging is disabled. |

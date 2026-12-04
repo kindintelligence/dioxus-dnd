@@ -116,12 +116,13 @@ pub fn DndDebugOverlay<T: DndPayload>(
 
 #[cfg(test)]
 mod tests {
+    use crate::core::DragStart;
     use std::cell::RefCell;
 
     use super::*;
     use crate::core::{
-        use_dnd_world, DndProvider, DndWorld, DragMode, DropEffect, DropOutcome, DropQuery,
-        DropZone, GlobalPoint, Point, Rect, ScaleFactor, Size, ZoneId,
+        use_dnd_world, DndProvider, DndWorld, DragMode, DropOutcome, DropQuery, DropZone,
+        GlobalPoint, Point, Rect, ScaleFactor, Size, ZoneId,
     };
     use crate::test::harness::TestDom;
     use crate::test::{drag_sim, DragSimProbe};
@@ -141,14 +142,7 @@ mod tests {
             let mut dnd = use_dnd::<u32>();
             use_hook(move || {
                 reg.set_rect(ZoneId::new(71), Rect::new(0.0, 0.0, 100.0, 40.0));
-                dnd.start(
-                    9,
-                    None,
-                    Point::new(10.0, 10.0),
-                    Point::default(),
-                    DropEffect::Move,
-                    DragMode::default(),
-                );
+                dnd.start(DragStart::new(9, Point::new(10.0, 10.0)).with_mode(DragMode::default()));
                 dnd.enter(ZoneId::new(71));
                 // Enter settling phase: payload stays Some for DragOverlay, but
                 // dragging() is now false.

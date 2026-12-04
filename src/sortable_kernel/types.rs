@@ -97,7 +97,10 @@ impl<K> SortablePayload<K> {
     where
         K: Clone + PartialEq,
     {
-        batch(&self.item, &self.selected).into_iter().cloned().collect()
+        batch(&self.item, &self.selected)
+            .into_iter()
+            .cloned()
+            .collect()
     }
 }
 
@@ -281,7 +284,10 @@ impl<K> ReorderEvent<K> {
     where
         K: Clone + PartialEq,
     {
-        batch(&self.active, &self.selected).into_iter().cloned().collect()
+        batch(&self.active, &self.selected)
+            .into_iter()
+            .cloned()
+            .collect()
     }
 }
 

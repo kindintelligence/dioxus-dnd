@@ -456,21 +456,14 @@ fn settle_generations_are_globally_unique_across_local_and_world_providers() {
         reg.set_rect(ZoneId::new(1), Rect::new(0.0, 0.0, 100.0, 100.0));
         rec
     });
-    let mut world_ctx = world.context();
+    let world_ctx = world.context();
 
     let target_rect = Rect::new(0.0, 0.0, 100.0, 100.0);
     let mut seen = HashSet::new();
 
     for round in 0..4u32 {
         let g_local = local_dom.in_runtime(|| {
-            local_ctx.start(
-                round,
-                None,
-                Point::new(10.0, 10.0),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::Pointer(PointerKind::Mouse),
-            );
+            local_ctx.start(DragStart::new(round, Point::new(10.0, 10.0)));
             assert!(local_ctx.take_settling(target_rect).is_some());
             let g = local_ctx
                 .settle_generation()
@@ -484,15 +477,7 @@ fn settle_generations_are_globally_unique_across_local_and_world_providers() {
         );
 
         let g_world = world_dom.in_runtime(|| {
-            world_ctx.start(
-                round,
-                None,
-                Point::new(20.0, 20.0),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::Pointer(PointerKind::Mouse),
-            );
-            world.begin_from(world_rec.key);
+            world.start_from(world_rec.key, DragStart::new(round, Point::new(20.0, 20.0)));
             let landed = world.drop_at_global(GlobalPoint::new(20.0, 20.0));
             assert_eq!(
                 landed,
@@ -518,14 +503,7 @@ fn settle_generations_are_globally_unique_across_local_and_world_providers() {
         // `SettleGeneration` counter as local `DndContext::take_settling`.
         world_dom.in_runtime(|| world.claim_settle(world_rec.key));
         let g_after_claim = local_dom.in_runtime(|| {
-            local_ctx.start(
-                round,
-                None,
-                Point::new(10.0, 10.0),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::Pointer(PointerKind::Mouse),
-            );
+            local_ctx.start(DragStart::new(round, Point::new(10.0, 10.0)));
             assert!(local_ctx.take_settling(target_rect).is_some());
             let g = local_ctx
                 .settle_generation()

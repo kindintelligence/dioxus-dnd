@@ -72,7 +72,7 @@ Drive and helper methods:
 
 | Method | Behavior |
 |---|---|
-| `start(payload, source, pointer, grab, effect, mode)` | Starts a custom drag, resetting all fields (`mode` carries `PointerKind`; `source_rect` defaults to `None`). |
+| `start(start)` | Starts a custom drag from a `DragStart<T>`, resetting all fields. |
 | `start_with_id(id, start)` | Starts a drag with explicit `DragId` and `DragStart<T>` (non-exhaustive: `DragStart::new(payload, pointer)` plus `with_source`, `with_grab`, `with_effect`, `with_mode`, `with_pointer_kind`, `with_source_rect`). |
 | `update_pointer(point)` | Granular, equality-guarded pointer update. Exact `(0, 0)` is accepted only within 256 CSS px of the prior point, filtering synthetic viewport jumps. |
 | `enter(zone)` / `leave(zone)` | Granular hover updates (no-op unless dragging). `leave` clears only if `zone` is still current. |

@@ -105,16 +105,7 @@ fn dnd_world_track_global_and_update_modifiers_sync_rejected_locations_and_clear
     });
 
     dom_a.in_runtime(|| {
-        let mut ctx = world.context();
-        ctx.start(
-            1u32,
-            None,
-            Point::new(10.0, 10.0),
-            Point::default(),
-            DropEffect::Move,
-            DragMode::Pointer(PointerKind::Mouse),
-        );
-        world.begin_from(key_a);
+        world.start_from(key_a, DragStart::new(1u32, Point::new(10.0, 10.0)));
         world.track_global(GlobalPoint::new(550.0, 50.0));
     });
     dom_b.rerender();
@@ -178,28 +169,11 @@ fn dnd_world_track_global_and_update_modifiers_sync_rejected_locations_and_clear
     dom_b.rerender();
 
     dom_a.in_runtime(|| {
-        let mut ctx = world.context();
-        ctx.start(
-            2u32,
-            None,
-            Point::new(10.0, 10.0),
-            Point::default(),
-            DropEffect::Move,
-            DragMode::Pointer(PointerKind::Mouse),
-        );
-        world.begin_from(key_a);
+        world.start_from(key_a, DragStart::new(2u32, Point::new(10.0, 10.0)));
         world.track_global(GlobalPoint::new(550.0, 50.0));
         assert!(!world.rejected_locations().is_empty());
 
-        ctx.start(
-            3u32,
-            None,
-            Point::new(10.0, 10.0),
-            Point::default(),
-            DropEffect::Move,
-            DragMode::Pointer(PointerKind::Mouse),
-        );
-        world.begin_from(key_a);
+        world.start_from(key_a, DragStart::new(3u32, Point::new(10.0, 10.0)));
     });
     dom_b.rerender();
     assert!(
@@ -520,21 +494,12 @@ fn window_b_starts_replacement_drag() -> Element {
 
 #[component]
 fn ReplacementDragZone() -> Element {
-    let mut dnd = use_dnd::<String>();
     let joined = use_joined_window::<String>().expect("joined receiver");
     rsx! {
         DropZone::<String> {
             id: ZONE_B1,
             on_drop: move |_: DropOutcome<String>| {
-                dnd.start(
-                    "replacement".to_string(),
-                    None,
-                    Point::new(10.0, 10.0),
-                    Point::default(),
-                    DropEffect::Move,
-                    DragMode::Pointer(PointerKind::Mouse),
-                );
-                joined.world.begin_from(joined.key);
+                joined.world.start_from(joined.key, DragStart::new("replacement".to_string(), Point::new(10.0, 10.0)));
             },
             "zone-b"
         }
@@ -1200,16 +1165,10 @@ fn origin_window_closing_aborts_its_drag() {
     let world = tw.world;
     let key_b = tw.key_b;
     tw.dom_b.in_runtime(|| {
-        let mut ctx = world.context();
-        ctx.start(
-            "card".to_string(),
-            None,
-            Point::new(10.0, 10.0),
-            Point::default(),
-            DropEffect::Move,
-            DragMode::Pointer(PointerKind::Mouse),
+        world.start_from(
+            key_b,
+            DragStart::new("card".to_string(), Point::new(10.0, 10.0)),
         );
-        world.begin_from(key_b);
     });
     assert!(tw.dom_a.in_runtime(|| world.context().dragging()));
 
@@ -1415,15 +1374,11 @@ fn custom_world_settle_claim_and_finish_keep_metadata_coherent() {
     let tw = two_windows(window_b);
     let mut ctx = tw.world.context();
     tw.dom_a.in_runtime(|| {
-        ctx.start(
-            "custom".to_string(),
-            Some(ZONE_A1),
-            Point::new(100.0, 140.0),
-            Point::default(),
-            DropEffect::Move,
-            DragMode::Pointer(PointerKind::Mouse),
+        tw.world.start_from(
+            tw.key_a,
+            DragStart::new("custom".to_string(), Point::new(100.0, 140.0))
+                .with_source(Some(ZONE_A1)),
         );
-        tw.world.begin_from(tw.key_a);
         tw.world.claim_settle(tw.key_b);
         assert!(ctx
             .take_settling(Rect::new(50.0, 50.0, 100.0, 100.0))
@@ -1442,15 +1397,11 @@ fn claimless_legacy_settle_cannot_outlive_its_origin_window() {
     let tw = two_windows(window_b);
     let mut ctx = tw.world.context();
     tw.dom_a.in_runtime(|| {
-        ctx.start(
-            "legacy".to_string(),
-            Some(ZONE_A1),
-            Point::new(100.0, 140.0),
-            Point::default(),
-            DropEffect::Move,
-            DragMode::Pointer(PointerKind::Mouse),
+        tw.world.start_from(
+            tw.key_a,
+            DragStart::new("legacy".to_string(), Point::new(100.0, 140.0))
+                .with_source(Some(ZONE_A1)),
         );
-        tw.world.begin_from(tw.key_a);
         assert!(ctx
             .take_settling(Rect::new(50.0, 50.0, 100.0, 100.0))
             .is_some());
@@ -1877,17 +1828,14 @@ fn host_drop_applies_live_modifiers_and_resets_them_per_drag() {
 #[test]
 fn host_drive_cannot_hijack_a_keyboard_world_drag() {
     let tw = two_windows(window_b);
-    let mut ctx = tw.world.context();
+    let ctx = tw.world.context();
     tw.dom_a.in_runtime(|| {
-        ctx.start(
-            "keyboard".to_string(),
-            Some(ZONE_A1),
-            Point::new(11.0, 12.0),
-            Point::default(),
-            DropEffect::Move,
-            DragMode::Keyboard,
+        tw.world.start_from(
+            tw.key_a,
+            DragStart::new("keyboard".to_string(), Point::new(11.0, 12.0))
+                .with_source(Some(ZONE_A1))
+                .with_mode(DragMode::Keyboard),
         );
-        tw.world.begin_from(tw.key_a);
         tw.world.track_global(GlobalPoint::new(1200.0, 200.0));
         assert_eq!(
             tw.world.drop_at_global(GlobalPoint::new(1200.0, 200.0)),
@@ -2147,20 +2095,15 @@ fn window_b_starts_replacement_on_cancel() -> Element {
 
 #[component]
 fn CancelReplacementMonitor() -> Element {
-    let mut dnd = use_dnd::<String>();
     let joined = use_joined_window::<String>().expect("joined survivor");
     use_dnd_monitor::<String>(move |event| {
         if let DndEvent::Cancelled { drag, .. } = event {
             if drag.payload == "closing-origin" {
-                dnd.start(
-                    "monitor-replacement".to_string(),
-                    Some(ZONE_B1),
-                    Point::new(100.0, 100.0),
-                    Point::default(),
-                    DropEffect::Move,
-                    DragMode::Pointer(PointerKind::Mouse),
+                joined.world.start_from(
+                    joined.key,
+                    DragStart::new("monitor-replacement".to_string(), Point::new(100.0, 100.0))
+                        .with_source(Some(ZONE_B1)),
                 );
-                joined.world.begin_from(joined.key);
             }
         }
     });
@@ -2170,17 +2113,13 @@ fn CancelReplacementMonitor() -> Element {
 #[test]
 fn origin_window_closing_preserves_monitor_started_replacement_drag() {
     let tw = two_windows(window_b_starts_replacement_on_cancel);
-    let mut ctx = tw.world.context();
+    let ctx = tw.world.context();
     tw.dom_a.in_runtime(|| {
-        ctx.start(
-            "closing-origin".to_string(),
-            Some(ZONE_A1),
-            Point::new(50.0, 50.0),
-            Point::default(),
-            DropEffect::Move,
-            DragMode::Pointer(PointerKind::Mouse),
+        tw.world.start_from(
+            tw.key_a,
+            DragStart::new("closing-origin".to_string(), Point::new(50.0, 50.0))
+                .with_source(Some(ZONE_A1)),
         );
-        tw.world.begin_from(tw.key_a);
     });
 
     // Closing origin window A cancels its drag; Window B's monitor
@@ -2210,15 +2149,10 @@ fn origin_window_closing_finishes_settle_claimed_by_unknown_presenter() {
     let mut ctx = tw.world.context();
     let unknown_presenter = WindowKey::auto();
     tw.dom_a.in_runtime(|| {
-        ctx.start(
-            "card".to_string(),
-            Some(ZONE_A1),
-            Point::new(100.0, 140.0),
-            Point::default(),
-            DropEffect::Move,
-            DragMode::Pointer(PointerKind::Mouse),
+        tw.world.start_from(
+            tw.key_a,
+            DragStart::new("card".to_string(), Point::new(100.0, 140.0)).with_source(Some(ZONE_A1)),
         );
-        tw.world.begin_from(tw.key_a);
         tw.world.claim_settle(unknown_presenter);
         assert!(ctx
             .take_settling(Rect::new(50.0, 50.0, 100.0, 100.0))

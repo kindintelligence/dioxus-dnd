@@ -108,10 +108,11 @@ impl<T: Clone + 'static> DndWorld<T> {
 
 #[cfg(test)]
 mod tests {
+    use crate::core::DragStart;
     use std::cell::RefCell;
 
     use super::*;
-    use crate::core::{DragMode, DropEffect, Point, Rect};
+    use crate::core::{DragMode, Point, Rect};
     use crate::test::harness::TestDom;
 
     thread_local! {
@@ -134,12 +135,8 @@ mod tests {
             let presenter = WindowKey::auto();
             let mut ctx = world.context();
             ctx.start(
-                "payload".to_string(),
-                None,
-                Point::new(10.0, 10.0),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::default(),
+                DragStart::new("payload".to_string(), Point::new(10.0, 10.0))
+                    .with_mode(DragMode::default()),
             );
             world.begin_from(origin);
             world.claim_settle(presenter);
@@ -166,12 +163,8 @@ mod tests {
             let presenter = WindowKey::auto();
             let mut ctx = world.context();
             ctx.start(
-                "payload".to_string(),
-                None,
-                Point::new(10.0, 10.0),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::default(),
+                DragStart::new("payload".to_string(), Point::new(10.0, 10.0))
+                    .with_mode(DragMode::default()),
             );
             world.begin_from(origin);
             world.claim_settle(presenter);

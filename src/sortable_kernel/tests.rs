@@ -12,6 +12,7 @@ use super::types::item_drop_placement;
 use super::*;
 use crate::core::components::retarget_settle_node;
 use crate::core::types::AUTO_ID_BASE;
+use crate::core::DragStart;
 use crate::core::{
     use_zone_registry, DndContext, DndEvent, DragMode, DragSnapshot, DropOutcome, DropQuery, Edge,
     EdgeSet, ElementTag, Point, Rect, SettleConfig, SettleGeneration, TouchSense, ZoneId,
@@ -756,12 +757,8 @@ fn sortable_item_renders_single_element_carrying_all_state_attrs_and_preserves_p
         sel.select_only(1);
         reg.set_rect(item1_zone, Rect::new(0.0, 0.0, 120.0, 40.0));
         dnd.start(
-            SortablePayload::new(GROUP, 2, 1),
-            None,
-            Point::new(50.0, 5.0),
-            Point::default(),
-            DropEffect::Move,
-            DragMode::default(),
+            DragStart::new(SortablePayload::new(GROUP, 2, 1), Point::new(50.0, 5.0))
+                .with_mode(DragMode::default()),
         );
         update_drag_hover(reg, &mut dnd, None, Point::new(50.0, 5.0), DropEffect::Move);
     });
@@ -790,12 +787,11 @@ fn sortable_item_renders_single_element_carrying_all_state_attrs_and_preserves_p
     dom.in_runtime(|| {
         dnd.cancel();
         dnd.start(
-            SortablePayload::new(GROUP, 1, 0).with_selected(vec![1]),
-            None,
-            Point::new(20.0, 20.0),
-            Point::default(),
-            DropEffect::Move,
-            DragMode::default(),
+            DragStart::new(
+                SortablePayload::new(GROUP, 1, 0).with_selected(vec![1]),
+                Point::new(20.0, 20.0),
+            )
+            .with_mode(DragMode::default()),
         );
     });
     flush_effects(&mut dom);
@@ -832,7 +828,7 @@ fn sortable_item_renders_single_element_carrying_all_state_attrs_and_preserves_p
 
 #[test]
 fn sortable_item_auto_settles_and_retargets_without_manual_settle_slot() {
-    use crate::core::{DropEffect, ZoneRegistry};
+    use crate::core::ZoneRegistry;
     use std::cell::RefCell;
 
     type SceneState = (
@@ -880,12 +876,11 @@ fn sortable_item_auto_settles_and_retargets_without_manual_settle_slot() {
     let stale_rect = Rect::new(999.0, 999.0, 10.0, 10.0);
     dom.in_scope(ScopeId::APP, || {
         dnd.start(
-            SortablePayload::new(GROUP, 1, 0).with_selected(vec![1, 2]),
-            None,
-            Point::new(10.0, 10.0),
-            Point::default(),
-            DropEffect::Move,
-            DragMode::default(),
+            DragStart::new(
+                SortablePayload::new(GROUP, 1, 0).with_selected(vec![1, 2]),
+                Point::new(10.0, 10.0),
+            )
+            .with_mode(DragMode::default()),
         );
         let _ = dnd.take_settling(Rect::new(0.0, 0.0, 100.0, 40.0));
         let generation = dnd
@@ -964,7 +959,6 @@ fn sortable_item_auto_settles_and_retargets_without_manual_settle_slot() {
 
 #[test]
 fn sortable_item_auto_settle_scopes_visibility_and_mutations_to_settling_item() {
-    use crate::core::DropEffect;
     use std::hash::Hasher;
 
     #[derive(Default)]
@@ -1098,12 +1092,11 @@ fn sortable_item_auto_settle_scopes_visibility_and_mutations_to_settling_item() 
     let mut dnd = dnd_slot.get().expect("sortable dnd captured");
     dom.in_runtime(|| {
         dnd.start(
-            SortablePayload::new(GROUP, keys[0].clone(), 0),
-            None,
-            Point::new(10.0, 10.0),
-            Point::default(),
-            DropEffect::Move,
-            DragMode::default(),
+            DragStart::new(
+                SortablePayload::new(GROUP, keys[0].clone(), 0),
+                Point::new(10.0, 10.0),
+            )
+            .with_mode(DragMode::default()),
         );
     });
     flush_effects(&mut dom);
@@ -1164,7 +1157,6 @@ fn sortable_item_auto_settle_scopes_visibility_and_mutations_to_settling_item() 
 
 #[test]
 fn sortable_overlay_live_region_provider_props_and_hooks_hide_payload_wrapper() {
-    use crate::core::DropEffect;
     use std::cell::RefCell;
 
     let outside_res = Rc::new(RefCell::new((None::<bool>, None::<String>)));
@@ -1235,12 +1227,11 @@ fn sortable_overlay_live_region_provider_props_and_hooks_hide_payload_wrapper() 
     dom.in_runtime(|| {
         dnd.announce("Picked up Card 7");
         dnd.start(
-            SortablePayload::new(SortableGroupId::new(1), 7, 0),
-            None,
-            Point::new(20.0, 30.0),
-            Point::default(),
-            DropEffect::Move,
-            DragMode::default(),
+            DragStart::new(
+                SortablePayload::new(SortableGroupId::new(1), 7, 0),
+                Point::new(20.0, 30.0),
+            )
+            .with_mode(DragMode::default()),
         );
     });
     flush_effects(&mut dom);
@@ -1380,12 +1371,9 @@ fn sortable_group_live_preview_translates_displaced_items_and_clears_on_drop() {
         reg.set_rect(i3_zone, Rect::new(0.0, 88.0, 120.0, 40.0));
 
         dnd.start(
-            SortablePayload::new(G1, 1, 0),
-            Some(g1_zone),
-            Point::new(50.0, 120.0),
-            Point::default(),
-            DropEffect::Move,
-            DragMode::default(),
+            DragStart::new(SortablePayload::new(G1, 1, 0), Point::new(50.0, 120.0))
+                .with_source(Some(g1_zone))
+                .with_mode(DragMode::default()),
         );
         // Bottom half of item 3 resolves to After(3), shifting items 2 and 3 up by -44px.
         update_drag_hover(
@@ -1486,7 +1474,10 @@ fn sortable_group_multi_select_emits_data_selected_batches_drag_rejects_self_and
         DropPlacement::Append,
     );
     assert_eq!(ev.moved_items(), vec![10]);
-    assert_eq!(ev.clone().with_selected(vec![10, 20]).moved_items(), vec![10, 20]);
+    assert_eq!(
+        ev.clone().with_selected(vec![10, 20]).moved_items(),
+        vec![10, 20]
+    );
     // One selected key is no batch: the event moves `active`, as
     // `apply_reorder` does.
     let lone = ev.with_selected(vec![20]);
@@ -1576,12 +1567,11 @@ fn sortable_group_multi_select_emits_data_selected_batches_drag_rejects_self_and
 
     dom.in_runtime(|| {
         dnd.start(
-            SortablePayload::new(G1, 1, 0).with_selected(vec![1, 3, 5]),
-            None,
-            Point::default(),
-            Point::default(),
-            DropEffect::Move,
-            DragMode::default(),
+            DragStart::new(
+                SortablePayload::new(G1, 1, 0).with_selected(vec![1, 3, 5]),
+                Point::default(),
+            )
+            .with_mode(DragMode::default()),
         );
     });
     flush_effects(&mut dom);
@@ -1598,12 +1588,8 @@ fn sortable_group_multi_select_emits_data_selected_batches_drag_rejects_self_and
     dom.in_runtime(|| {
         dnd.cancel();
         dnd.start(
-            SortablePayload::new(G1, 2, 1),
-            None,
-            Point::default(),
-            Point::default(),
-            DropEffect::Move,
-            DragMode::default(),
+            DragStart::new(SortablePayload::new(G1, 2, 1), Point::default())
+                .with_mode(DragMode::default()),
         );
     });
     flush_effects(&mut dom);
@@ -1648,12 +1634,8 @@ fn sortable_group_multi_select_emits_data_selected_batches_drag_rejects_self_and
         reg.set_rect(i4_zone, Rect::new(0.0, 120.0, 100.0, 40.0));
         reg.set_rect(g2_zone, Rect::new(200.0, 0.0, 100.0, 200.0));
         dnd.start(
-            batch_payload.clone(),
-            None,
-            Point::new(50.0, 90.0),
-            Point::default(),
-            DropEffect::Move,
-            DragMode::default(),
+            DragStart::new(batch_payload.clone(), Point::new(50.0, 90.0))
+                .with_mode(DragMode::default()),
         );
         let rejected = deliver_drop(
             reg,
@@ -1685,12 +1667,8 @@ fn sortable_group_multi_select_emits_data_selected_batches_drag_rejects_self_and
         assert_eq!(delivered, DropDelivery::Delivered);
 
         dnd.start(
-            batch_payload.clone(),
-            None,
-            Point::new(250.0, 50.0),
-            Point::default(),
-            DropEffect::Move,
-            DragMode::default(),
+            DragStart::new(batch_payload.clone(), Point::new(250.0, 50.0))
+                .with_mode(DragMode::default()),
         );
         let delivered_group = deliver_drop(
             reg,

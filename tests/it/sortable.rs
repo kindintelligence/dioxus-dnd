@@ -1092,12 +1092,9 @@ fn sortable_item_single_dom_element_state_attrs_and_wip_cap_rejection() {
     let mut dnd = dnd_slot.get().expect("sortable dnd mounted");
     dom.in_runtime(|| {
         dnd.start(
-            SortablePayload::new(OPEN, 1, 0),
-            Some(open_zone),
-            Point::new(80.0, 25.0),
-            Point::default(),
-            DropEffect::Move,
-            DragMode::default(),
+            DragStart::new(SortablePayload::new(OPEN, 1, 0), Point::new(80.0, 25.0))
+                .with_source(Some(open_zone))
+                .with_mode(DragMode::default()),
         );
     });
     flush(&mut dom);
@@ -1654,12 +1651,7 @@ fn sortable_group_multi_select_and_apply_group_reorder_by_moves_batch_across_kan
     let batch_payload = SortablePayload::new(TODO, 1, 0).with_selected(vec![1, 3, 4]);
     dom.in_runtime(|| {
         dnd.start(
-            batch_payload.clone(),
-            None,
-            Point::default(),
-            Point::default(),
-            DropEffect::Move,
-            DragMode::default(),
+            DragStart::new(batch_payload.clone(), Point::default()).with_mode(DragMode::default()),
         );
     });
     flush(&mut dom);

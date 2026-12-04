@@ -926,6 +926,7 @@ macro_rules! bridge_drop_zone {
 
 #[cfg(test)]
 mod tests {
+    use crate::core::DragStart;
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -938,12 +939,8 @@ mod tests {
         let mut dnd = use_dnd::<u8>();
         use_hook(move || {
             dnd.start(
-                7,
-                None,
-                Point::new(10.0, 10.0),
-                Point::default(),
-                DropEffect::Move,
-                crate::core::DragMode::default(),
+                DragStart::new(7, Point::new(10.0, 10.0))
+                    .with_mode(crate::core::DragMode::default()),
             );
             dnd.set_proposed_effect(DropEffect::Copy);
         });
@@ -1170,12 +1167,9 @@ mod tests {
             registry_slot.set(Some(registry));
             use_hook(move || {
                 dnd.start(
-                    1,
-                    None,
-                    Point::new(10.0, 10.0),
-                    Point::default(),
-                    crate::core::DropEffect::Move,
-                    crate::core::DragMode::default(),
+                    DragStart::new(1, Point::new(10.0, 10.0))
+                        .with_effect(crate::core::DropEffect::Move)
+                        .with_mode(crate::core::DragMode::default()),
                 );
                 dnd.enter(ZoneId::new(200));
             });

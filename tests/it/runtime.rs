@@ -35,12 +35,9 @@ fn dnd_context_lifecycle() {
         assert!(!dnd.dragging());
 
         dnd.start(
-            "cargo".to_string(),
-            Some(ZoneId::new(7)),
-            Point::new(3.0, 4.0),
-            Point::new(1.0, 1.0),
-            DropEffect::Move,
-            DragMode::Pointer(PointerKind::Mouse),
+            DragStart::new("cargo".to_string(), Point::new(3.0, 4.0))
+                .with_source(Some(ZoneId::new(7)))
+                .with_grab(Point::new(1.0, 1.0)),
         );
         assert!(dnd.dragging());
         assert_eq!(dnd.payload().as_deref(), Some("cargo"));
@@ -81,12 +78,9 @@ fn dnd_context_lifecycle() {
 
         // cancel() from mid-drag also resets.
         dnd.start(
-            "x".into(),
-            None,
-            Point::default(),
-            Point::default(),
-            DropEffect::Copy,
-            DragMode::Keyboard,
+            DragStart::new("x".into(), Point::default())
+                .with_effect(DropEffect::Copy)
+                .with_mode(DragMode::Keyboard),
         );
         dnd.cancel();
         assert!(!dnd.dragging());
@@ -2233,12 +2227,8 @@ fn disabled_drop_effect_skips_acceptance_hover_and_delivery() {
         DISABLED_EFFECT_CONTEXT.with_borrow(|slot| slot.expect("disabled-effect context mounted"));
     dom.in_runtime(|| {
         dnd.start(
-            "card".to_string(),
-            None,
-            Point::new(10.0, 10.0),
-            Point::default(),
-            DropEffect::None,
-            DragMode::Pointer(PointerKind::Mouse),
+            DragStart::new("card".to_string(), Point::new(10.0, 10.0))
+                .with_effect(DropEffect::None),
         )
     });
     dom.rerender();
@@ -2391,14 +2381,7 @@ fn disabled_draggable_carries_data_disabled() {
 fn state_attributes_present_mid_drag() {
     fn app() -> Element {
         let mut dnd = use_dnd_provider::<String>();
-        dnd.start(
-            "x".to_string(),
-            None,
-            Point::new(1.0, 1.0),
-            Point::default(),
-            DropEffect::Move,
-            DragMode::Pointer(PointerKind::Mouse),
-        );
+        dnd.start(DragStart::new("x".to_string(), Point::new(1.0, 1.0)));
         dnd.enter(ZoneId::new(9));
         rsx! {
             // the dragged payload lights up; the other one doesn't
@@ -2440,14 +2423,7 @@ fn state_attributes_present_mid_drag() {
 fn forwarded_attributes_cannot_replace_component_invariants() {
     fn app() -> Element {
         let mut dnd = use_dnd_provider::<u8>();
-        dnd.start(
-            1,
-            None,
-            Point::new(10.0, 10.0),
-            Point::default(),
-            DropEffect::Move,
-            DragMode::Pointer(PointerKind::Mouse),
-        );
+        dnd.start(DragStart::new(1, Point::new(10.0, 10.0)));
         rsx! {
             Draggable::<u8> {
                 payload: 1,
@@ -2495,14 +2471,7 @@ fn forwarded_attributes_cannot_replace_component_invariants() {
 fn drag_overlay_forwards_class_and_merges_style() {
     fn app() -> Element {
         let mut dnd = use_dnd_provider::<String>();
-        dnd.start(
-            "x".to_string(),
-            None,
-            Point::new(10.0, 20.0),
-            Point::default(),
-            DropEffect::Move,
-            DragMode::Pointer(PointerKind::Mouse),
-        );
+        dnd.start(DragStart::new("x".to_string(), Point::new(10.0, 20.0)));
         rsx! {
             DragOverlay::<String> {
                 class: "rotate-3 shadow-xl",
@@ -3865,14 +3834,7 @@ fn debug_overlay_draws_measured_zones_with_live_state() {
             reg.set_rect(ZoneId::new(61), Rect::new(0.0, 0.0, 100.0, 40.0));
             reg.set_rect(ZoneId::new(62), Rect::new(0.0, 60.0, 100.0, 40.0));
             // A drag in flight, hovering Inbox.
-            dnd.start(
-                5,
-                None,
-                Point::new(10.0, 10.0),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::Pointer(PointerKind::Mouse),
-            );
+            dnd.start(DragStart::new(5, Point::new(10.0, 10.0)));
             dnd.enter(ZoneId::new(61));
         });
         rsx! {
@@ -3985,16 +3947,7 @@ fn dnd_strings_context_swaps_the_locale() {
     #[component]
     fn SelectionBadgeProbe() -> Element {
         let mut dnd = use_dnd::<Vec<u32>>();
-        use_hook(move || {
-            dnd.start(
-                vec![7, 8, 9],
-                None,
-                Point::new(1.0, 1.0),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::Pointer(PointerKind::Mouse),
-            )
-        });
+        use_hook(move || dnd.start(DragStart::new(vec![7, 8, 9], Point::new(1.0, 1.0))));
         rsx! {
             div {}
         }
@@ -4103,12 +4056,9 @@ fn drop_settle_state_machine() {
     fn app() -> Element {
         let mut dnd = use_dnd_provider::<String>();
         dnd.start(
-            "book".to_string(),
-            Some(ZoneId::new(1)),
-            Point::new(50.0, 60.0),
-            Point::new(5.0, 5.0),
-            DropEffect::Move,
-            DragMode::Pointer(PointerKind::Mouse),
+            DragStart::new("book".to_string(), Point::new(50.0, 60.0))
+                .with_source(Some(ZoneId::new(1)))
+                .with_grab(Point::new(5.0, 5.0)),
         );
         dnd.enter(ZoneId::new(2));
 
@@ -4138,14 +4088,7 @@ fn drop_settle_state_machine() {
 
         // ...and is a guarded no-op otherwise: a late transitionend can't
         // clobber a drag that started after the glide.
-        dnd.start(
-            "next".to_string(),
-            None,
-            Point::new(1.0, 1.0),
-            Point::default(),
-            DropEffect::Move,
-            DragMode::Pointer(PointerKind::Mouse),
-        );
+        dnd.start(DragStart::new("next".to_string(), Point::new(1.0, 1.0)));
         dnd.finish_settle();
         assert!(dnd.dragging());
         assert_eq!(dnd.payload().as_deref(), Some("next"));
@@ -4153,14 +4096,7 @@ fn drop_settle_state_machine() {
         // Starting a new drag mid-settle interrupts the glide.
         dnd.take_settling(to).expect("second drop");
         assert!(dnd.settling().is_some());
-        dnd.start(
-            "third".to_string(),
-            None,
-            Point::new(1.0, 1.0),
-            Point::default(),
-            DropEffect::Move,
-            DragMode::Pointer(PointerKind::Mouse),
-        );
+        dnd.start(DragStart::new("third".to_string(), Point::new(1.0, 1.0)));
         assert_eq!(dnd.settling(), None);
         assert!(dnd.dragging());
 
@@ -4192,14 +4128,7 @@ fn settle_overlay_renders_armed_ghost_with_motion_marker() {
     fn SettleScene() -> Element {
         let mut dnd = use_dnd::<u32>();
         use_hook(move || {
-            dnd.start(
-                7,
-                None,
-                Point::new(300.0, 200.0),
-                Point::new(8.0, 8.0),
-                DropEffect::Move,
-                DragMode::Pointer(PointerKind::Mouse),
-            );
+            dnd.start(DragStart::new(7, Point::new(300.0, 200.0)).with_grab(Point::new(8.0, 8.0)));
             let _ = dnd.take_settling(Rect::new(0.0, 0.0, 100.0, 100.0));
         });
         rsx! {
@@ -4239,14 +4168,7 @@ fn overlay_without_settle_vanishes_on_drop() {
     fn PlainScene() -> Element {
         let mut dnd = use_dnd::<u32>();
         use_hook(move || {
-            dnd.start(
-                7,
-                None,
-                Point::new(300.0, 200.0),
-                Point::new(8.0, 8.0),
-                DropEffect::Move,
-                DragMode::Pointer(PointerKind::Mouse),
-            );
+            dnd.start(DragStart::new(7, Point::new(300.0, 200.0)).with_grab(Point::new(8.0, 8.0)));
             let _ = dnd.take();
         });
         rsx! {
@@ -4278,14 +4200,7 @@ fn overlay_match_source_sizes_ghost_to_the_measured_rect() {
     fn MatchSourceScene() -> Element {
         let mut dnd = use_dnd::<u32>();
         use_hook(move || {
-            dnd.start(
-                7,
-                None,
-                Point::new(300.0, 200.0),
-                Point::new(8.0, 8.0),
-                DropEffect::Move,
-                DragMode::Pointer(PointerKind::Mouse),
-            );
+            dnd.start(DragStart::new(7, Point::new(300.0, 200.0)).with_grab(Point::new(8.0, 8.0)));
             // What Draggable's post-pickup measurement would deliver.
             dnd.set_source_rect(Some(Rect::new(100.0, 50.0, 240.0, 44.0)));
         });
@@ -4322,14 +4237,7 @@ fn overlay_match_source_without_rect_renders_nothing() {
     fn UnmeasuredScene() -> Element {
         let mut dnd = use_dnd::<u32>();
         use_hook(move || {
-            dnd.start(
-                7,
-                None,
-                Point::new(300.0, 200.0),
-                Point::new(8.0, 8.0),
-                DropEffect::Move,
-                DragMode::Pointer(PointerKind::Mouse),
-            );
+            dnd.start(DragStart::new(7, Point::new(300.0, 200.0)).with_grab(Point::new(8.0, 8.0)));
         });
         rsx! {
             DragOverlay::<u32> { match_source: true, class: "ghost", "g" }
@@ -4361,14 +4269,7 @@ fn settle_slot_hides_while_settling_and_retargets() {
     fn SlotScene() -> Element {
         let mut dnd = use_dnd::<u32>();
         use_hook(move || {
-            dnd.start(
-                7,
-                None,
-                Point::new(300.0, 200.0),
-                Point::new(8.0, 8.0),
-                DropEffect::Move,
-                DragMode::Pointer(PointerKind::Mouse),
-            );
+            dnd.start(DragStart::new(7, Point::new(300.0, 200.0)).with_grab(Point::new(8.0, 8.0)));
             let _ = dnd.take_settling(Rect::new(0.0, 0.0, 100.0, 100.0));
             // The landed element announcing its real position.
             dnd.retarget_settle(Rect::new(40.0, 60.0, 80.0, 20.0));
@@ -4427,14 +4328,7 @@ fn refocus_request_is_claimed_once_by_the_matching_payload() {
 
             // An unclaimed request dies with the next drag.
             dnd.request_refocus(7);
-            dnd.start(
-                8,
-                None,
-                Point::default(),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::Pointer(PointerKind::Mouse),
-            );
+            dnd.start(DragStart::new(8, Point::default()));
             assert!(!dnd.claim_refocus(&7));
             dnd.cancel();
         });
@@ -4486,14 +4380,7 @@ fn overlay_skips_keyboard_drags() {
     fn KeyboardScene() -> Element {
         let mut dnd = use_dnd::<u32>();
         use_hook(move || {
-            dnd.start(
-                7,
-                None,
-                Point::default(),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::Keyboard,
-            );
+            dnd.start(DragStart::new(7, Point::default()).with_mode(DragMode::Keyboard));
         });
         rsx! {
             DragOverlay::<u32> { class: "ghost", "g" }
@@ -4560,12 +4447,8 @@ fn settling_blocks_double_consume_and_mints_monotonic_generations() {
         let to_b = Rect::new(80.0, 80.0, 50.0, 50.0);
 
         dnd.start(
-            "item-1".to_string(),
-            Some(ZoneId::new(1)),
-            Point::new(20.0, 20.0),
-            Point::default(),
-            DropEffect::Move,
-            DragMode::Pointer(PointerKind::Mouse),
+            DragStart::new("item-1".to_string(), Point::new(20.0, 20.0))
+                .with_source(Some(ZoneId::new(1))),
         );
         assert_eq!(dnd.settle_generation(), None);
         assert!(dnd.snapshot().is_some());
@@ -4592,14 +4475,7 @@ fn settling_blocks_double_consume_and_mints_monotonic_generations() {
         );
 
         // Start a second drag and settle it: generation strictly increases.
-        dnd.start(
-            "item-2".to_string(),
-            None,
-            Point::new(30.0, 30.0),
-            Point::default(),
-            DropEffect::Move,
-            DragMode::Pointer(PointerKind::Mouse),
-        );
+        dnd.start(DragStart::new("item-2".to_string(), Point::new(30.0, 30.0)));
         assert!(dnd.take_settling(to_b).is_some());
         let gen2 = dnd.settle_generation().expect("second generation minted");
         assert!(gen2 > gen1, "generations must be strictly increasing");
@@ -4658,14 +4534,7 @@ fn settling_and_idle_suppress_late_hover_pointer_dupes_and_preserve_refocus() {
             );
 
             // Start drag, verify duplicate update_pointer does not emit twice.
-            dnd.start(
-                "card".to_string(),
-                None,
-                Point::new(10.0, 10.0),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::Pointer(PointerKind::Mouse),
-            );
+            dnd.start(DragStart::new("card".to_string(), Point::new(10.0, 10.0)));
             dnd.update_pointer(Point::new(10.0, 10.0));
             dnd.update_pointer(Point::new(25.0, 25.0));
             dnd.update_pointer(Point::new(25.0, 25.0));
@@ -4737,14 +4606,7 @@ fn deliver_drop_rejects_second_delivery_during_settle_and_reentrant_replacement(
                     // inside `deliver_drop`. Replace the drag on call #2 so we
                     // directly test `deliver_drop`'s post-negotiation identity check.
                     if replace && query.payload == "first" && count == 2 {
-                        dnd.start(
-                            "replacement".to_string(),
-                            None,
-                            Point::new(5.0, 5.0),
-                            Point::default(),
-                            DropEffect::Move,
-                            DragMode::Pointer(PointerKind::Mouse),
-                        );
+                        dnd.start(DragStart::new("replacement".to_string(), Point::new(5.0, 5.0)));
                     }
                     true
                 },
@@ -5267,12 +5129,8 @@ fn rect_refresh_does_not_clobber_keyboard_hover_and_bridge_skips_accepts_while_s
         use_hook(|| {
             // Start a keyboard drag hovering ZoneId::new(2), with ZoneId::new(1) covering (0, 0).
             dnd.start(
-                "kb-item".to_string(),
-                None,
-                Point::new(0.0, 0.0),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::Keyboard,
+                DragStart::new("kb-item".to_string(), Point::new(0.0, 0.0))
+                    .with_mode(DragMode::Keyboard),
             );
             dnd.enter(ZoneId::new(2));
         });
@@ -6802,14 +6660,7 @@ fn drag_overlay_dynamic_settle_toggle_and_keyboard_settle_after_pointer_drag() {
 
     // Mount a pointer drag first so `node` gets populated while `settle == false`.
     dom.in_runtime(|| {
-        dnd.start(
-            "p".to_string(),
-            None,
-            Point::new(10.0, 10.0),
-            Point::default(),
-            DropEffect::Move,
-            DragMode::Pointer(PointerKind::Mouse),
-        );
+        dnd.start(DragStart::new("p".to_string(), Point::new(10.0, 10.0)));
     });
     flush_dom(&mut dom, &mut ids);
     if let Some(&overlay_id) = ids.by_id.get("dyn-overlay") {
@@ -6829,14 +6680,7 @@ fn drag_overlay_dynamic_settle_toggle_and_keyboard_settle_after_pointer_drag() {
 
     // 1. Pointer settle with duration 0.0 must finish immediately and invoke new `on_settled`.
     dom.in_runtime(|| {
-        dnd.start(
-            "p2".to_string(),
-            None,
-            Point::new(10.0, 10.0),
-            Point::default(),
-            DropEffect::Move,
-            DragMode::Pointer(PointerKind::Mouse),
-        );
+        dnd.start(DragStart::new("p2".to_string(), Point::new(10.0, 10.0)));
         let _ = dnd.take_settling(Rect::new(50.0, 50.0, 40.0, 20.0));
     });
     flush_dom(&mut dom, &mut ids);
@@ -6848,14 +6692,7 @@ fn drag_overlay_dynamic_settle_toggle_and_keyboard_settle_after_pointer_drag() {
 
     // 2. Keyboard custom settle after prior pointer drag must also finish immediately.
     dom.in_runtime(|| {
-        dnd.start(
-            "kb".to_string(),
-            None,
-            Point::default(),
-            Point::default(),
-            DropEffect::Move,
-            DragMode::Keyboard,
-        );
+        dnd.start(DragStart::new("kb".to_string(), Point::default()).with_mode(DragMode::Keyboard));
         let _ = dnd.take_settling(Rect::new(50.0, 50.0, 40.0, 20.0));
     });
     flush_dom(&mut dom, &mut ids);
@@ -7723,14 +7560,7 @@ fn canvas_drop_zone_accepts_and_effect_negotiation_gate_state_and_drop() {
     assert_eq!(copy_drops.borrow()[0].payload, 7);
 
     dom.in_runtime(|| {
-        dnd.start(
-            7u8,
-            None,
-            Point::new(50.0, 50.0),
-            Point::default(),
-            DropEffect::None,
-            DragMode::Pointer(PointerKind::Mouse),
-        );
+        dnd.start(DragStart::new(7u8, Point::new(50.0, 50.0)).with_effect(DropEffect::None));
     });
     accepts_calls.set(0);
     dom.rerender();
@@ -8669,26 +8499,12 @@ fn update_drag_hover_fences_reentrant_replacement_drag() {
                 accepts: move |query: DropQuery<u32>| {
                     if query.payload == 1 {
                         if armed.replace(false) {
-                            dnd.start(
-                                999u32,
-                                None,
-                                Point::new(500.0, 500.0),
-                                Point::default(),
-                                DropEffect::Move,
-                                DragMode::Pointer(PointerKind::Mouse),
-                            );
+                            dnd.start(DragStart::new(999u32, Point::new(500.0, 500.0)));
                         }
                         true
                     } else if query.payload == 2 {
                         if armed.replace(false) {
-                            dnd.start(
-                                998u32,
-                                None,
-                                Point::new(500.0, 500.0),
-                                Point::default(),
-                                DropEffect::Move,
-                                DragMode::Pointer(PointerKind::Mouse),
-                            );
+                            dnd.start(DragStart::new(998u32, Point::new(500.0, 500.0)));
                         }
                         false
                     } else {

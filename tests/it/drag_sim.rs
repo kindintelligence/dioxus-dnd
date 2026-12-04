@@ -195,16 +195,7 @@ fn warn_if_unmounted_fires_in_drag_sim_and_world_drop_at_global() {
                 ScaleFactor::ONE,
             );
 
-            let mut ctx = world.context();
-            ctx.start(
-                1u32,
-                None,
-                Point::new(10.0, 10.0),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::Pointer(PointerKind::Mouse),
-            );
-            world.begin_from(rec_a.key);
+            world.start_from(rec_a.key, DragStart::new(1u32, Point::new(10.0, 10.0)));
             assert_eq!(
                 world.drop_at_global(GlobalPoint::new(550.0, 50.0)),
                 GlobalDrop::Missed

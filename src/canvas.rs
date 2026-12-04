@@ -282,7 +282,8 @@ pub fn CanvasDropZone<T: DndPayload>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::{use_dnd, use_zone_registry, DropEffect};
+    use crate::core::DragStart;
+    use crate::core::{use_dnd, use_zone_registry};
     use crate::test::harness::TestDom;
 
     #[test]
@@ -550,14 +551,7 @@ mod tests {
         dom.rebuild_in_place();
         let mut ctx = CTX.with_borrow(|slot| slot.expect("probe mounted"));
         dom.in_runtime(|| {
-            ctx.start(
-                1,
-                None,
-                Point::default(),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::default(),
-            );
+            ctx.start(DragStart::new(1, Point::default()).with_mode(DragMode::default()));
         });
         dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
         assert_eq!(

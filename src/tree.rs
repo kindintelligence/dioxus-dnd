@@ -975,6 +975,7 @@ pub fn TreeNodeTarget<T: DndPayload>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::DragStart;
     use crate::test::harness::TestDom;
 
     #[test]
@@ -1150,14 +1151,7 @@ mod tests {
             reg.set_rect(leaf_zone, Rect::new(0.0, 0.0, 200.0, 100.0));
             reg.set_rect(before_only_zone, Rect::new(0.0, 100.0, 200.0, 100.0));
             reg.set_rect(into_only_zone, Rect::new(0.0, 200.0, 200.0, 100.0));
-            ctx.start(
-                "card",
-                None,
-                Point::default(),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::default(),
-            );
+            ctx.start(DragStart::new("card", Point::default()).with_mode(DragMode::default()));
             ctx.enter(leaf_zone);
             ctx.update_pointer(Point::new(50.0, 40.0));
         });
@@ -1611,7 +1605,7 @@ mod tests {
     #[test]
     fn tree_target_spring_loaded_expand_zero_delay_and_css_sentinel() {
         use crate::core::hooks::use_rect_refresh_thunk;
-        use crate::core::{DndContext, DndProvider, DropEffect, Point, ZoneRegistry};
+        use crate::core::{DndContext, DndProvider, Point, ZoneRegistry};
         use std::cell::{Cell, RefCell};
         use std::rc::Rc;
 
@@ -1686,14 +1680,7 @@ mod tests {
             reg.set_rect(instant_zone, Rect::new(0.0, 0.0, 200.0, 100.0));
             reg.set_rect(delayed_zone, Rect::new(0.0, 100.0, 200.0, 100.0));
             reg.set_rect(table_zone, Rect::new(0.0, 200.0, 200.0, 100.0));
-            ctx.start(
-                "file",
-                None,
-                Point::default(),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::default(),
-            );
+            ctx.start(DragStart::new("file", Point::default()).with_mode(DragMode::default()));
             ctx.enter(instant_zone);
             ctx.update_pointer(Point::new(50.0, 10.0));
         });
@@ -1836,14 +1823,7 @@ mod tests {
 
         dom.in_runtime(|| {
             reg.set_rect(row_zone, Rect::new(10.0, 20.0, 200.0, 100.0));
-            ctx.start(
-                "item",
-                None,
-                Point::default(),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::default(),
-            );
+            ctx.start(DragStart::new("item", Point::default()).with_mode(DragMode::default()));
             ctx.enter(row_zone);
             // Local (18, 90) inside (10, 20, 200, 100): After band, floor(18 / 16) = 1.
             ctx.update_pointer(Point::new(28.0, 110.0));
@@ -1969,14 +1949,7 @@ mod tests {
             reg.set_rect(cycle_zone, Rect::new(0.0, 0.0, 200.0, 100.0));
             reg.set_rect(into_only_zone, Rect::new(0.0, 100.0, 200.0, 100.0));
             reg.set_rect(open_zone, Rect::new(0.0, 200.0, 200.0, 100.0));
-            ctx.start(
-                "dragged",
-                None,
-                Point::default(),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::default(),
-            );
+            ctx.start(DragStart::new("dragged", Point::default()).with_mode(DragMode::default()));
             let p = Point::new(50.0, 50.0);
             ctx.update_pointer(p);
             update_drag_hover(reg, &mut ctx, None, p, DropEffect::Move);
