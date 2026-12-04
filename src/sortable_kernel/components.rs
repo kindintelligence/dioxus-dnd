@@ -424,7 +424,8 @@ pub fn SortableGroup<K: SortableKey>(
     /// Optional multi-select state shared across one or more sortable groups.
     #[props(default)]
     selection: Option<Selection<K>>,
-    /// Opt-in live layout preview translating displaced non-dragged items mid-drag.
+    /// Opt-in live layout preview translating displaced non-dragged items mid-drag;
+    /// `SourcePreview::Slot` turns it on.
     #[props(default)]
     live_preview: bool,
     /// Transition duration for `live_preview` item shifts (defaults to `200ms`).
@@ -749,7 +750,8 @@ pub fn SortableCollection<K: SortableKey>(
     /// Optional multi-select state shared across one or more sortable groups.
     #[props(default)]
     selection: Option<Selection<K>>,
-    /// Opt-in live layout preview translating displaced non-dragged items mid-drag.
+    /// Opt-in live layout preview translating displaced non-dragged items mid-drag;
+    /// `SourcePreview::Slot` turns it on.
     #[props(default)]
     live_preview: bool,
     /// Transition duration for `live_preview` item shifts (defaults to `200ms`).

@@ -224,7 +224,7 @@ mod tests {
         let world = DEBUG_WORLD
             .with_borrow(|slot| *slot)
             .expect("window A created world");
-        let mut dom_b = TestDom::new(win_b_app).with_root_context(world);
+        let mut dom_b = TestDom::from(world.vdom(win_b_app));
         dom_b.rebuild_in_place();
 
         let windows = dom_a.in_runtime(|| world.windows());

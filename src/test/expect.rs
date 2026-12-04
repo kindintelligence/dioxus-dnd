@@ -40,3 +40,19 @@ pub fn expect_panic<R>(f: impl FnOnce() -> R) -> String {
         },
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::expect_panic;
+
+    #[test]
+    #[should_panic(expected = "expected a panic, but the call returned")]
+    fn a_call_that_returns_fails_the_test() {
+        let _ = expect_panic(|| 1);
+    }
+
+    #[test]
+    fn a_panic_comes_back_as_its_message() {
+        assert_eq!(expect_panic(|| panic!("gone {}", 7)), "gone 7");
+    }
+}

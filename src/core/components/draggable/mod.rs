@@ -392,7 +392,7 @@ pub fn Draggable<T: DndPayload>(
     /// Stable source identity. Auto-generated once per mounted draggable.
     #[props(default)]
     drag_id: Option<DragId>,
-    /// The zone this item currently lives in (reported in `DropOutcome::from`).
+    /// The zone this item currently lives in (reported in `DropOutcome::source`).
     #[props(default)]
     zone: Option<ZoneId>,
     /// Drop effect. Defaults to `Move`.

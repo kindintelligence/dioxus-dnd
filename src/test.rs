@@ -327,7 +327,7 @@ impl<T: DndPayload> DragSim<T> {
     }
 
     /// Begin a pointer drag, reporting `from` as the source zone
-    /// (arrives in `DropOutcome::from`).
+    /// (arrives in `DropOutcome::source`).
     pub fn pick_up_from(&mut self, dom: &VirtualDom, payload: T, from: Option<ZoneId>) {
         let mut dnd = self.dnd;
         let membership = self.membership;

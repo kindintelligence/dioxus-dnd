@@ -28,7 +28,7 @@ pub fn MailboxPage() -> Element {
                     ("item", "K, required", "Item key added to Selection<K> and dragged as Vec<K>."),
                     ("selection", "Selection<K>, required", "Shared selection handle from use_selection::<K>()."),
                     ("ordered", "Option<SelectionOrder<K>>", "Shared O(1) visual item order enabling Shift-click contiguous range selection."),
-                    ("zone", "Option<ZoneId>", "Source zone forwarded to DropOutcome::from."),
+                    ("zone", "Option<ZoneId>", "Source zone forwarded to DropOutcome::source."),
                     ("effect", "DropEffect = Move", "Base drop effect; modifiers override at release."),
                     ("as_tag", "ElementTag = Div", "Semantic HTML tag (e.g. ElementTag::Li or ElementTag::Tr) with zero wrapper divs."),
                     ("data-selected", "attribute", "Present while item is in selection."),

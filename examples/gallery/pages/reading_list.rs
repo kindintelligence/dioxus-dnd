@@ -29,7 +29,7 @@ pub fn ReadingListPage() -> Element {
                 title: "Draggable<T>",
                 rows: vec![
                     ("payload", "T, required", "Typed value delivered to the receiving zone."),
-                    ("zone", "Option<ZoneId>", "Source zone reported in DropOutcome::from."),
+                    ("zone", "Option<ZoneId>", "Source zone reported in DropOutcome::source."),
                     ("effect", "DropEffect = Move", "Base drop effect (Move, Copy, Link, None)."),
                     ("disabled", "bool = false", "Disables dragging and sets data-disabled."),
                     ("activation", "ActivationPolicy", "Drag startup policy (Surface/Handle/Manual and distance or delay)."),
