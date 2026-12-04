@@ -51,8 +51,8 @@ SortableProvider::<u32> {
         item_label: move |id| card_title(id),
         live_preview: true,
         selection,
-        accepts: move |p: SortablePayload<u32>| {
-            let incoming = p.dragged_items().into_iter().filter(|id| !in_col(DOING, *id)).count();
+        accepts: move |q: DropQuery<SortablePayload<u32>>| {
+            let incoming = q.payload.dragged_items().into_iter().filter(|id| !in_col(DOING, *id)).count();
             count(DOING) + incoming <= WIP
         },
         on_reorder: move |ev: ReorderEvent<u32>| {
@@ -256,7 +256,7 @@ fn SprintColumns(
                         live_preview,
                         selection,
                         on_reorder,
-                        accepts: move |p: SortablePayload<u32>| wip_gate(col, p),
+                        accepts: move |q: DropQuery<SortablePayload<u32>>| wip_gate(col, q.payload),
                         class: col_cls,
                         render: move |id: u32| {
                             let card = find_card(&board.read(), id);

@@ -122,11 +122,11 @@ candidates before invoking acceptance callbacks, making reentrant mutations safe
 
 ### `ZoneRecord<T>`
 
-`#[non_exhaustive]`; construct via `ZoneRecord::new(id, on_drop)` and set optional fields (rich
-query/effect/edge policy is set via `DropZone` props). Methods: `accepts_payload(&payload)` (true
-if `accepts` is `None`), `cached_rect()`, `mounted_handle()`. Fields: `id: ZoneId`,
-`parent: Option<ZoneId>` (enclosing zone), `label: Option<String>`,
-`on_drop: Callback<DropOutcome<T>>`, `accepts: Option<Callback<T, bool>>`, `priority: i32`
+`#[non_exhaustive]`; construct via `ZoneRecord::new(id, on_drop)` and set optional fields
+(effect/edge policy is set via `DropZone` props). Methods: `cached_rect()`, `mounted_handle()`.
+Fields: `id: ZoneId`, `parent: Option<ZoneId>` (enclosing zone), `label: Option<String>`,
+`on_drop: Callback<DropOutcome<T>>`, `accepts: Option<Callback<DropQuery<T>, bool>>` (`None`
+accepts every drag), `priority: i32`
 (collision tie-breaker, higher wins, default `0`), `mounted: Option<Rc<MountedData>>` (update via
 `set_mounted`), and `rect: Option<Rect>` (update via `set_rect_if_present`).
 

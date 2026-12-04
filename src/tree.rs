@@ -8,11 +8,12 @@ use std::time::Duration;
 
 use dioxus::prelude::*;
 
-use crate::core::components::CssAnimationTimer;
+use crate::core::components::{drop_query, CssAnimationTimer};
 use crate::core::hooks::is_zone_over;
 use crate::core::{
     try_use_rect_refresh, use_dnd, use_joined_window, use_parent_zone, use_zone_id,
-    use_zone_registry, Direction, DndPayload, DragMode, DropEffect, DropOutcome, ElementTag, Rect,
+    use_zone_registry, Direction, DndPayload, DragMode, DropEffect, DropOutcome, DropQuery,
+    ElementTag, Rect,
 };
 
 /// Identifies a tree node.
@@ -463,6 +464,9 @@ impl RowHeight {
     }
 }
 
+/// A row's `accepts` filter: the drag's query and the intent under test.
+type TreeAccepts<T> = Callback<(DropQuery<T>, DropIntent), bool>;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct TreeHoverState {
     intent: DropIntent,
@@ -473,7 +477,7 @@ struct TreeHoverProps<T: Clone + 'static> {
     row_height_bits: u64,
     depth: Option<usize>,
     indent_width_bits: Option<u64>,
-    accepts: Option<Callback<(T, DropIntent), bool>>,
+    accepts: Option<TreeAccepts<T>>,
 }
 
 impl<T: Clone + 'static> Copy for TreeHoverProps<T> {}
@@ -496,7 +500,7 @@ impl<T: Clone + 'static> TreeHoverProps<T> {
         row_height: f64,
         depth: Option<usize>,
         indent_width: Option<f64>,
-        accepts: Option<Callback<(T, DropIntent), bool>>,
+        accepts: Option<TreeAccepts<T>>,
     ) -> Self {
         Self {
             row_height_bits: row_height.to_bits(),
@@ -553,8 +557,8 @@ fn resolve_drop_intent<T: Clone + 'static>(
     y: f64,
     row_height: RowHeight,
     mode: DragMode,
-    payload: Option<T>,
-    accepts: Option<Callback<(T, DropIntent), bool>>,
+    query: Option<DropQuery<T>>,
+    accepts: Option<TreeAccepts<T>>,
 ) -> Option<DropIntent> {
     let height = row_height.px();
     // Unmeasured keyboard drops receive (0, 0) from keyboard_drop_points(None);
@@ -567,11 +571,11 @@ fn resolve_drop_intent<T: Clone + 'static>(
     let Some(cb) = accepts else {
         return Some(primary);
     };
-    let payload = payload?;
+    let query = query?;
     if primary != DropIntent::Into {
-        return cb.call((payload, primary)).then_some(primary);
+        return cb.call((query, primary)).then_some(primary);
     }
-    if cb.call((payload.clone(), DropIntent::Into)) {
+    if cb.call((query.clone(), DropIntent::Into)) {
         return Some(DropIntent::Into);
     }
     // If Into is rejected (e.g. leaf nodes), fall back to an accepted sibling
@@ -582,10 +586,23 @@ fn resolve_drop_intent<T: Clone + 'static>(
         } else {
             [DropIntent::After, DropIntent::Before]
         };
-    if cb.call((payload.clone(), first)) {
+    if cb.call((query.clone(), first)) {
         return Some(first);
     }
-    cb.call((payload, second)).then_some(second)
+    cb.call((query, second)).then_some(second)
+}
+
+/// The query a delivered drop was accepted with, rebuilt from its outcome so
+/// the drop-time intent check sees what the hover check saw. The row allows
+/// every effect, so the negotiated `effect` is the proposed one.
+fn outcome_query<T: Clone>(outcome: &DropOutcome<T>) -> DropQuery<T> {
+    DropQuery {
+        payload: outcome.payload.clone(),
+        source: outcome.from,
+        proposed_effect: outcome.effect,
+        mode: outcome.mode,
+        drag_id: outcome.drag_id,
+    }
 }
 
 /// Renderer-neutral spring-loaded folder timer using a zero-size CSS animation
@@ -638,9 +655,11 @@ pub fn TreeNodeTarget<T: DndPayload>(
     /// `expand_after` elapses.
     #[props(default)]
     on_expand: Option<EventHandler<NodeId>>,
-    /// Reject drops (typically: cycle prevention). Receives `(payload, intent)`.
+    /// Reject drops (typically: cycle prevention). Receives the drag's
+    /// [`DropQuery`] (payload, source zone, proposed effect, input mode, drag
+    /// id) and the [`DropIntent`] being tested.
     #[props(default)]
-    accepts: Option<Callback<(T, DropIntent), bool>>,
+    accepts: Option<Callback<(DropQuery<T>, DropIntent), bool>>,
     on_drop: EventHandler<TreeDropEvent<T>>,
     /// Announced to screen readers during keyboard navigation.
     #[props(default)]
@@ -672,7 +691,7 @@ pub fn TreeNodeTarget<T: DndPayload>(
     let parent = use_parent_zone();
     // Gate band checks to pointers inside this row; outside (e.g. sticky
     // recovery_radius) or non-pointer queries fall back to coarse acceptance.
-    let registered_accepts_query = use_callback(move |query: crate::core::DropQuery<T>| {
+    let registered_accepts = use_callback(move |query: DropQuery<T>| {
         let Some(cb) = accepts else {
             return true;
         };
@@ -681,30 +700,31 @@ pub fn TreeNodeTarget<T: DndPayload>(
                 let pointer = crate::core::hooks::zone_pointer_peek(&dnd, joined);
                 if r.contains(pointer) {
                     let resolved_height = RowHeight::from_rect(Some(r), row_height);
+                    let mode = query.mode;
                     return resolve_drop_intent(
                         pointer.y - r.y,
                         resolved_height,
-                        query.mode,
-                        Some(query.payload),
+                        mode,
+                        Some(query),
                         Some(cb),
                     )
                     .is_some();
                 }
             }
         }
-        cb.call((query.payload.clone(), DropIntent::Before))
-            || cb.call((query.payload.clone(), DropIntent::After))
-            || cb.call((query.payload, DropIntent::Into))
+        cb.call((query.clone(), DropIntent::Before))
+            || cb.call((query.clone(), DropIntent::After))
+            || cb.call((query, DropIntent::Into))
     });
     let registered_drop = use_callback(move |o: DropOutcome<T>| {
         let measured_rect = registry.cached_rect(zone_id);
         let resolved_height = RowHeight::from_rect(measured_rect, row_height);
-        let payload_for_accepts = accepts.is_some().then(|| o.payload.clone());
+        let query_for_accepts = accepts.is_some().then(|| outcome_query(&o));
         if let Some(intent) = resolve_drop_intent(
             o.element.y,
             resolved_height,
             o.mode,
-            payload_for_accepts,
+            query_for_accepts,
             accepts,
         ) {
             let target_depth = if o.mode.is_pointer() {
@@ -723,10 +743,6 @@ pub fn TreeNodeTarget<T: DndPayload>(
                 .call(TreeDropEvent::new(o.payload, node, intent).with_target_depth(target_depth));
         }
     });
-    let policy = crate::core::registry::ZonePolicy {
-        accepts_query: accepts.is_some().then_some(registered_accepts_query),
-        ..Default::default()
-    };
     let registration = crate::core::hooks::use_registered_zone_args(
         registry,
         crate::core::hooks::RegisteredZoneArgs {
@@ -735,8 +751,8 @@ pub fn TreeNodeTarget<T: DndPayload>(
             label,
             priority,
             on_drop: registered_drop,
-            accepts: None,
-            policy,
+            accepts: accepts.is_some().then_some(registered_accepts),
+            policy: crate::core::registry::ZonePolicy::default(),
         },
     );
 
@@ -746,7 +762,8 @@ pub fn TreeNodeTarget<T: DndPayload>(
             return None;
         }
         let mode = dnd.mode();
-        if dnd.proposed_effect() == DropEffect::None || !mode.is_pointer() {
+        let proposed = dnd.proposed_effect();
+        if proposed == DropEffect::None || !mode.is_pointer() {
             return None;
         }
         let r = registry.cached_rect(zone_id)?;
@@ -760,7 +777,7 @@ pub fn TreeNodeTarget<T: DndPayload>(
                     pointer.y - r.y,
                     resolved_height,
                     mode,
-                    Some(payload),
+                    Some(drop_query(&dnd, payload, proposed)),
                     Some(cb),
                 )?
             }
@@ -859,7 +876,8 @@ pub fn TreeNodeTarget<T: DndPayload>(
             return false;
         }
         let mode = dnd.mode_peek();
-        if dnd.proposed_effect_peek() == DropEffect::None || !mode.is_pointer() {
+        let proposed = dnd.proposed_effect_peek();
+        if proposed == DropEffect::None || !mode.is_pointer() {
             return false;
         }
         let Some(r) = registry.cached_rect(zone_id) else {
@@ -876,7 +894,7 @@ pub fn TreeNodeTarget<T: DndPayload>(
                     pointer.y - r.y,
                     resolved_height,
                     mode,
-                    Some(payload),
+                    Some(drop_query(&dnd, payload, proposed)),
                     Some(cb),
                 )
             }
@@ -1092,7 +1110,7 @@ mod tests {
                 DndProvider::<&'static str> {
                     TreeNodeTarget::<&'static str> {
                         node: NodeId(42),
-                        accepts: move |(_, intent): (&'static str, DropIntent)| {
+                        accepts: move |(_, intent): (DropQuery<&'static str>, DropIntent)| {
                             intent != DropIntent::Into
                         },
                         on_drop: move |ev| DROPS.with_borrow_mut(|d| d.push(ev)),
@@ -1100,7 +1118,7 @@ mod tests {
                     }
                     TreeNodeTarget::<&'static str> {
                         node: NodeId(43),
-                        accepts: move |(_, intent): (&'static str, DropIntent)| {
+                        accepts: move |(_, intent): (DropQuery<&'static str>, DropIntent)| {
                             intent == DropIntent::Before
                         },
                         on_drop: move |ev| DROPS.with_borrow_mut(|d| d.push(ev)),
@@ -1108,7 +1126,7 @@ mod tests {
                     }
                     TreeNodeTarget::<&'static str> {
                         node: NodeId(44),
-                        accepts: move |(_, intent): (&'static str, DropIntent)| {
+                        accepts: move |(_, intent): (DropQuery<&'static str>, DropIntent)| {
                             intent == DropIntent::Into
                         },
                         on_drop: move |ev| DROPS.with_borrow_mut(|d| d.push(ev)),
@@ -1908,14 +1926,14 @@ mod tests {
                         node: NodeId(10),
                         id: "cycle-row",
                         "data-rejected": "fake",
-                        accepts: move |_: (&'static str, DropIntent)| false,
+                        accepts: move |_: (DropQuery<&'static str>, DropIntent)| false,
                         on_drop: move |_| {},
                         "cycle"
                     }
                     TreeNodeTarget::<&'static str> {
                         node: NodeId(20),
                         id: "into-only-row",
-                        accepts: move |(_, intent): (&'static str, DropIntent)| {
+                        accepts: move |(_, intent): (DropQuery<&'static str>, DropIntent)| {
                             intent == DropIntent::Into
                         },
                         on_drop: move |_| {},

@@ -56,8 +56,8 @@ fn Board() -> Element {
                     id: col,
                     label: name,
                     on_reorder,
-                    accepts: move |p: SortablePayload<u32>| {
-                        col != DOING || p.group == DOING || count(DOING) < WIP
+                    accepts: move |q: DropQuery<SortablePayload<u32>>| {
+                        col != DOING || q.payload.group == DOING || count(DOING) < WIP
                     },
                     for (pos, task) in board.read().get(&col).cloned().unwrap_or_default().into_iter().enumerate() {
                         SortableItem::<u32> {
@@ -78,7 +78,8 @@ fn Board() -> Element {
 ## WIP limits and gap insertion lines
 
 - **Inherited `accepts`:** A group's `accepts` callback gates both empty-group appends and every
-  nested `SortableItem`. Include `p.group == col` so full columns still allow internal reordering.
+  nested `SortableItem`. It receives a `DropQuery<SortablePayload<K>>`; include
+  `q.payload.group == col` so full columns still allow internal reordering.
 - **Zero-reflow gap indicators:** Style `[data-sortable-item][data-edge="top"]::before` and
   `[data-sortable-item][data-edge="bottom"]::after` with `position: absolute; z-index: 20;` inside
   the gap between cards, and suppress lines on the active card with `:not([data-dragging])`.

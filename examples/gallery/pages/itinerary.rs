@@ -58,7 +58,7 @@ fn StopItem(stop: Card, index: usize, on_land: EventHandler<(Card, usize)>) -> E
         .with_id(zone_id)
         .with_label(stop.title.clone())
         .with_edge(EdgeSet::Vertical)
-        .with_accepts(use_callback(move |c: Card| c.id != self_id)),
+        .with_accepts(use_callback(move |q: DropQuery<Card>| q.payload.id != self_id)),
     );
     let drag = use_draggable_attrs(
         DraggableOptions::new(stop.clone())
@@ -92,7 +92,7 @@ fn StopItem(stop: Card, index: usize, on_land: EventHandler<(Card, usize)>) -> E
         };
         on_land.call((o.payload, at));
     });
-    let accepts = use_callback(move |c: Card| c.id != self_id);
+    let accepts = use_callback(move |q: DropQuery<Card>| q.payload.id != self_id);
 
     let zone = use_drop_zone_attrs(
         DropZoneOptions::new(on_drop)

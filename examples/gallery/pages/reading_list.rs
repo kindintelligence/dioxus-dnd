@@ -41,7 +41,7 @@ pub fn ReadingListPage() -> Element {
                 title: "DropZone<T> & DragOverlay<T>",
                 rows: vec![
                     ("on_drop", "EventHandler<DropOutcome<T>>", "Invoked when an accepted payload drops here."),
-                    ("accepts", "Option<Callback<T, bool>>", "Predicate controlling zone eligibility and highlights (sets data-rejected on refusals)."),
+                    ("accepts", "Option<Callback<DropQuery<T>, bool>>", "Predicate over payload, source zone, effect, input mode, and drag id controlling zone eligibility and highlights (sets data-rejected on refusals)."),
                     ("render / render_snapshot", "Callback<T | DragSnapshot<T>, Element>", "Renders the DragOverlay ghost directly from the active payload without a child hook."),
                     ("settle", "Option<SettleConfig>", "Glides DragOverlay into the landing slot on pointer drop."),
                     ("match_source", "bool = false", "Sizes DragOverlay to the grabbed element's exact rect."),

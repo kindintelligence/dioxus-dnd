@@ -436,6 +436,7 @@ mod tests {
         DropOutcome {
             payload,
             from,
+            drag_id: None,
             to,
             effect,
             mode: DragMode::default(),

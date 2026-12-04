@@ -120,8 +120,8 @@ mod tests {
 
     use super::*;
     use crate::core::{
-        use_dnd_world, DndProvider, DndWorld, DragMode, DropEffect, DropOutcome, DropZone,
-        GlobalPoint, Point, Rect, ScaleFactor, Size, ZoneId,
+        use_dnd_world, DndProvider, DndWorld, DragMode, DropEffect, DropOutcome, DropQuery,
+        DropZone, GlobalPoint, Point, Rect, ScaleFactor, Size, ZoneId,
     };
     use crate::test::harness::TestDom;
     use crate::test::{drag_sim, DragSimProbe};
@@ -163,7 +163,7 @@ mod tests {
                     DropZone::<u32> {
                         id: ZoneId::new(71),
                         label: "Rejector",
-                        accepts: move |_: u32| false,
+                        accepts: move |_: DropQuery<u32>| false,
                         on_drop: move |_: DropOutcome<u32>| {},
                         "z"
                     }

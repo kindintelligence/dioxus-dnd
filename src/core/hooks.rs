@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use dioxus::html::MountedData;
 use dioxus::prelude::*;
 
-use super::components::update_drag_hover;
+use super::components::{drop_query, update_drag_hover};
+use super::effects::DropQuery;
 use super::registry::{
     RectRefresh, RefreshThunkId, ZonePolicy, ZoneRecord, ZoneRegistration, ZoneRegistry,
 };
@@ -333,8 +334,8 @@ pub(crate) struct RegisteredZoneArgs<T: Clone + 'static> {
     pub(crate) label: Option<String>,
     pub(crate) priority: i32,
     pub(crate) on_drop: Callback<DropOutcome<T>>,
-    pub(crate) accepts: Option<Callback<T, bool>>,
-    pub(crate) policy: ZonePolicy<T>,
+    pub(crate) accepts: Option<Callback<DropQuery<T>, bool>>,
+    pub(crate) policy: ZonePolicy,
 }
 
 /// Register a zone in `registry`, unregister on unmount, and keep `zone_id`,
@@ -358,7 +359,7 @@ pub(crate) fn use_registered_zone_args<T: Clone + PartialEq + 'static>(
         record.label = label.clone();
         record.accepts = accepts;
         record.priority = priority;
-        CopyValue::new(registry.register_with_policy(record, policy.clone()))
+        CopyValue::new(registry.register_with_policy(record, policy))
     });
     use_drop(move || {
         if let Some(reg) = current_reg.try_read().while_alive() {
@@ -596,7 +597,7 @@ pub fn use_bridge_world_with_priority<T: DndPayload>(
     zone_id: ZoneId,
     parent: Option<ZoneId>,
     label: Option<String>,
-    accepts: Option<Callback<T, bool>>,
+    accepts: Option<Callback<DropQuery<T>, bool>>,
     on_drop: EventHandler<DropOutcome<T>>,
     geometry: BridgeGeometry,
     priority: i32,
@@ -607,10 +608,8 @@ pub fn use_bridge_world_with_priority<T: DndPayload>(
     let on_drop = use_callback(move |outcome| on_drop.call(outcome));
     // Stable callback slot refreshed each render so delivery and styling see the
     // current `accepts` without a post-render registry sync pass.
-    let registered_accepts = use_callback(move |payload| {
-        accepts
-            .map(|callback| callback.call(payload))
-            .unwrap_or(true)
+    let registered_accepts = use_callback(move |query: DropQuery<T>| {
+        accepts.is_none_or(|callback| callback.call(query))
     });
     let has_accepts = accepts.is_some();
     let registrations = use_hook(|| {
@@ -689,12 +688,16 @@ pub fn use_bridge_world_with_priority<T: DndPayload>(
     });
 
     let dragging = dnd.dragging();
-    let acceptable = dragging
-        && dnd.proposed_effect() != DropEffect::None
-        && match accepts {
-            Some(cb) => dnd.payload().is_some_and(|p| cb.call(p)),
-            None => dnd.has_payload(),
-        };
+    let acceptable = dragging && {
+        let proposed = dnd.proposed_effect();
+        proposed != DropEffect::None
+            && match accepts {
+                Some(cb) => dnd
+                    .payload()
+                    .is_some_and(|p| cb.call(drop_query(&dnd, p, proposed))),
+                None => dnd.has_payload(),
+            }
+    };
     // Memoize hover and rejection so hovering unrelated zones does not re-render this bridge.
     let is_over_memo = use_memo(use_reactive!(|(acceptable, zone_id)| {
         acceptable && is_zone_over(&dnd, joined, zone_id)
@@ -720,7 +723,7 @@ pub fn use_bridge_world<T: DndPayload>(
     zone_id: ZoneId,
     parent: Option<ZoneId>,
     label: Option<String>,
-    accepts: Option<Callback<T, bool>>,
+    accepts: Option<Callback<DropQuery<T>, bool>>,
     on_drop: EventHandler<DropOutcome<T>>,
     geometry: BridgeGeometry,
 ) -> BridgeWorld {

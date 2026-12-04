@@ -92,18 +92,14 @@ impl<T: Clone + 'static, F: FnMut() -> Option<DropQuery<T>>> QuerySource<'_, T, 
         }
     }
 
-    fn accepts(
-        &mut self,
-        accepts: Option<Callback<T, bool>>,
-        accepts_query: Option<Callback<DropQuery<T>, bool>>,
-    ) -> bool {
-        if accepts.is_none() && accepts_query.is_none() {
+    fn accepts(&mut self, accepts: Option<Callback<DropQuery<T>, bool>>) -> bool {
+        if accepts.is_none() {
             return true;
         }
         let Some(query) = self.get() else {
             return false;
         };
-        accepts_drop_query(accepts, accepts_query, query)
+        accepts_drop_query(accepts, query)
     }
 }
 
@@ -157,8 +153,7 @@ enum ContainingZone<T: Clone + 'static> {
         priority: i32,
         order: usize,
         effect: DropEffect,
-        accepts: Option<Callback<T, bool>>,
-        accepts_query: Option<Callback<DropQuery<T>, bool>>,
+        accepts: Option<Callback<DropQuery<T>, bool>>,
     },
 }
 
@@ -211,8 +206,7 @@ struct BuiltInCandidate<T: Clone + 'static> {
     id: ZoneId,
     rank: BuiltInRankKey,
     effect: DropEffect,
-    accepts: Option<Callback<T, bool>>,
-    accepts_query: Option<Callback<DropQuery<T>, bool>>,
+    accepts: Option<Callback<DropQuery<T>, bool>>,
 }
 
 impl<T: Clone + 'static> Copy for BuiltInCandidate<T> {}
@@ -225,8 +219,7 @@ impl<T: Clone + 'static> Clone for BuiltInCandidate<T> {
 struct RejectCheckCandidate<T: Clone + 'static> {
     id: ZoneId,
     allowed_effects: DropEffects,
-    accepts: Option<Callback<T, bool>>,
-    accepts_query: Option<Callback<DropQuery<T>, bool>>,
+    accepts: Option<Callback<DropQuery<T>, bool>>,
 }
 
 impl<T: Clone + 'static> Copy for RejectCheckCandidate<T> {}
@@ -239,8 +232,7 @@ impl<T: Clone + 'static> Clone for RejectCheckCandidate<T> {
 struct CustomCandidate<T: Clone + 'static> {
     zone: ZoneCandidate,
     effect: DropEffect,
-    accepts: Option<Callback<T, bool>>,
-    accepts_query: Option<Callback<DropQuery<T>, bool>>,
+    accepts: Option<Callback<DropQuery<T>, bool>>,
 }
 
 impl<T: Clone + 'static> Copy for CustomCandidate<T> {}
@@ -344,9 +336,8 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
                     rank,
                     effect,
                     accepts: zone.record.accepts,
-                    accepts_query: zone.policy.accepts_query,
                 };
-                if candidate.accepts.is_none() && candidate.accepts_query.is_none() {
+                if candidate.accepts.is_none() {
                     best_unconditional = Some(candidate);
                 } else {
                     candidates.push(candidate);
@@ -368,7 +359,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
             candidates.sort_by(|a, b| a.rank.cmp_rank(b.rank));
         }
         for candidate in candidates {
-            if candidate.accepts.is_none() && candidate.accepts_query.is_none() {
+            if candidate.accepts.is_none() {
                 return Some(ZoneHit {
                     zone: candidate.id,
                     effect: candidate.effect,
@@ -386,7 +377,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
                 }
                 continue;
             }
-            let accepted = query.accepts(candidate.accepts, candidate.accepts_query);
+            let accepted = query.accepts(candidate.accepts);
             if let Some(cache) = evaluated.as_deref_mut() {
                 cache.insert(candidate.id, accepted);
             }
@@ -516,7 +507,6 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
                             .with_priority(zone.record.priority),
                         effect,
                         accepts: zone.record.accepts,
-                        accepts_query: zone.policy.accepts_query,
                     })
                 })
                 .collect()
@@ -524,7 +514,13 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
         let mut accepted = Vec::with_capacity(raw.len());
         let mut candidates = Vec::with_capacity(raw.len());
         for candidate in raw {
-            let ok = query.accepts(candidate.accepts, candidate.accepts_query);
+            let seen = evaluated
+                .as_deref()
+                .and_then(|cache| cache.get(candidate.zone.id));
+            let ok = match seen {
+                Some(ok) => ok,
+                None => query.accepts(candidate.accepts),
+            };
             if let Some(cache) = evaluated.as_deref_mut() {
                 cache.insert(candidate.zone.id, ok);
             }
@@ -621,7 +617,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
     }
 
     /// Zones whose cached rect contains `point` that reject `query` (by
-    /// `accepts`, `accepts_query`, `allowed_effects`, or `DropEffect::None`).
+    /// `accepts`, `allowed_effects`, or `DropEffect::None`).
     /// Never invokes callbacks on zones whose cached rect does not contain `point`.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn rejected_under(&self, query: &DropQuery<T>, point: Point) -> Vec<ZoneId> {
@@ -656,7 +652,6 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
                         id: zone.record.id,
                         allowed_effects: zone.policy.allowed_effects,
                         accepts: zone.record.accepts,
-                        accepts_query: zone.policy.accepts_query,
                     })
                 })
                 .collect()
@@ -675,7 +670,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
                 rejected.push(candidate.id);
                 continue;
             }
-            if !query.accepts(candidate.accepts, candidate.accepts_query) {
+            if !query.accepts(candidate.accepts) {
                 rejected.push(candidate.id);
             }
         }
@@ -713,9 +708,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
                 }
                 match zone.policy.allowed_effects.negotiate(proposed) {
                     None => containing.push(ContainingZone::EffectRejected(zone.record.id)),
-                    Some(effect)
-                        if zone.record.accepts.is_none() && zone.policy.accepts_query.is_none() =>
-                    {
+                    Some(effect) if zone.record.accepts.is_none() => {
                         let rank = (zone.record.priority, order);
                         if best_unconditional.is_none_or(|(_, _, best_rank)| rank > best_rank) {
                             best_unconditional = Some((zone.record.id, effect, rank));
@@ -727,7 +720,6 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
                         order,
                         effect,
                         accepts: zone.record.accepts,
-                        accepts_query: zone.policy.accepts_query,
                     }),
                 }
             }
@@ -767,9 +759,8 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
                 order,
                 effect,
                 accepts,
-                accepts_query,
             } => {
-                if query.accepts(accepts, accepts_query) {
+                if query.accepts(accepts) {
                     let rank = (priority, order);
                     if best_hit.is_none_or(|(_, _, best_rank)| rank > best_rank) {
                         best_hit = Some((id, effect, rank));
@@ -886,15 +877,15 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
     ) -> Option<ZoneHit> {
         let current = current?;
         let proposed = query.proposed();
-        let (effect, accepts, accepts_q) = {
-            let storage = self.entries.try_peek().ok()?;
+        let (effect, accepts) = {
+            let storage = self.entries.try_peek().while_alive()?;
             let entry = storage.get(current)?;
             let rect = entry.record.cached_rect()?;
             point_rect_distance_within(point, rect, recovery_radius)?;
             let effect = entry.policy.allowed_effects.negotiate(proposed)?;
-            (effect, entry.record.accepts, entry.policy.accepts_query)
+            (effect, entry.record.accepts)
         };
-        if accepts.is_none() && accepts_q.is_none() {
+        if accepts.is_none() {
             return Some(ZoneHit {
                 zone: current,
                 effect,
@@ -906,7 +897,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
                 effect,
             });
         }
-        let accepted = query.accepts(accepts, accepts_q);
+        let accepted = query.accepts(accepts);
         if let Some(cache) = evaluated {
             cache.insert(current, accepted);
         }

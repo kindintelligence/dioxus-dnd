@@ -170,7 +170,7 @@ fn nav() -> Vec<(&'static str, Vec<NavItem>)> {
                 },
                 NavItem {
                     title: "Shift roster",
-                    primitive: "accepts_query",
+                    primitive: "DropZone · accepts",
                     blurb: "Seven-day shift calendar with copy-from-bench staffing, move/Alt-copy rescheduling, capacity caps, and snapshot ghosts.",
                     route: Route::RosterPage {},
                 },

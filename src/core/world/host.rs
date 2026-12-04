@@ -334,7 +334,7 @@ mod tests {
                     DropZone::<u32> {
                         id: COPY_ZONE,
                         allowed_effects: DropEffects::COPY,
-                        accepts_query: move |q: DropQuery<u32>| {
+                        accepts: move |q: DropQuery<u32>| {
                             q.proposed_effect == DropEffect::Copy
                         },
                         on_drop: move |_| {},

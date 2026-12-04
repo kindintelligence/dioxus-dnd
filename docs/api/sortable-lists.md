@@ -68,7 +68,7 @@ fn SortableBoard() -> Element {
 | `item_label` | `Option<Callback<K, String>>` | `None` | Optional per-item screen-reader and `DragSim::place_by_label` label. |
 | `strategy` | `SortStrategy` | `LinearVertical` | `LinearVertical`, `LinearHorizontal`, `GridInsert`, or `GridSwap`. |
 | `activation` | `Option<ActivationPolicy>` | core default | Forwarded to each item's `Draggable`. |
-| `accepts` | `Option<Callback<SortablePayload<K>, bool>>` | `None` | Optional filter gating drops on the group and all nested `SortableItem`s (e.g. WIP limits; include `p.group == col` so full columns still reorder internally). |
+| `accepts` | `Option<Callback<DropQuery<SortablePayload<K>>, bool>>` | `None` | Optional filter gating drops on the group and all nested `SortableItem`s (e.g. WIP limits; include `q.payload.group == col` so full columns still reorder internally). |
 | `priority` | `i32` | `0` | Collision priority for overlapping or competing groups (higher wins); inherited by every nested `SortableItem`. |
 | `selection` | `Option<Selection<K>>` | `None` | Optional shared multi-select state enabling click/Shift-click selection, batch drags, and `SelectionCount<K>` inside `SortableOverlay<K>`. |
 | `live_preview` | `bool` | `false` | Opt-in live layout preview translating displaced non-dragged items mid-drag. |

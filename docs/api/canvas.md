@@ -58,8 +58,7 @@ forwarding arbitrary attributes.
 | `viewport` | `Option<CanvasViewport>` | `None` | Pan/zoom viewport; reports drops in world units and applies `snap`/`bounds` in world units. |
 | `keyboard` | `CanvasKeyboardPlacement` | `Center` | Pointer placement policy for keyboard drops. |
 | `label` | `Option<String>` | `None` | Screen-reader label for keyboard drags; synced on change. |
-| `accepts` | `Option<Callback<T, bool>>` | `None` | Return `false` to reject a payload (suppresses highlight and drop). |
-| `accepts_query` | `Option<Callback<DropQuery<T>, bool>>` | `None` | Rich acceptance predicate with source, effect, input mode, pointer kind, and drag id. |
+| `accepts` | `Option<Callback<DropQuery<T>, bool>>` | `None` | Return `false` to reject a drag (suppresses highlight and drop); sees payload, source zone, proposed effect, input mode (with pointer kind), and drag id. |
 | `allowed_effects` | `DropEffects` | `DropEffects::ALL` | Effects this canvas zone accepts. |
 | `priority` | `i32` | `0` | Collision priority for overlapping or competing zones (higher wins). |
 | `as_tag` | `ElementTag` | `Div` | Semantic HTML element rendered for the wrapper. |

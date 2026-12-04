@@ -231,13 +231,11 @@ pub fn CanvasDropZone<T: DndPayload>(
     /// Announced to screen readers when a keyboard drag targets the canvas.
     #[props(default)]
     label: Option<String>,
-    /// Return `false` to reject a payload (suppresses highlight and drop).
+    /// Return `false` to reject a drag (suppresses highlight and drop). The
+    /// [`DropQuery`] carries the payload, source zone, proposed effect, input
+    /// mode, and drag id.
     #[props(default)]
-    accepts: Option<Callback<T, bool>>,
-    /// Rich acceptance predicate with source, effect, input mode, pointer
-    /// kind, and drag identity.
-    #[props(default)]
-    accepts_query: Option<Callback<DropQuery<T>, bool>>,
+    accepts: Option<Callback<DropQuery<T>, bool>>,
     /// Effects this canvas zone supports. Defaults to `DropEffects::ALL`.
     #[props(default = DropEffects::ALL)]
     allowed_effects: DropEffects,
@@ -256,7 +254,6 @@ pub fn CanvasDropZone<T: DndPayload>(
             id,
             label,
             accepts,
-            accepts_query,
             allowed_effects,
             priority,
             as_tag,
@@ -525,19 +522,14 @@ mod tests {
         }
 
         fn app(props: ShortCircuitProps) -> Element {
-            let calls_a = props.calls.clone();
-            let calls_b = props.calls.clone();
+            let calls = props.calls.clone();
             rsx! {
                 DndProvider::<u8> {
                     CanvasDropZone::<u8> {
                         id: ZoneId::new(600),
                         allowed_effects: DropEffects::EMPTY,
-                        accepts: move |_: u8| {
-                            calls_a.set(calls_a.get() + 1);
-                            true
-                        },
-                        accepts_query: move |_: DropQuery<u8>| {
-                            calls_b.set(calls_b.get() + 1);
+                        accepts: move |_: DropQuery<u8>| {
+                            calls.set(calls.get() + 1);
                             true
                         },
                         on_drop: move |_| {},
@@ -571,7 +563,7 @@ mod tests {
         assert_eq!(
             calls.get(),
             0,
-            "disallowed effect must skip accepts and accepts_query callbacks"
+            "disallowed effect must skip the accepts callback"
         );
     }
 }

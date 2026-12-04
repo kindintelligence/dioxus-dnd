@@ -841,6 +841,9 @@ pub struct DropOutcome<T> {
     pub payload: T,
     /// The zone the drag originated from, if the `Draggable` declared one.
     pub from: Option<ZoneId>,
+    /// The drag's identity, as the zone's `accepts` filter saw it in
+    /// [`DropQuery::drag_id`](crate::core::DropQuery::drag_id).
+    pub drag_id: Option<DragId>,
     /// The zone that received the drop.
     pub to: ZoneId,
     /// The resolved effect: the drag's base effect with any modifier keys
@@ -866,6 +869,7 @@ impl<T> DropOutcome<T> {
         Self {
             payload,
             from: None,
+            drag_id: None,
             to,
             effect: DropEffect::Move,
             mode: DragMode::Pointer(PointerKind::Mouse),
@@ -879,6 +883,12 @@ impl<T> DropOutcome<T> {
     #[must_use]
     pub const fn with_from(mut self, from: Option<ZoneId>) -> Self {
         self.from = from;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_drag_id(mut self, drag_id: Option<DragId>) -> Self {
+        self.drag_id = drag_id;
         self
     }
 

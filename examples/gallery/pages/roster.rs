@@ -1,4 +1,4 @@
-//! Shift roster: 7-day weekly calendar built with DndProvider, DropZone::accepts_query,
+//! Shift roster: 7-day weekly calendar built with DndProvider, DropZone::accepts,
 //! DropEffect::Copy (bench assign) vs DropEffect::Move (reschedule / Alt-copy),
 //! DragOverlay::render_snapshot + SettleSlot, segmented overtime progress bars, and live
 //! rejection diagnostics.
@@ -15,7 +15,7 @@ pub fn RosterPage() -> Element {
     rsx! {
         ComponentHeader {
             title: "Shift roster",
-            primitive: "DropZone · accepts_query · render_snapshot",
+            primitive: "DropZone · accepts · render_snapshot",
             summary: "Seven-day Morning, Evening, and On Call shift calendar with segmented overtime progress bars, copy-from-bench staffing, move/Alt-copy rescheduling, and snapshot settle ghosts.",
         }
         DemoFrame {
@@ -28,7 +28,7 @@ pub fn RosterPage() -> Element {
             PropsTable {
                 title: "Roster Calendar Primitives",
                 rows: vec![
-                    ("DropZone { accepts_query }", "Callback<DropQuery<T>, bool>", "Inspects payload, source zone (source), and proposed_effect to enforce slot capacity, duplicate, and weekly-hour caps."),
+                    ("DropZone { accepts }", "Callback<DropQuery<T>, bool>", "Inspects payload, source zone (source), and proposed_effect to enforce slot capacity, duplicate, and weekly-hour caps."),
                     ("Draggable { effect: Copy / Move }", "DropEffect", "Bench staff copy onto multiple days while scheduled shifts move between slots (Alt/Option upgrades Move to Copy)."),
                     ("DropZone { allowed_effects }", "DropEffects", "Calendar cells accept MOVE | COPY; the Team unassign zone accepts MOVE only when query.source.is_some()."),
                     ("DragOverlay { render_snapshot, settle }", "Callback<DragSnapshot<T>, Element>", "Reads live snapshot.effect to display a Move or Copy badge on the floating ghost while settling into SettleSlot."),
@@ -57,12 +57,12 @@ DndProvider::<RosterDrag> {
         StaffCard { person, shifts: staff_shifts(person.id) }
     }
 
-    // Each of the 7 days x 3 shifts (Morning, Evening, On Call) enforces rules via accepts_query.
+    // Each of the 7 days x 3 shifts (Morning, Evening, On Call) enforces rules via accepts.
     DropZone::<RosterDrag> {
         id: slot.zone_id(),
         label: slot.label(),
         allowed_effects: DropEffects::MOVE | DropEffects::COPY,
-        accepts_query: move |q: DropQuery<RosterDrag>| can_assign(&roster.read(), slot, &q),
+        accepts: move |q: DropQuery<RosterDrag>| can_assign(&roster.read(), slot, &q),
         on_drop: move |o: DropOutcome<RosterDrag>| assign_shift(&mut roster.write(), slot, o),
         for entry in slot_entries(slot) {
             SettleSlot::<RosterDrag> {
@@ -565,7 +565,7 @@ fn RosterDemo() -> Element {
                         id: BENCH_ZONE,
                         label: "Team bench (unassign)",
                         allowed_effects: DropEffects::MOVE,
-                        accepts_query: move |q: DropQuery<RosterDrag>| q.source.is_some(),
+                        accepts: move |q: DropQuery<RosterDrag>| q.source.is_some(),
                         on_drop: move |o: DropOutcome<RosterDrag>| {
                             if let (Some(from_zone), Some(entry_id)) = (o.from, o.payload.assignment_id) {
                                 if let Some(slot) = RosterSlot::from_zone(from_zone) {
@@ -823,7 +823,7 @@ fn RosterCalendar(
                                             id: zone_id,
                                             label: slot.label(),
                                             allowed_effects: DropEffects::MOVE | DropEffects::COPY,
-                                            accepts_query: move |q: DropQuery<RosterDrag>| {
+                                            accepts: move |q: DropQuery<RosterDrag>| {
                                                 slot_rejection(
                                                     &roster.read(),
                                                     slot,

@@ -95,11 +95,9 @@ pub struct DropZoneOptions<T: DndPayload> {
     pub id: Option<ZoneId>,
     /// Human label for screen-reader announcements ("Over {label}").
     pub label: Option<String>,
-    /// Return `false` to reject a payload (suppresses highlight and drop).
-    pub accepts: Option<Callback<T, bool>>,
-    /// Rich acceptance predicate with source, effect, input mode, pointer kind,
-    /// and drag identity.
-    pub accepts_query: Option<Callback<DropQuery<T>, bool>>,
+    /// Return `false` to reject a drag (suppresses highlight and drop). Sees
+    /// the payload, source zone, proposed effect, input mode, and drag id.
+    pub accepts: Option<Callback<DropQuery<T>, bool>>,
     /// Effects this zone supports. Defaults to `DropEffects::ALL`.
     pub allowed_effects: DropEffects,
     /// Nearest-edge tracking for `data-edge` during pointer hover and
@@ -117,7 +115,6 @@ impl<T: DndPayload> Clone for DropZoneOptions<T> {
             id: self.id,
             label: self.label.clone(),
             accepts: self.accepts,
-            accepts_query: self.accepts_query,
             allowed_effects: self.allowed_effects,
             edge: self.edge,
             priority: self.priority,
@@ -131,7 +128,6 @@ impl<T: DndPayload> PartialEq for DropZoneOptions<T> {
         self.id == other.id
             && self.label == other.label
             && self.accepts == other.accepts
-            && self.accepts_query == other.accepts_query
             && self.allowed_effects == other.allowed_effects
             && self.edge == other.edge
             && self.priority == other.priority
@@ -145,7 +141,6 @@ impl<T: DndPayload> fmt::Debug for DropZoneOptions<T> {
             .field("id", &self.id)
             .field("label", &self.label)
             .field("has_accepts", &self.accepts.is_some())
-            .field("has_accepts_query", &self.accepts_query.is_some())
             .field("allowed_effects", &self.allowed_effects)
             .field("edge", &self.edge)
             .field("priority", &self.priority)
@@ -161,7 +156,6 @@ impl<T: DndPayload> DropZoneOptions<T> {
             id: None,
             label: None,
             accepts: None,
-            accepts_query: None,
             allowed_effects: DropEffects::default(),
             edge: None,
             priority: 0,
@@ -182,17 +176,11 @@ impl<T: DndPayload> DropZoneOptions<T> {
     }
 
     #[must_use]
-    pub fn with_accepts(mut self, accepts: impl Into<Option<Callback<T, bool>>>) -> Self {
-        self.accepts = accepts.into();
-        self
-    }
-
-    #[must_use]
-    pub fn with_accepts_query(
+    pub fn with_accepts(
         mut self,
-        accepts_query: impl Into<Option<Callback<DropQuery<T>, bool>>>,
+        accepts: impl Into<Option<Callback<DropQuery<T>, bool>>>,
     ) -> Self {
-        self.accepts_query = accepts_query.into();
+        self.accepts = accepts.into();
         self
     }
 
@@ -322,7 +310,6 @@ fn use_drop_zone_attrs_with_parent<T: DndPayload>(
         id: _,
         label,
         accepts,
-        accepts_query,
         allowed_effects,
         edge,
         priority,
@@ -334,14 +321,8 @@ fn use_drop_zone_attrs_with_parent<T: DndPayload>(
     // churn yet `None` remains `None` for zero-clone unconditional zones.
     let mut accepts_slot = use_hook(|| CopyValue::new(accepts));
     accepts_slot.set(accepts);
-    let mut accepts_query_slot = use_hook(|| CopyValue::new(accepts_query));
-    accepts_query_slot.set(accepts_query);
-    let stable_accepts = use_callback(move |payload: T| {
-        let cb = accepts_slot.try_read().ok().and_then(|slot| *slot);
-        cb.is_none_or(|cb| cb.call(payload))
-    });
-    let stable_accepts_query = use_callback(move |query: DropQuery<T>| {
-        let cb = accepts_query_slot.try_read().ok().and_then(|slot| *slot);
+    let stable_accepts = use_callback(move |query: DropQuery<T>| {
+        let cb = accepts_slot.try_read().while_alive().and_then(|slot| *slot);
         cb.is_none_or(|cb| cb.call(query))
     });
 
@@ -356,7 +337,6 @@ fn use_drop_zone_attrs_with_parent<T: DndPayload>(
             on_drop: registered_drop,
             accepts: accepts.is_some().then_some(stable_accepts),
             policy: ZonePolicy {
-                accepts_query: accepts_query.is_some().then_some(stable_accepts_query),
                 allowed_effects,
                 edge,
             },
@@ -370,15 +350,10 @@ fn use_drop_zone_attrs_with_parent<T: DndPayload>(
         let proposed = dnd.proposed_effect();
         proposed != crate::core::DropEffect::None
             && allowed_effects.negotiate(proposed).is_some()
-            && match (accepts, accepts_query) {
-                (None, None) => dnd.has_payload(),
-                (Some(cb), None) => dnd.payload().is_some_and(|payload| cb.call(payload)),
-                (None, Some(query_cb)) => dnd.payload().is_some_and(|payload| {
-                    query_cb.call(super::delivery::drop_query(&dnd, payload, proposed))
-                }),
-                (Some(cb), Some(query_cb)) => dnd.payload().is_some_and(|payload| {
-                    cb.call(payload.clone())
-                        && query_cb.call(super::delivery::drop_query(&dnd, payload, proposed))
+            && match accepts {
+                None => dnd.has_payload(),
+                Some(cb) => dnd.payload().is_some_and(|payload| {
+                    cb.call(super::delivery::drop_query(&dnd, payload, proposed))
                 }),
             }
     };
@@ -456,14 +431,12 @@ pub fn DropZone<T: DndPayload>(
     /// Human label for screen-reader announcements ("Over {label}").
     #[props(default)]
     label: Option<String>,
-    /// Return `false` to reject a payload (suppresses highlight and drop).
-    /// Keep cheap; registry queries snapshot candidates before calling it.
+    /// Return `false` to reject a drag (suppresses highlight and drop). The
+    /// [`DropQuery`] carries the payload, source zone, proposed effect, input
+    /// mode, and drag id. Keep cheap; registry queries snapshot candidates
+    /// before calling it.
     #[props(default)]
-    accepts: Option<Callback<T, bool>>,
-    /// Rich acceptance predicate with source, effect, input mode, pointer
-    /// kind, and drag identity.
-    #[props(default)]
-    accepts_query: Option<Callback<DropQuery<T>, bool>>,
+    accepts: Option<Callback<DropQuery<T>, bool>>,
     /// Effects this zone supports. Defaults to all effects for 3.x
     /// compatibility; prefer `DropEffects::STANDARD` for new zones.
     #[props(default)]
@@ -495,7 +468,6 @@ pub fn DropZone<T: DndPayload>(
                 parent_scope: ParentScope::Provide,
                 label,
                 accepts,
-                accepts_query,
                 allowed_effects,
                 edge,
                 priority,
@@ -514,8 +486,7 @@ fn DropZoneInstance<T: DndPayload>(
     parent: Option<ZoneId>,
     parent_scope: ParentScope,
     label: Option<String>,
-    accepts: Option<Callback<T, bool>>,
-    accepts_query: Option<Callback<DropQuery<T>, bool>>,
+    accepts: Option<Callback<DropQuery<T>, bool>>,
     allowed_effects: DropEffects,
     edge: Option<EdgeSet>,
     priority: i32,
@@ -529,7 +500,6 @@ fn DropZoneInstance<T: DndPayload>(
             id: Some(zone_id),
             label,
             accepts,
-            accepts_query,
             allowed_effects,
             edge,
             priority,
@@ -581,7 +551,7 @@ fn DropZoneInstance<T: DndPayload>(
 pub(crate) fn FlatDropZone<T: DndPayload>(
     zone_id: ZoneId,
     #[props(default)] label: Option<String>,
-    #[props(default)] accepts_query: Option<Callback<DropQuery<T>, bool>>,
+    #[props(default)] accepts: Option<Callback<DropQuery<T>, bool>>,
     #[props(default)] edge: Option<EdgeSet>,
     #[props(default)] priority: i32,
     #[props(default)] as_tag: ElementTag,
@@ -598,8 +568,7 @@ pub(crate) fn FlatDropZone<T: DndPayload>(
                 parent,
                 parent_scope: ParentScope::Inherit,
                 label,
-                accepts: None,
-                accepts_query,
+                accepts,
                 allowed_effects: DropEffects::default(),
                 edge,
                 priority,
@@ -638,12 +607,12 @@ pub fn BridgeDropZone<A: DndPayload, B: DndPayload>(
     /// HTML element tag to render (defaults to [`ElementTag::Div`]).
     #[props(default)]
     as_tag: ElementTag,
-    /// Return `false` to reject a payload from the first world.
+    /// Return `false` to reject a drag from the first world.
     #[props(default)]
-    accepts_a: Option<Callback<A, bool>>,
-    /// Return `false` to reject a payload from the second world.
+    accepts_a: Option<Callback<DropQuery<A>, bool>>,
+    /// Return `false` to reject a drag from the second world.
     #[props(default)]
-    accepts_b: Option<Callback<B, bool>>,
+    accepts_b: Option<Callback<DropQuery<B>, bool>>,
     /// Fired when a drag from the first world drops here.
     on_drop_a: EventHandler<DropOutcome<A>>,
     /// Fired when a drag from the second world drops here.
@@ -681,8 +650,8 @@ fn BridgeDropZoneInstance<A: DndPayload, B: DndPayload>(
     label: Option<String>,
     priority: i32,
     as_tag: ElementTag,
-    accepts_a: Option<Callback<A, bool>>,
-    accepts_b: Option<Callback<B, bool>>,
+    accepts_a: Option<Callback<DropQuery<A>, bool>>,
+    accepts_b: Option<Callback<DropQuery<B>, bool>>,
     on_drop_a: EventHandler<DropOutcome<A>>,
     on_drop_b: EventHandler<DropOutcome<B>>,
     attributes: Vec<Attribute>,
@@ -742,7 +711,7 @@ fn BridgeDropZoneInstance<A: DndPayload, B: DndPayload>(
 /// Generates a bridge drop-zone component for N coexisting payload worlds.
 ///
 /// Each `(Type, accepts_prop, on_drop_prop)` entry registers one world with an
-/// optional `Callback<Type, bool>` filter and required
+/// optional `Callback<DropQuery<Type>, bool>` filter and required
 /// `EventHandler<DropOutcome<Type>>`. The generated component accepts `id`,
 /// `label`, `priority`, `as_tag`, and forwarded `div` attributes, and sets
 /// `data-active`, `data-over`, and `data-rejected` whenever any world qualifies.
@@ -763,7 +732,7 @@ fn BridgeDropZoneInstance<A: DndPayload, B: DndPayload>(
 /// rsx! {
 ///     StandupZone {
 ///         label: "agenda",
-///         accepts_ticket: move |t: Ticket| !t.done,
+///         accepts_ticket: move |q: DropQuery<Ticket>| !q.payload.done,
 ///         on_drop_ticket: move |o: DropOutcome<Ticket>| { /* … */ },
 ///         on_drop_person: move |o: DropOutcome<Person>| { /* … */ },
 ///         on_drop_alert: move |o: DropOutcome<Alert>| { /* … */ },
@@ -800,7 +769,9 @@ macro_rules! bridge_drop_zone {
             as_tag: $crate::core::ElementTag,
             $(
                 #[props(default)]
-                $accepts: ::std::option::Option<::dioxus::prelude::Callback<$ty, bool>>,
+                $accepts: ::std::option::Option<
+                    ::dioxus::prelude::Callback<$crate::core::DropQuery<$ty>, bool>,
+                >,
                 $on_drop: ::dioxus::prelude::EventHandler<$crate::core::DropOutcome<$ty>>,
             )+
             #[props(extends = div, extends = GlobalAttributes)]
@@ -944,7 +915,7 @@ mod tests {
         rsx! {
             DropZone::<u8> {
                 allowed_effects: DropEffects::COPY,
-                accepts_query: move |query: DropQuery<u8>| {
+                accepts: move |query: DropQuery<u8>| {
                     query.proposed_effect == DropEffect::Copy
                 },
                 on_drop: move |_| {},
@@ -1178,7 +1149,7 @@ mod tests {
                     DropZone::<u8> {
                         id: ZoneId::new(200),
                         edge: EdgeSet::All,
-                        accepts: move |_: u8| {
+                        accepts: move |_: DropQuery<u8>| {
                             accepts_calls.set(accepts_calls.get() + 1);
                             true
                         },
@@ -1256,13 +1227,13 @@ mod tests {
                     DragSimProbe::<RejectPayload> {}
                     DropZone::<RejectPayload> {
                         id: ZoneId::new(1),
-                        accepts: move |p: RejectPayload| p.0 == 1,
+                        accepts: move |q: DropQuery<RejectPayload>| q.payload.0 == 1,
                         on_drop: move |_| {},
                         "zone-one"
                     }
                     DropZone::<RejectPayload> {
                         id: ZoneId::new(2),
-                        accepts: move |p: RejectPayload| p.0 == 2,
+                        accepts: move |q: DropQuery<RejectPayload>| q.payload.0 == 2,
                         on_drop: move |_| {},
                         "zone-two"
                     }
@@ -1436,7 +1407,7 @@ mod tests {
                 WORLD,
                 None,
                 None,
-                Some(Callback::new(|v: u32| v >= 10)),
+                Some(Callback::new(|q: DropQuery<u32>| q.payload >= 10)),
                 EventHandler::new(|_| {}),
                 geometry,
             );
@@ -1457,7 +1428,7 @@ mod tests {
                             priority: 10,
                             as_tag: ElementTag::Section,
                             class: "b-sec",
-                            accepts_a: move |v: u32| v >= 10,
+                            accepts_a: move |q: DropQuery<u32>| q.payload >= 10,
                             on_drop_a: move |_| d1.set(Some("bridge")),
                             on_drop_b: move |_| {},
                             "bridge"
@@ -1473,7 +1444,7 @@ mod tests {
                             priority: 10,
                             as_tag: ElementTag::Article,
                             class: "b-art",
-                            accepts_a: move |v: u32| v >= 10,
+                            accepts_a: move |q: DropQuery<u32>| q.payload >= 10,
                             on_drop_a: move |_| d3.set(Some("macro")),
                             on_drop_b: move |_| {},
                             "macro"

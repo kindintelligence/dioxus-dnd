@@ -67,8 +67,9 @@ fn Board(notes: Signal<Vec<Note>>) -> Element {
 ## Gotchas
 
 - **`Bounds` clamps a point, not the item.** Use `Bounds::clamp_item` to keep elements fully inside.
-- **Acceptance and effects:** Filter drops with `accepts`, `accepts_query`, and `allowed_effects`
-  (default `DropEffects::ALL`); rejected drags skip `data-active`, `data-over`, and `on_drop`.
+- **Acceptance and effects:** Filter drops with `accepts` (a `DropQuery<T>` predicate) and
+  `allowed_effects` (default `DropEffects::ALL`); rejected drags skip `data-active`, `data-over`,
+  and `on_drop`.
 - **Add `position: relative` to the wrapper** so absolutely positioned children match canvas coords.
 - **`snap`, `bounds`, and `viewport` update live**, taking effect on the next drop even mid-drag.
 - **Native drops need their own zone.** Layer `FileDropZone` or `ExternalDropZone` over the canvas

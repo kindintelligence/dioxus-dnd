@@ -390,7 +390,7 @@ pub fn SortableGroup<K: SortableKey>(
     /// (for example, WIP limits or category rules). The [`DropQuery`] carries the
     /// payload, source zone, proposed effect, input mode, and drag id.
     #[props(default)]
-    accepts: Option<Callback<SortablePayload<K>, bool>>,
+    accepts: Option<Callback<DropQuery<SortablePayload<K>>, bool>>,
     /// Collision priority for overlapping or competing groups (higher wins; default `0`).
     #[props(default)]
     priority: i32,
@@ -458,7 +458,7 @@ fn SortableGroupInstance<K: SortableKey>(
     label: Option<String>,
     strategy: SortStrategy,
     activation: Option<ActivationPolicy>,
-    accepts: Option<Callback<SortablePayload<K>, bool>>,
+    accepts: Option<Callback<DropQuery<SortablePayload<K>>, bool>>,
     priority: i32,
     selection: Option<Selection<K>>,
     live_preview: bool,
@@ -561,9 +561,9 @@ fn SortableGroupInstance<K: SortableKey>(
         positions_rev,
     });
 
-    let accepts_query = use_callback(move |query: DropQuery<SortablePayload<K>>| {
+    let group_accepts = use_callback(move |query: DropQuery<SortablePayload<K>>| {
         if let Some(cb) = *accepts_state.peek() {
-            if !cb.call(query.payload.clone()) {
+            if !cb.call(query.clone()) {
                 return false;
             }
         }
@@ -598,7 +598,7 @@ fn SortableGroupInstance<K: SortableKey>(
         FlatDropZone::<SortablePayload<K>> {
             zone_id: zone,
             label,
-            accepts_query: Some(accepts_query),
+            accepts: Some(group_accepts),
             priority,
             as_tag,
             on_drop: move |outcome: DropOutcome<SortablePayload<K>>| {
@@ -660,7 +660,7 @@ pub fn SortableCollection<K: SortableKey>(
     item_label: Option<Callback<K, String>>,
     #[props(default)] strategy: SortStrategy,
     #[props(default)] activation: Option<ActivationPolicy>,
-    #[props(default)] accepts: Option<Callback<SortablePayload<K>, bool>>,
+    #[props(default)] accepts: Option<Callback<DropQuery<SortablePayload<K>>, bool>>,
     /// Collision priority for overlapping or competing groups (higher wins; default `0`).
     #[props(default)]
     priority: i32,
@@ -954,9 +954,9 @@ pub fn SortableItem<K: SortableKey>(
     } else {
         touch
     };
-    let accepts_query = use_callback(move |query: DropQuery<SortablePayload<K>>| {
+    let item_accepts = use_callback(move |query: DropQuery<SortablePayload<K>>| {
         if let Some(cb) = *group.accepts.peek() {
-            if !cb.call(query.payload.clone()) {
+            if !cb.call(query.clone()) {
                 return false;
             }
         }
@@ -1023,7 +1023,7 @@ pub fn SortableItem<K: SortableKey>(
         .with_id(item_zone_id)
         .with_edge(strategy.edges())
         .with_priority(group_priority)
-        .with_accepts_query(accepts_query);
+        .with_accepts(item_accepts);
     if let Some(zone_label) = label.clone() {
         drop_opts = drop_opts.with_label(zone_label);
     }

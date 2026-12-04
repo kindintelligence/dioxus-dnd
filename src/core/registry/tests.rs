@@ -70,17 +70,12 @@ fn single_negotiation_probe() -> Element {
     let calls = Rc::new(Cell::new(0));
     let observed_calls = calls.clone();
     let mut registry = ZoneRegistry::<u8>::new();
-    let record = ZoneRecord::new(ZoneId::new(1), Callback::new(|_| {}));
-    let registration = registry.register_with_policy(
-        record,
-        ZonePolicy {
-            accepts_query: Some(Callback::new(move |_| {
-                calls.set(calls.get() + 1);
-                true
-            })),
-            ..ZonePolicy::default()
-        },
-    );
+    let mut record = ZoneRecord::new(ZoneId::new(1), Callback::new(|_| {}));
+    record.accepts = Some(Callback::new(move |_| {
+        calls.set(calls.get() + 1);
+        true
+    }));
+    let registration = registry.register(record);
     registry.set_rect_if_present(registration, Rect::new(0.0, 0.0, 20.0, 20.0));
 
     assert_eq!(
@@ -139,13 +134,9 @@ fn query_policy_pipeline_probe() -> Element {
         },
     );
     registry.set_rect_if_present(closed, rect(30.0));
-    let picky = registry.register_with_policy(
-        ZoneRecord::new(ZoneId::new(3), Callback::new(|_| {})),
-        ZonePolicy {
-            accepts_query: Some(Callback::new(|query: DropQuery<u8>| query.payload > 5)),
-            ..ZonePolicy::default()
-        },
-    );
+    let mut picky = ZoneRecord::new(ZoneId::new(3), Callback::new(|_| {}));
+    picky.accepts = Some(Callback::new(|query: DropQuery<u8>| query.payload > 5));
+    let picky = registry.register(picky);
     registry.set_rect_if_present(picky, rect(60.0));
     let ids = |zones: Vec<ZoneRecord<u8>>| zones.into_iter().map(|z| z.id).collect::<Vec<_>>();
 

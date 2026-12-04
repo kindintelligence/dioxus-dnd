@@ -19,7 +19,7 @@ the [gallery](https://kindintelligence.github.io/dioxus-dnd/).
 | `data-drop-target` | `SortableList` / `SortableGrid` item wrappers; `SortableItem` under slot targeting | the item whose slot the drop takes |
 | `data-over` | `DropZone`, `SortableGroup`, `SortableItem`, `BridgeDropZone`, `CanvasDropZone`, `FileDropZone`, `ExternalDropZone`, `TypedDropZone` | a (compatible) drag hovers the zone (highlight it) |
 | `data-active` | `DropZone`, `SortableGroup`, `SortableItem`, `BridgeDropZone`, `CanvasDropZone` | a compatible drag is in flight anywhere (reveal your targets) |
-| `data-rejected` | `DropZone`, `BridgeDropZone`, `CanvasDropZone`, `SortableGroup`, `SortableItem`, `TreeNodeTarget` | hovered by a drag that the target rejects (failed `accepts`, `accepts_query`, or `allowed_effects`) |
+| `data-rejected` | `DropZone`, `BridgeDropZone`, `CanvasDropZone`, `SortableGroup`, `SortableItem`, `TreeNodeTarget` | hovered by a drag that the target rejects (failed `accepts` or `allowed_effects`) |
 | `data-edge` | `DropZone` with `edge` set, `SortableItem` | an acceptable pointer drag hovers; valued `"top" \| "right" \| "bottom" \| "left"` |
 | `data-intent` | `TreeNodeTarget` | hovered over an accepted band; valued `"before" \| "after" \| "into"` |
 | `data-target-depth` | `TreeNodeTarget` with `depth` and `indent_width > 0` | hovered over an accepted band during a pointer drag; valued `"<n>"` (projected nesting level) |

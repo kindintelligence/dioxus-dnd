@@ -882,7 +882,7 @@ pub(super) struct GroupContext<K: SortableKey> {
     pub(super) zone: ZoneId,
     pub(super) strategy: Signal<SortStrategy>,
     pub(super) activation: Signal<Option<ActivationPolicy>>,
-    pub(super) accepts: Signal<Option<Callback<SortablePayload<K>, bool>>>,
+    pub(super) accepts: Signal<Option<Callback<DropQuery<SortablePayload<K>>, bool>>>,
     pub(super) priority: Signal<i32>,
     pub(super) on_reorder: Callback<ReorderEvent<K>>,
     pub(super) selection: Signal<Option<Selection<K>>>,

@@ -607,7 +607,7 @@ fn sortable_group_accepts_gates_both_group_and_items() {
                 SortableGroup::<u32> {
                     id: g2,
                     label: "Full",
-                    accepts: move |p: SortablePayload<u32>| p.group == g2,
+                    accepts: move |q: DropQuery<SortablePayload<u32>>| q.payload.group == g2,
                     on_reorder: move |_| {},
                     SortableItem::<u32> { id: 2, position: 0, label: "Card 2", "c2" }
                 }

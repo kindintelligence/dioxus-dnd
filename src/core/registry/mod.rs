@@ -141,8 +141,10 @@ pub struct ZoneRecord<T: Clone + 'static> {
     pub label: Option<String>,
     /// Delivers a completed drop to the zone's owner.
     pub on_drop: Callback<DropOutcome<T>>,
-    /// The zone's acceptance filter, if any.
-    pub accepts: Option<Callback<T, bool>>,
+    /// The zone's acceptance filter, if any: it sees the whole
+    /// [`DropQuery`] (payload, source zone, proposed effect, input mode, drag
+    /// id) and returns `false` to refuse the drag.
+    pub accepts: Option<Callback<DropQuery<T>, bool>>,
     /// Collision priority for overlapping or competing zones (higher wins; default `0`).
     pub priority: i32,
     /// Mounted DOM element; updated via [`ZoneRegistry::set_mounted`].
@@ -197,15 +199,6 @@ impl<T: Clone + 'static> ZoneRecord<T> {
         }
     }
 
-    /// Does this zone accept the payload?
-    #[must_use]
-    pub fn accepts_payload(&self, payload: &T) -> bool {
-        match self.accepts {
-            Some(cb) => cb.call(payload.clone()),
-            None => true,
-        }
-    }
-
     /// The cached client rect in this registry snapshot.
     #[must_use]
     pub const fn cached_rect(&self) -> Option<Rect> {
@@ -219,37 +212,19 @@ impl<T: Clone + 'static> ZoneRecord<T> {
     }
 }
 
-/// Private per-registration target policy.
-#[derive(Clone)]
-pub(crate) struct ZonePolicy<T: Clone + 'static> {
-    pub(crate) accepts_query: Option<Callback<DropQuery<T>, bool>>,
+/// Private per-registration target policy: the effects a zone allows and the
+/// edges it tracks. Its filter lives on [`ZoneRecord::accepts`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct ZonePolicy {
     pub(crate) allowed_effects: DropEffects,
     pub(crate) edge: Option<EdgeSet>,
-}
-
-impl<T: Clone + 'static> PartialEq for ZonePolicy<T> {
-    fn eq(&self, other: &Self) -> bool {
-        self.accepts_query == other.accepts_query
-            && self.allowed_effects == other.allowed_effects
-            && self.edge == other.edge
-    }
-}
-
-impl<T: Clone + 'static> Default for ZonePolicy<T> {
-    fn default() -> Self {
-        Self {
-            accepts_query: None,
-            allowed_effects: DropEffects::default(),
-            edge: None,
-        }
-    }
 }
 
 #[derive(Clone)]
 struct ZoneEntry<T: Clone + 'static> {
     registration: ZoneRegistration,
     record: ZoneRecord<T>,
-    policy: ZonePolicy<T>,
+    policy: ZonePolicy,
 }
 
 impl<T: Clone + 'static> ZoneEntry<T> {
@@ -258,7 +233,7 @@ impl<T: Clone + 'static> ZoneEntry<T> {
             .policy
             .allowed_effects
             .negotiate(query.proposed_effect)?;
-        accepts_drop_query(self.record.accepts, self.policy.accepts_query, query).then_some(effect)
+        accepts_drop_query(self.record.accepts, query).then_some(effect)
     }
 }
 
@@ -371,18 +346,12 @@ struct RefreshEntry {
     callback: Callback<()>,
 }
 
+/// Run a zone's filter on `query`; a zone without one accepts every drag.
 fn accepts_drop_query<T: Clone + 'static>(
-    accepts: Option<Callback<T, bool>>,
-    accepts_query: Option<Callback<DropQuery<T>, bool>>,
+    accepts: Option<Callback<DropQuery<T>, bool>>,
     query: &DropQuery<T>,
 ) -> bool {
-    if accepts.is_some_and(|callback| !callback.call(query.payload.clone())) {
-        return false;
-    }
-    if accepts_query.is_some_and(|callback| !callback.call(query.clone())) {
-        return false;
-    }
-    true
+    accepts.is_none_or(|callback| callback.call(query.clone()))
 }
 
 pub(crate) struct NegotiatedZone<T: Clone + 'static> {
@@ -530,7 +499,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
     pub(crate) fn register_with_policy(
         &mut self,
         record: ZoneRecord<T>,
-        policy: ZonePolicy<T>,
+        policy: ZonePolicy,
     ) -> ZoneRegistration {
         let registration = ZoneRegistration {
             id: record.id,
@@ -592,8 +561,8 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
         label: Option<&str>,
         parent: Option<ZoneId>,
         priority: i32,
-        accepts: Option<Callback<T, bool>>,
-        policy: ZonePolicy<T>,
+        accepts: Option<Callback<DropQuery<T>, bool>>,
+        policy: ZonePolicy,
     ) {
         let needs = match self.entries.try_peek() {
             Ok(storage) => storage.get_registration(reg).is_some_and(|e| {

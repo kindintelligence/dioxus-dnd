@@ -1045,7 +1045,7 @@ mod tests {
             rsx! {
                 DropZone::<EffectPayload> {
                     id: ZoneId::new(91),
-                    accepts_query: move |query: DropQuery<EffectPayload>| {
+                    accepts: move |query: DropQuery<EffectPayload>| {
                         seen_proposed_in_query.set(Some(dnd.proposed_effect()));
                         query.proposed_effect == DropEffect::Copy
                     },
@@ -1471,11 +1471,11 @@ mod tests {
                     DragSimProbe::<KbPayload> {}
                     DropZone::<KbPayload> {
                         label: "Parent",
-                        accepts: move |p: KbPayload| p.0 == 1,
+                        accepts: move |q: DropQuery<KbPayload>| q.payload.0 == 1,
                         on_drop: move |_o: DropOutcome<KbPayload>| {},
                         DropZone::<KbPayload> {
                             label: "Child",
-                            accepts: move |p: KbPayload| p.0 == 2,
+                            accepts: move |q: DropQuery<KbPayload>| q.payload.0 == 2,
                             on_drop: move |_o: DropOutcome<KbPayload>| {},
                             "Child"
                         }

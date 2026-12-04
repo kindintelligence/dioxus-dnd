@@ -31,7 +31,7 @@ fn App() -> Element {
             }
             DropZone::<Card> {
                 label: "Archive",
-                accepts: move |c: Card| c.id != 0,
+                accepts: move |q: DropQuery<Card>| q.payload.id != 0,
                 on_drop: move |o: DropOutcome<Card>| tracing::info!("card {}", o.payload.id),
                 "Drop here"
             }
@@ -47,10 +47,11 @@ fn App() -> Element {
 
 ## Core capabilities
 
-- **`DropOutcome<T>`:** Delivers `payload`, `from` (`Draggable::zone`), `to`, `effect`
+- **`DropOutcome<T>`:** Delivers `payload`, `from` (`Draggable::zone`), `drag_id`, `to`, `effect`
   ([Drop effects](drop-effects.md)), `mode` (`Pointer(PointerKind)`/`Keyboard`),
   `client`/`element`/`grab` coordinates (`element - grab` is top-left placement), and `edge`.
-- **`accepts`:** Cheap, pure payload filter evaluated on hover and delivery. Rejecting zones never
+- **`accepts`:** Cheap, pure filter over a `DropQuery<T>` (`payload`, `source` zone,
+  `proposed_effect`, `mode`, `drag_id`), evaluated on hover and delivery. Rejecting zones never
   highlight, skip keyboard nav, and fall through to acceptable zones beneath.
 - **Insertion edges:** Pass `edge: EdgeSet::Vertical` (or `Horizontal`) for live `data-edge` hover
   attributes and `DropOutcome::edge` (always `None` for keyboard drops; treat as append).

@@ -45,7 +45,7 @@ forwards arbitrary attributes.
 | `label` | `Option<String>` | `None` | Screen-reader name for both worlds; synced on change. |
 | `priority` | `i32` | `0` | Collision priority for overlapping or competing zones across both worlds (higher wins). |
 | `as_tag` | `ElementTag` | `Div` | Semantic HTML element rendered for the wrapper (e.g. `ElementTag::Section`, `ElementTag::Li`). |
-| `accepts_a` / `accepts_b` | `Option<Callback<A \| B, bool>>` | accept all | Per-world acceptance filter (`false` rejects). |
+| `accepts_a` / `accepts_b` | `Option<Callback<DropQuery<A \| B>, bool>>` | accept all | Per-world acceptance filter over the drag's query (`false` rejects). |
 | `on_drop_a` / `on_drop_b` | `EventHandler<DropOutcome<A \| B>>` | required | Per-world typed drop callback. |
 
 Data attributes (ORed across worlds after each world's `accepts` check; follow pointer, touch, and
@@ -88,7 +88,7 @@ dioxus_dnd::bridge_drop_zone!(
 ```
 
 Each row `(Type, accepts_prop, on_drop_prop)` (trailing comma allowed) adds
-`accepts_prop: Option<Callback<Type, bool>>` (default accept all) and
+`accepts_prop: Option<Callback<DropQuery<Type>, bool>>` (default accept all) and
 `on_drop_prop: EventHandler<DropOutcome<Type>>` (required), alongside `id: Option<ZoneId>` (auto),
 `label: Option<String>` (`None`), `priority: i32` (`0`), and `as_tag: ElementTag` (`Div`).
 Generated components match `BridgeDropZone` (semantic wrapper, attribute forwarding, `ParentZone`,
@@ -107,7 +107,7 @@ use_bridge_world<T: DndPayload>(
     zone_id: ZoneId,
     parent: Option<ZoneId>,
     label: Option<String>,
-    accepts: Option<Callback<T, bool>>,
+    accepts: Option<Callback<DropQuery<T>, bool>>,
     on_drop: EventHandler<DropOutcome<T>>,
     geometry: BridgeGeometry,
 ) -> BridgeWorld
@@ -138,9 +138,9 @@ struct Person(String);
 #[component]
 fn CustomBridge(
     label: Option<String>,
-    accepts_a: Option<Callback<Ticket, bool>>,
+    accepts_a: Option<Callback<DropQuery<Ticket>, bool>>,
     on_drop_a: EventHandler<DropOutcome<Ticket>>,
-    accepts_b: Option<Callback<Person, bool>>,
+    accepts_b: Option<Callback<DropQuery<Person>, bool>>,
     on_drop_b: EventHandler<DropOutcome<Person>>,
 ) -> Element {
     let zone_id = use_zone_id();

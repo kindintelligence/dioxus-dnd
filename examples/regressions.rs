@@ -426,7 +426,7 @@ fn OverlapReject() -> Element {
                 style: "position:relative; width:220px; height:120px; margin-top:20px;",
                 DropZone::<u32> {
                     id: ZoneId::new(1001),
-                    accepts: move |_p: u32| true,
+                    accepts: move |_q: DropQuery<u32>| true,
                     on_drop: move |_o: DropOutcome<u32>| landed.set("accept".to_string()),
                     style: "position:absolute; inset:0; background:#dff0d8; \
                             display:flex; align-items:center; justify-content:center;",
@@ -434,7 +434,7 @@ fn OverlapReject() -> Element {
                 }
                 DropZone::<u32> {
                     id: ZoneId::new(1002),
-                    accepts: move |_p: u32| false,
+                    accepts: move |_q: DropQuery<u32>| false,
                     on_drop: move |_o: DropOutcome<u32>| landed.set("reject".to_string()),
                     style: "position:absolute; inset:0; background:rgba(240,90,90,0.35); \
                             display:flex; align-items:center; justify-content:center;",
@@ -1510,7 +1510,7 @@ fn TreeSpringAndOutdentFixture() -> Element {
                             "id": "tree-row-{n.id}",
                             accepts: {
                                 let (target, folder) = (n.id, n.folder);
-                                move |(dragged, intent): (u64, DropIntent)| {
+                                move |(query, intent): (DropQuery<u64>, DropIntent)| {
                                     if intent == DropIntent::Into && !folder {
                                         return false;
                                     }
@@ -1522,7 +1522,7 @@ fn TreeSpringAndOutdentFixture() -> Element {
                                                 .and_then(|x| x.parent)
                                                 .map(NodeId::new)
                                         },
-                                        NodeId::new(dragged),
+                                        NodeId::new(query.payload),
                                         NodeId::new(target),
                                     )
                                 }

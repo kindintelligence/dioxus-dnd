@@ -11,7 +11,7 @@ Working suites: `tests/runtime.rs` (single-window), `tests/multiwindow.rs` (cros
 
 - Mount `DragSimProbe<T>` inside `DndProvider<T>` (renders nothing; captures the provider's world).
 - Call `drag_sim::<T>()` to get a `Copy` `DragSim<T>` handle that drives the production delivery
-  path: `accepts` / `accepts_query` filters, `ReleasePolicy` collision, `priority`, and recovery
+  path: `accepts` filters, `ReleasePolicy` collision, `priority`, and recovery
   radius (default 48px), closest-edge enrichment, and `on_drop`.
 - Supply deterministic headless layout with `sim.place(&dom, zone_id, rect)`, look up or place
   auto-id zones by label with `sim.zone_by_label` / `sim.place_by_label`, or stack flat zones in

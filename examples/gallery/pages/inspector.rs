@@ -353,7 +353,7 @@ fn InspectorDemo() -> Element {
                                 key: "{id}",
                                 id,
                                 label: title,
-                                accepts: move |payload: Token| accept_b || payload == Token::A,
+                                accepts: move |q: DropQuery<Token>| accept_b || q.payload == Token::A,
                                 on_drop: move |o: DropOutcome<Token>| {
                                     last_drop.set(Some((o.payload, o.to)));
                                 },

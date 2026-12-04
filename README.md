@@ -84,7 +84,7 @@ fn App() -> Element {
                 on_drop: move |o: DropOutcome<Card>| {
                     tracing::info!("dropped card {}", o.payload.id);
                 },
-                accepts: move |c: Card| c.id != 0,
+                accepts: move |q: DropQuery<Card>| q.payload.id != 0,
                 class: "rounded border-2 border-dashed p-4 data-over:border-blue-500 data-rejected:border-red-400",
                 "Drop here"
             }
@@ -126,7 +126,7 @@ demos include source code and prop tables):
 | Boards (`SortableGroup` · FLIP · WIP caps) | Native `<table>` (`ElementTag::Tr` · `Th`) |
 |:---:|:---:|
 | ![Sprint board: multi-column Kanban with FLIP reflow and WIP limits](assets/components/sprint-board.gif) | ![Data table: native HTML table row and column reordering](assets/components/data-table.gif) |
-| **Scheduling (`accepts_query` · `DropEffect` · overtime rules)** | **Canvas (`CanvasDropZone` · snap · zoom & pan)** |
+| **Scheduling (`accepts` · `DropEffect` · overtime rules)** | **Canvas (`CanvasDropZone` · snap · zoom & pan)** |
 | ![Shift roster: dynamic acceptance rules, overtime highlights, and drop-settle](assets/components/roster.gif) | ![Workflow builder: node canvas with snap-to-grid and live edges](assets/components/workflow.gif) |
 | **Nested trees (`TreeNodeTarget` · `DropIntent`)** | **Multi-select stacks (`SelectableDraggable` · `SelectionCount`)** |
 | ![Project files: hierarchical tree reordering and spring-loaded folders](assets/components/project-files.gif) | ![Mailbox: multi-select email stacks dragged into triage zones](assets/components/mailbox.gif) |

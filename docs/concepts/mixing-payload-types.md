@@ -27,7 +27,7 @@ Two independent providers (`DndProvider<Ticket>` and `DndProvider<Person>`) targ
 ```rust,ignore
 BridgeDropZone::<Ticket, Person> {
     label: "Standup agenda",
-    accepts_a: move |t: Ticket| !t.done,
+    accepts_a: move |q: DropQuery<Ticket>| !q.payload.done,
     on_drop_a: move |o: DropOutcome<Ticket>| discuss(o.payload),
     on_drop_b: move |o: DropOutcome<Person>| update_from(o.payload),
     "Drop a ticket or a teammate"

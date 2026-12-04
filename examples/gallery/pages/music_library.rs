@@ -27,7 +27,7 @@ pub fn MusicLibraryPage() -> Element {
                 rows: vec![
                     ("Draggable::effect", "DropEffect", "Set DropEffect::Copy to clone by default, or Move and hold Cmd / Ctrl on release to copy."),
                     ("DropZone::allowed_effects", "DropEffects", "Declare DropEffects::COPY | DropEffects::MOVE so targets accept clones and moves."),
-                    ("DropZone::accepts", "Callback<T, bool>", "Rejects dropping a folder or track back onto its own source folder."),
+                    ("DropZone::accepts", "Callback<DropQuery<T>, bool>", "Rejects dropping a folder or track back onto its own source folder."),
                     ("DropOutcome::effect", "DropEffect", "Inspect o.effect == DropEffect::Copy on drop to assign fresh ids while keeping the source intact."),
                     ("try_apply_clone_or_move", "fn(&mut HashMap, DropOutcome, key, clone)", "One-call helper for cloning or moving items across HashMap<ZoneId, Vec<T>> zones."),
                 ],
@@ -62,7 +62,7 @@ let handle_drop = move |o: DropOutcome<MusicDrag>| {
 DropZone::<MusicDrag> {
     id: folder_id,
     allowed_effects: DropEffects::COPY | DropEffects::MOVE,
-    accepts: move |drag: MusicDrag| drag.source() != folder_id,
+    accepts: move |q: DropQuery<MusicDrag>| q.payload.source() != folder_id,
     on_drop: handle_drop,
     Draggable::<MusicDrag> {
         payload: MusicDrag::Folder { from: folder_id, name, tracks: tracks.clone() },
@@ -488,7 +488,7 @@ fn MusicLibraryDemo() -> Element {
                                     id: folder_id,
                                     label: name,
                                     allowed_effects: DropEffects::COPY | DropEffects::MOVE,
-                                    accepts: move |drag: MusicDrag| drag.source() != folder_id,
+                                    accepts: move |q: DropQuery<MusicDrag>| q.payload.source() != folder_id,
                                     on_drop: handle_drop,
                                     class: "rounded-xl transition data-over:ring-1 data-over:ring-zinc-400/90 dark:data-over:ring-zinc-500/80",
 

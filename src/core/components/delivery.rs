@@ -285,6 +285,7 @@ pub(crate) fn deliver_drop<T: Clone + PartialEq + 'static>(
     let outcome = DropOutcome {
         payload: p,
         from,
+        drag_id: query.drag_id,
         to: target,
         effect,
         mode,

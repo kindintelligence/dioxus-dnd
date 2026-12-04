@@ -75,7 +75,7 @@ fn FilteredZone() -> Element {
     rsx! {
         DropZone::<Card> {
             allowed_effects: DropEffects::MOVE | DropEffects::COPY,
-            accepts_query: move |q: DropQuery<Card>| {
+            accepts: move |q: DropQuery<Card>| {
                 q.source != Some(ARCHIVE) && q.mode.pointer_kind() != Some(PointerKind::Pen)
             },
             on_drop: move |_o: DropOutcome<Card>| {},

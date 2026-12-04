@@ -45,7 +45,7 @@ DndProvider::<Ticket> {
         DndProvider::<Blocker> {
             AgendaDropZone {
                 label: "Standup agenda",
-                accepts_ticket: move |t: Ticket| !already_on_agenda(t.id),
+                accepts_ticket: move |q: DropQuery<Ticket>| !already_on_agenda(q.payload.id),
                 on_drop_ticket: move |o: DropOutcome<Ticket>| discuss(o.payload),
                 on_drop_person: move |o: DropOutcome<Person>| update_from(o.payload),
                 on_drop_blocker: move |o: DropOutcome<Blocker>| flag_blocker(o.payload),
@@ -300,23 +300,23 @@ fn StandupDemo() -> Element {
                     div { class: "mt-3 grid gap-3 sm:grid-cols-2",
                         AgendaDropZone {
                             label: "Standup agenda",
-                            accepts_ticket: move |t: Ticket| {
+                            accepts_ticket: move |q: DropQuery<Ticket>| {
                                 !agenda
                                     .read()
                                     .iter()
-                                    .any(|i| matches!(i, AgendaItem::Discuss(x) if x.id == t.id))
+                                    .any(|i| matches!(i, AgendaItem::Discuss(x) if x.id == q.payload.id))
                             },
-                            accepts_person: move |p: Person| {
+                            accepts_person: move |q: DropQuery<Person>| {
                                 !agenda
                                     .read()
                                     .iter()
-                                    .any(|i| matches!(i, AgendaItem::Update(x) if x.id == p.id))
+                                    .any(|i| matches!(i, AgendaItem::Update(x) if x.id == q.payload.id))
                             },
-                            accepts_blocker: move |b: Blocker| {
+                            accepts_blocker: move |q: DropQuery<Blocker>| {
                                 !agenda
                                     .read()
                                     .iter()
-                                    .any(|i| matches!(i, AgendaItem::Flag(x) if x.id == b.id))
+                                    .any(|i| matches!(i, AgendaItem::Flag(x) if x.id == q.payload.id))
                             },
                             on_drop_ticket: move |o: DropOutcome<Ticket>| {
                                 agenda.write().push(AgendaItem::Discuss(o.payload));
