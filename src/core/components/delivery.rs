@@ -255,8 +255,7 @@ pub(crate) fn deliver_drop<T: Clone + PartialEq + 'static>(
     let Some(negotiated) = registry.negotiate_zone(target, &query) else {
         return DropDelivery::Rejected;
     };
-    // Acceptance callbacks in `negotiate_zone` may synchronously cancel or
-    // replace the drag; re-verify session identity before mutating state.
+    // `negotiate_zone`'s acceptance callbacks may cancel or replace the drag.
     if dnd.active_drag_token_peek() != Some(expected_token) {
         return DropDelivery::DragChanged;
     }

@@ -61,7 +61,7 @@ pub fn use_window_geometry_feed() -> WindowGeometry {
     let effect_desktop = desktop.clone();
     use_effect(move || match capability() {
         GlobalCapability::Available => {
-            // Only stamp focus if actually focused so a background window cannot beat the foreground on overlap.
+            // Stamp only a focused window, so a background one never wins where they overlap.
             if effect_desktop.is_focused() {
                 geometry.mark_focused();
             }

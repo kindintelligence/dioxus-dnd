@@ -59,9 +59,8 @@ pub fn use_parent_zone() -> Option<ZoneId> {
     }
 }
 
-/// Keyed context boundary used by the exported bridge macro.
-///
-/// This is public only because macro expansion happens in downstream crates.
+/// Keyed context boundary for [`crate::bridge_drop_zone!`]; public only
+/// because the macro expands in downstream crates.
 #[doc(hidden)]
 #[component]
 pub fn BridgeParentZoneBoundary(zone_id: ZoneId, children: Element) -> Element {
@@ -353,9 +352,8 @@ fn use_drop_zone_attrs_with_parent<T: DndPayload>(
         on_drop,
     } = options;
 
-    // Keep predicate identity stable across renders while reading the latest
-    // closure synchronously, so inline `accepts` props never trigger registry
-    // churn yet `None` remains `None` for zero-clone unconditional zones.
+    // A stable callback over the latest `accepts`, so inline closures cause no
+    // registry churn; `None` stays `None` so unconditional zones never clone `T`.
     let mut accepts_slot = use_hook(|| CopyValue::new(accepts));
     accepts_slot.set(accepts);
     let stable_accepts = use_callback(move |query: DropQuery<T>| {
@@ -470,8 +468,8 @@ pub fn DropZone<T: DndPayload>(
     /// cheap; registry queries snapshot candidates before calling it.
     #[props(default)]
     accepts: Option<Callback<DropQuery<T>, bool>>,
-    /// Effects this zone supports. Defaults to all effects for 3.x
-    /// compatibility; prefer `DropEffects::STANDARD` for new zones.
+    /// Effects this zone supports. Defaults to all effects; prefer
+    /// `DropEffects::STANDARD` for new zones.
     #[props(default)]
     allowed_effects: DropEffects,
     /// Nearest-edge tracking for `data-edge` during pointer hover and

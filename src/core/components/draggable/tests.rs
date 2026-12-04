@@ -514,7 +514,6 @@ fn tr_draggable_uses_td_capture_shield_and_headless_pointer_drag_delivers_drop()
     );
     dom.render_immediate(&mut ids);
 
-    // Now run a full headless pointer drag from `use_draggable_attrs` into `use_drop_zone_attrs`.
     let headless_id = *ids.by_id.get("headless-drag").expect("headless drag id");
     fire_pointer(
         &mut dom,

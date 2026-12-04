@@ -1,8 +1,5 @@
-//! Linux/X11 backend policy and root-pointer button observer.
-//!
-//! Tao's live event-loop target decides X11 vs Wayland once (Wayland disables
-//! global legs). Uses a read-only `x11rb` connection rather than tao's
-//! non-semver xlib FFI re-export.
+//! Linux/X11 backend policy and root-pointer button observer, over a read-only
+//! `x11rb` connection rather than tao's non-semver xlib FFI re-export.
 
 use crate::core::access::TryAccess;
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};

@@ -144,8 +144,7 @@ mod tests {
                 reg.set_rect(ZoneId::new(71), Rect::new(0.0, 0.0, 100.0, 40.0));
                 dnd.start(DragStart::new(9, Point::new(10.0, 10.0)).with_mode(DragMode::default()));
                 dnd.enter(ZoneId::new(71));
-                // Enter settling phase: payload stays Some for DragOverlay, but
-                // dragging() is now false.
+                // Settling: the payload stays `Some` while `dragging()` is false.
                 let _ = dnd.take_settling(Rect::new(0.0, 0.0, 100.0, 40.0));
             });
             rsx! {}

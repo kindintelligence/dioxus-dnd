@@ -384,8 +384,8 @@ fn handle_pointer_down<T: DndPayload>(
     // Retire any prior session still awaiting async release measurement,
     // without letting a second primary device steal a live `Dragging` session.
     if !matches!(*rt.phase.peek(), GesturePhase::Dragging { .. }) {
-        // Bind outside `if let` (edition 2021 keeps scrutinee temporaries alive);
-        // `finish_pointer_source` synchronously runs `source_completion` -> `session.set(None)` (AlreadyBorrowed).
+        // Bind first: edition 2021 holds an `if let` scrutinee's read guard, and
+        // `finish_pointer_source` writes `session` synchronously.
         let stale = *rt.session.read();
         if let Some(id) = stale {
             finish_pointer_source(

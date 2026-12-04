@@ -21,8 +21,8 @@ pub fn DndProvider<T: DndPayload>(
     /// this provider's zones.
     #[props(default)]
     release: ReleasePolicy<T>,
-    /// Optional drag lifecycle observer. Only subscribes to the drag monitor
-    /// when `Some` (zero overhead when omitted or `None`).
+    /// Drag lifecycle observer; the drag monitor is subscribed only while this
+    /// is `Some`.
     #[props(default)]
     on_event: Option<EventHandler<DndEvent<T>>>,
     children: Element,

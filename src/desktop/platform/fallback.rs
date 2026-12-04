@@ -78,7 +78,6 @@ pub(super) struct PointerSample {
     pub(super) modifiers: Option<Modifiers>,
 }
 
-/// Outcome of polling a platform pointer sampler.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum SampleOutcome {
     Sample(PointerSample),
@@ -143,10 +142,10 @@ pub(super) fn poller_owns_generation<T: Clone + 'static>(
         && joined.world.is_drag_generation(expected)
 }
 
-/// Shared origin-side polled pointer leg used by macOS (`NSEvent`) and X11
-/// (`x11rb`). Re-validates the captured generation after every await and keeps
-/// press proof in an `Rc<Cell<_>>` so reactive restarts preserve it for the
-/// same generation without triggering extra renders.
+/// Origin-side polled pointer leg shared by macOS (`NSEvent`) and X11
+/// (`x11rb`). Re-validates the captured generation after every await; press
+/// proof lives in an `Rc<Cell<_>>` so a reactive restart keeps it for the same
+/// generation without a re-render.
 pub(super) fn use_polled_pointer_leg<T, S, MakeSampler, Fut>(
     joined: JoinedWindow<T>,
     ctx: DndContext<T>,
@@ -236,7 +235,6 @@ pub(super) fn use_polled_pointer_leg<T, S, MakeSampler, Fut>(
                     }
                     PolledReleaseAction::ObservePressed => {
                         if pressed_now != Some(generation) {
-                            // Stored outside the task so reactive restarts keep press proof for this generation only.
                             pressed_generation.set(Some(generation));
                             tracing::debug!(
                                 leg = leg_name,
@@ -528,19 +526,15 @@ mod tests {
 
     #[test]
     fn origin_mouse_release_skips_in_viewport_so_dom_owns_delivery() {
-        // Inside the origin viewport, DOM `onpointerup` owns release delivery.
         assert!(!mouse_release_should_deliver(
             true,
             ReleaseWindow::OriginInsideViewport
         ));
-        // Outside the origin viewport (e.g., X11 implicit grab), host delivers.
         assert!(mouse_release_should_deliver(
             true,
             ReleaseWindow::OriginOutsideViewport
         ));
-        // Foreign window release delivers regardless of viewport containment.
         assert!(mouse_release_should_deliver(true, ReleaseWindow::Foreign));
-        // Unowned generation never delivers.
         assert!(!mouse_release_should_deliver(
             false,
             ReleaseWindow::OriginOutsideViewport

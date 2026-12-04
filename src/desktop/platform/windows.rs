@@ -37,7 +37,6 @@ impl Sink {
     }
 }
 
-/// Whether the window handling an event is still alive or being destroyed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WindowLifecycle {
     Alive,
@@ -536,9 +535,9 @@ fn use_raw_input_leg<T: Clone + PartialEq + 'static>(joined: JoinedWindow<T>, ct
             ..
         } = event
         {
-            // Idle focus loss (e.g. UAC/UIPI, Win+L) can drop raw up events. Do not
-            // clear on focus gain or mid-drag: clicking an unfocused window delivers
-            // raw press events before `Focused(true)` and before drag activation.
+            // Idle focus loss (UAC/UIPI, Win+L) can drop raw up events. Never clear
+            // on focus gain or mid-drag: clicking an unfocused window delivers raw
+            // presses before `Focused(true)` and drag activation.
             if should_reset_idle_on_focus(
                 *focused,
                 current_bridged_generation(joined, &ctx).is_some(),

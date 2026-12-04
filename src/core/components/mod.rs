@@ -95,10 +95,9 @@ macro_rules! render_element_tag {
 }
 pub(crate) use render_element_tag;
 
-/// Construct an HTML event listener attribute using `AttributeValue::listener`
-/// so programmatic attribute builders work across both Dioxus `0.8.0-alpha.1`
-/// and newer `0.8` git snapshots where `dioxus::html::events::on*` free
-/// functions were replaced by builder trait methods.
+/// An event listener attribute built on `AttributeValue::listener`, which
+/// works on Dioxus `0.8.0-alpha.1` and on later `0.8` snapshots that replaced
+/// the `dioxus::html::events::on*` free functions.
 pub(crate) fn event_attr<Data>(
     name: &'static str,
     mut handler: impl FnMut(Event<Data>) + 'static,
@@ -209,7 +208,7 @@ pub(crate) fn set_or_push_attr(attrs: &mut Vec<Attribute>, attr: Attribute) {
     }
 }
 
-/// Convert `duration` into CSS milliseconds.
+/// `d` in CSS milliseconds.
 #[must_use]
 pub(crate) fn duration_ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1000.0
