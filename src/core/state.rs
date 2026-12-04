@@ -1,6 +1,5 @@
-//! Shared drag state held in a Dioxus [`struct@Store`] for per-field
-//! reactive subscriptions. Payloads stay in Rust memory (zero serialization);
-//! browser `DataTransfer` interop lives in [`crate::external`].
+//! Shared drag state in a Dioxus [`struct@Store`], so readers subscribe per field.
+//! Payloads stay in Rust memory; browser `DataTransfer` interop lives in [`crate::external`].
 
 use std::fmt;
 
@@ -324,7 +323,7 @@ pub struct DndContext<T: Clone + 'static> {
     pub(super) runtime: DragRuntime<T>,
 }
 
-// Manual impls avoid derive adding `T: Copy` / `T: PartialEq` bounds.
+// By hand: derives would add `T: Copy` and `T: PartialEq` bounds.
 impl<T: Clone + 'static> Copy for DndContext<T> {}
 impl<T: Clone + 'static> Clone for DndContext<T> {
     fn clone(&self) -> Self {
@@ -1178,7 +1177,6 @@ mod tests {
             assert_eq!(dnd.settling_rect_peek(), None);
             assert!(dnd.settle_snapshot().is_none());
 
-            // Starting a replacement drag clears any prior settle snapshot.
             dnd.start(DragStart::new(2, Point::new(1.0, 2.0)).with_mode(DragMode::default()));
             assert!(dnd.take_settling(dest).is_some());
             assert_eq!(dnd.settle_snapshot().map(|s| s.payload), Some(2));
@@ -1187,7 +1185,6 @@ mod tests {
             dnd.cancel();
             assert!(dnd.settle_snapshot().is_none());
 
-            // Non-reactive refocus presence probe tracks request/claim/start lifecycle.
             assert!(!dnd.has_refocus_peek());
             dnd.request_refocus(9);
             assert!(dnd.has_refocus_peek());

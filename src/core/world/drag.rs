@@ -17,7 +17,6 @@ use super::state::{
     clear_if_some, set_if_changed, try_peek_copy, DndWorld, WindowRecord, ZoneLocation,
 };
 
-// Identity only (no synchronization); Relaxed suffices and checked_add prevents wrap.
 static NEXT_WORLD_DRAG_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 /// Monotonic generation token minted per [`DndWorld::begin_from`] so even

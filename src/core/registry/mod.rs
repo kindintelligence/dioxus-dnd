@@ -210,7 +210,7 @@ impl<T: Clone + 'static> ZoneRecord<T> {
     }
 }
 
-/// Private per-registration target policy.
+/// Per-registration target policy kept out of the public [`ZoneRecord`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct ZonePolicy {
     pub(crate) allowed_effects: DropEffects,
@@ -788,7 +788,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
     }
 
     /// Re-measure every mounted zone's client rect and await completion
-    /// (synchronous-await counterpart to [`Self::refresh_rects`]).
+    /// (the awaitable counterpart to [`Self::refresh_rects`]).
     pub async fn measure_all(&self) {
         self.measure_now().finish(*self).await;
     }

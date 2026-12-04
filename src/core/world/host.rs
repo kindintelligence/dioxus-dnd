@@ -398,13 +398,11 @@ mod tests {
             world.track_global(GlobalPoint::new(900.0, 900.0));
             assert!(world.rejected_locations().is_empty());
 
-            // cancel_drag clears rejected_locations.
             world.track_global(GlobalPoint::new(550.0, 50.0));
             assert_eq!(world.rejected_locations().len(), 1);
             world.cancel_drag();
             assert!(world.rejected_locations().is_empty());
 
-            // Replacement begin_from clears prior rejected_locations.
             ctx.start(DragStart::new(2u32, Point::new(10.0, 10.0)));
             world.begin_from(key_a);
             world.track_global(GlobalPoint::new(550.0, 50.0));
@@ -413,7 +411,6 @@ mod tests {
             world.begin_from(key_a);
             assert!(world.rejected_locations().is_empty());
 
-            // Rejected drop_at_global clears rejected_locations.
             world.track_global(GlobalPoint::new(550.0, 50.0));
             assert_eq!(world.rejected_locations().len(), 1);
             assert_eq!(
@@ -482,13 +479,12 @@ mod tests {
 
         dom.in_runtime(|| {
             let rec = world.windows()[0];
-            // Idle: does not refresh.
             assert!(!world.update_modifiers_refreshed(Modifiers::CONTROL));
 
             let mut ctx = world.context();
             ctx.start(DragStart::new(1u32, Point::new(10.0, 10.0)));
             world.begin_from(rec.key);
-            // No geometry / global_pointer recorded yet: updates modifier state but cannot refresh hover.
+            // No geometry yet: the modifiers update, but hover cannot refresh.
             assert!(!world.update_modifiers_refreshed(Modifiers::CONTROL));
             assert_eq!(world.modifiers(), Modifiers::CONTROL);
 
@@ -500,14 +496,12 @@ mod tests {
             // Tracked inside the window: changing modifiers refreshes hover once.
             world.track_global(GlobalPoint::new(50.0, 50.0));
             assert!(world.update_modifiers_refreshed(Modifiers::empty()));
-            // Unchanged modifiers: no-op.
             assert!(!world.update_modifiers_refreshed(Modifiers::empty()));
 
             // Tracked in dead space outside all windows: does not resolve a live window.
             world.track_global(GlobalPoint::new(900.0, 900.0));
             assert!(!world.update_modifiers_refreshed(Modifiers::ALT));
 
-            // Bridging disabled: updates modifiers without refreshing global hover.
             world.track_global(GlobalPoint::new(50.0, 50.0));
             world.set_bridging(false);
             assert!(!world.update_modifiers_refreshed(Modifiers::SHIFT));

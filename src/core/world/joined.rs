@@ -97,8 +97,8 @@ impl<T: Clone + 'static> JoinedWindow<T> {
         }
     }
 
-    /// Acceptance-aware, policy-driven variant with lazy `DropQuery`
-    /// construction so unconditional zones never clone `T`.
+    /// Resolve `client` to a `WorldHit` across the joined windows.
+    /// Builds the `DropQuery` lazily, so unconditional zones never clone `T`.
     pub(crate) fn zone_under_query_lazy(
         &self,
         client: Point,
@@ -159,7 +159,7 @@ impl<T: Clone + 'static> JoinedWindow<T> {
         self.world.enter_location(location);
     }
 
-    /// Clear both qualified world hover and the legacy context hover.
+    /// Clear both the world-qualified hover and the context's `over` zone.
     pub fn clear_hover(&self) {
         self.world.clear_hover();
     }

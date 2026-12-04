@@ -29,11 +29,9 @@ impl<T: Clone + 'static> DndWorld<T> {
         });
     }
 
-    // Gate on `ctx.settle_generation()` (not `ctx.settling()`) so a direct
-    // context cancel/reset immediately invalidates a lingering claim while
-    // `retarget_settle` rect writes never wake non-presenting overlays.
-
     pub(crate) fn settle_token(&self, key: WindowKey) -> Option<SettleGeneration> {
+        // Gate on `settle_generation`, not `settling`: a context cancel drops a lingering
+        // claim at once, and `retarget_settle` rect writes never wake other overlays.
         self.ctx.settle_generation()?;
         self.settle_claim
             .try_read()

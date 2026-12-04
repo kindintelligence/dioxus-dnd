@@ -280,9 +280,8 @@ pub fn rank_collisions<T: Clone + 'static>(
             if max_distance == 0.0 {
                 return Vec::new();
             }
-            // Pass 2 (recovery): try proximity strategies in declared order before
-            // containment fallbacks so `FirstMatch([PointerWithin, ClosestCorners])`
-            // honors its proximity strategy during near-miss recovery.
+            // Pass 2 (recovery): proximity strategies run before containment ones, so
+            // `FirstMatch([PointerWithin, ClosestCorners])` recovers a near miss by corners.
             for &strategy in strategies.iter().filter(|s| s.is_proximity()) {
                 let ranked = rank_builtin(strategy, &request, max_distance);
                 if !ranked.is_empty() {

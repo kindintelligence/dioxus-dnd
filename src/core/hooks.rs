@@ -85,7 +85,7 @@ pub fn use_dnd_provider<T: Clone + 'static>() -> DndContext<T> {
         armed: CopyValue::new(None),
         marker: std::marker::PhantomData,
     });
-    // Publish `None` too so nested providers shadow ancestor membership like contexts.
+    // Provide `None` too, so a nested provider shadows an ancestor's membership.
     let joined_share = use_hook(move || {
         let joined_share = try_consume_context::<DndWorld<T>>()
             .filter(|_| try_consume_context::<WorldMembership<T>>().is_none())
@@ -165,7 +165,7 @@ pub fn use_dnd_provider<T: Clone + 'static>() -> DndContext<T> {
 /// it to descendants.
 pub(crate) fn use_rect_refresh_provider() -> RectRefresh {
     let bus = use_hook(|| {
-        // Plain context lookup (not the memoizing hook - we're inside one).
+        // Plain context lookup: this closure already runs inside `use_hook`.
         try_consume_context::<RectRefresh>().unwrap_or_default()
     });
     use_context_provider(|| bus);
@@ -447,8 +447,8 @@ impl<T: Clone + 'static> GeometrySink for RegistryGeometrySink<T> {
     }
 }
 
-/// Fans out one bridge element's mounted handle and measured rect across
-/// every [`use_bridge_world`] registry without allocating child-scope signals.
+/// Fans out one bridge element's mounted handle and measured rect to every
+/// [`use_bridge_world`] registry.
 #[derive(Clone, Default)]
 pub struct BridgeGeometry {
     state: Rc<RefCell<BridgeGeometryState>>,
@@ -705,6 +705,7 @@ pub fn use_bridge_world_with_priority<T: DndPayload>(
 }
 
 /// Register `zone_id` in `T`'s payload world and return its live state.
+///
 /// Call once per coexisting payload type with the same id and [`BridgeGeometry`].
 ///
 /// # Panics
@@ -721,8 +722,7 @@ pub fn use_bridge_world<T: DndPayload>(
     use_bridge_world_with_priority(zone_id, parent, label, accepts, on_drop, geometry, 0)
 }
 
-/// Client (viewport) coordinates of a native `DragEvent` (used by OS-boundary
-/// modules like [`crate::files`] and [`crate::external`]).
+/// Client (viewport) coordinates of a native `DragEvent`.
 #[must_use]
 pub fn client_point(evt: &DragEvent) -> Point {
     let c = evt.client_coordinates();

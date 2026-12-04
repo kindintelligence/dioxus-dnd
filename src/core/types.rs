@@ -8,10 +8,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 // overwrite hand-picked zones in the registry.
 pub(crate) const AUTO_ID_BASE: u64 = 1 << 32;
 
-// Monotonic identity only; Relaxed suffices and checked_add prevents wrap.
 static NEXT_ID: AtomicU64 = AtomicU64::new(AUTO_ID_BASE);
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
+// Ids need only be unique, not ordered with other memory, so `Relaxed` suffices.
 pub(crate) fn next_auto_id(counter: &AtomicU64, label: &str) -> u64 {
     let mut current = counter.load(Ordering::Relaxed);
     loop {

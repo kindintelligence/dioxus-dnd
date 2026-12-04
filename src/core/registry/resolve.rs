@@ -436,9 +436,8 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
                 if max_distance == 0.0 {
                     return None;
                 }
-                // Pass 2 (recovery): try proximity strategies in declared order before
-                // containment fallbacks so `FirstMatch([PointerWithin, ClosestCorners])`
-                // honors its proximity strategy during near-miss recovery.
+                // Pass 2 (recovery): proximity strategies run before containment ones, so
+                // `FirstMatch([PointerWithin, ClosestCorners])` recovers a near miss by corners.
                 for &strategy in strategies.as_slice().iter().filter(|s| s.is_proximity()) {
                     if let Some(hit) = self.resolve_builtin_strategy(
                         strategy,
@@ -675,10 +674,9 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
         rejected
     }
 
-    /// Fused single-pass hot path for `BuiltIn(PointerWithin)` live hover
-    /// (`max_distance == 0.0`): avoids scanning the registry twice, keeps up to
-    /// 4 overlapping conditional zones on the stack, and never invokes
-    /// `make_query` when all containing zones are unconditional.
+    /// Single-pass fast path for `BuiltIn(PointerWithin)` live hover
+    /// (`max_distance == 0.0`). Never calls `make_query` when every containing
+    /// zone is unconditional.
     fn resolve_pointer_within_hover_and_rejected<F: FnMut() -> Option<DropQuery<T>>>(
         &self,
         query: &mut QuerySource<'_, T, F>,

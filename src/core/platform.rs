@@ -1,7 +1,5 @@
-//! Platform shims (`web` and `desktop` features): synchronous web rect/FLIP
-//! reads, pointer capture (not exposed by Dioxus 0.8), viewport size lookup,
-//! and window Escape/blur cancel hooks. All functions are no-ops or return
-//! `None` when their renderer feature is disabled or outside a live window.
+//! Renderer shims for `web` and `desktop`: rect reads, pointer capture, viewport size and
+//! window listeners. Each is a no-op or `None` without its feature or a live window.
 
 use dioxus::prelude::*;
 
@@ -54,12 +52,12 @@ pub(crate) fn flip_rect(node: &MountedData) -> Option<Rect> {
     None
 }
 
-/// Capture `pointer_id` on `node` on web; returns whether capture succeeded.
+/// Capture `pointer_id` on `node` on web (Dioxus 0.8 has no pointer-capture
+/// API); returns whether capture succeeded.
 /// Pass a stable wrapper element (not a child that may re-render mid-drag).
 pub(crate) fn capture_pointer(node: &MountedData, pointer_id: PointerId) -> bool {
     #[cfg(feature = "web")]
     if let Some(el) = node.downcast::<web_sys::Element>() {
-        // Fails only for an already-released/invalid pointer id - harmless.
         return el.set_pointer_capture(pointer_id.as_i32()).is_ok();
     }
     #[cfg(not(feature = "web"))]
@@ -218,7 +216,6 @@ mod web {
         pub(super) fn add(signals: UnboundedSender<WindowSignal>) -> Option<Self> {
             let window = web_sys::window()?;
             let on_key = signals.clone();
-            // Capture phase so drag Escape runs before enclosing dialogs.
             let keydown = Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(
                 move |event: web_sys::KeyboardEvent| {
                     if event.key() == "Escape" && !event.is_composing() {
@@ -236,6 +233,7 @@ mod web {
             let scroll = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
                 let _ = signals.unbounded_send(WindowSignal::Scrolled);
             });
+            // Capture phase so drag Escape runs before enclosing dialogs.
             let _ = window.add_event_listener_with_callback_and_bool(
                 "keydown",
                 keydown.as_ref().unchecked_ref(),

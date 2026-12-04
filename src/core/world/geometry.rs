@@ -1,6 +1,5 @@
-//! Window identity and placement: [`WindowKey`], [`FocusStamp`], the pure
-//! client-px <-> global desktop coordinate conversion math, and the host-fed
-//! [`WindowGeometry`].
+//! Window identity and placement: [`WindowKey`], [`FocusStamp`], the host-fed
+//! [`WindowGeometry`], and client-px <-> global desktop coordinate conversion.
 
 use crate::core::access::TryAccess;
 use std::fmt;
@@ -13,7 +12,6 @@ use crate::core::types::{
     define_auto_id, next_auto_id, GlobalPoint, Point, ScaleFactor, Size, AUTO_ID_BASE,
 };
 
-// Identity/order only (no synchronization); Relaxed suffices and checked_add prevents wrap.
 static NEXT_WINDOW_KEY: AtomicU64 = AtomicU64::new(AUTO_ID_BASE);
 static NEXT_FOCUS_STAMP: AtomicU64 = AtomicU64::new(1);
 
