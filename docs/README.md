@@ -1,6 +1,6 @@
 # dioxus-dnd documentation
 
-Targets dioxus-dnd `4.0.0` with Dioxus `0.8.0-alpha.1` (`cargo add dioxus-dnd`).
+Targets dioxus-dnd `5.0.0` (unreleased; 4.0.0 is on crates.io) with Dioxus `0.8.0-alpha.1` (`cargo add dioxus-dnd`).
 
 Two paired layers:
 

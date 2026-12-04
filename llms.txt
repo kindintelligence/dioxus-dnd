@@ -2,7 +2,7 @@
 
 > Headless, accessible, pure-Rust drag-and-drop primitives for Dioxus: typed in-memory payloads, pointer/touch/keyboard parity, FLIP and drop-settle animations, sortable lists and grids, kanban boards, trees, pan/zoom canvases, multi-select, OS file drops, native DataTransfer interop, headless unit testing, and multi-window desktop drags.
 
-- **Crate version**: `4.0.0` (4.0 API surface)
+- **Crate version**: `5.0.0`, unreleased (5.0 API surface; crates.io has 4.0.0)
 - **Dioxus**: `dioxus = "=0.8.0-alpha.1"` (requires `document` and `mounted` features; `dioxus-desktop = "=0.8.0-alpha.1"` for `desktop`)
 - **MSRV**: Rust `1.88` (edition 2021)
 - **License**: MIT
@@ -518,7 +518,7 @@ fn VirtualSlice(first: usize, last: usize, total: usize, mut scroll_top: Signal<
 | `DragOverlay { settle: bool, settle_ms: u32, settle_easing: String, on_settled }` | `DragOverlay { settle: Option<SettleConfig>, render, render_snapshot, modifiers }` | `SettleConfig::default()` (200ms `Easing::Ease`), `.with_duration(Duration)`, `.with_easing(Easing)`, `.with_on_settled(handler)`. Inline `render` avoids helper child components. |
 | `DndContext::drag_session_id() -> Option<u64>`, `DragSnapshot::session: Option<u64>` | `Option<DragSessionId>` | Typed session id (`as_u64()` for diagnostics). |
 | `DndContext::settle_generation() -> Option<u64>`, `finish_settle_generation(u64)` | `Option<SettleGeneration>`, `finish_settle_generation(SettleGeneration)` | Typed generation token (`as_u64()` for diagnostics). |
-| `ZoneRegistry::{acceptable, step_zone, step_sibling, children_of, first_child, hit_test_closest}` | `acceptable_query`, `step_zone_query`, `step_sibling_query`, `children_of_query`, `first_child_query`, `resolve`, `resolve_hover` | Deprecated payload-only helpers removed; construct queries via `DropQuery::new(payload)`. |
+| `ZoneRegistry::{acceptable, step_zone, step_sibling, children_of, first_child, hit_test_closest}` | `acceptable_query`, `step_zone_query`, `step_sibling_query`, `children_of_query`, `first_child_query`, `resolve`, `resolve_hover` | Deprecated payload-only helpers removed; construct queries via `DropQuery::new(payload)`. 5.0 drops the `_query` suffix again. |
 | `ZoneRegistry::{step_zone, step_sibling}(..., forward: bool)` | `step: Step` (`Step::Next` / `Step::Prev`) | Replaces boolean direction parameter. |
 | `ZoneRegistry::register(rec) -> ()`; `set_mounted(ZoneId, ..)`, `set_rect_if_present(ZoneId, ..)` | `register(rec) -> ZoneRegistration`; `set_mounted(reg, ..)`, `set_rect_if_present(reg, ..)`, `unregister_registration(reg)` | Prevents stale async writes/unmounts from colliding with same-id replacements. `set_rect(ZoneId, Rect)` still takes `ZoneId`. |
 | `ReleasePolicy::sticky_hover: bool`, `.with_sticky_hover(bool)` | `ReleasePolicy::retention: HoverRetention`, `.with_retention(HoverRetention)` | `HoverRetention::Exact` (default) or `HoverRetention::Sticky`. Use `ReleasePolicy::first_match(...)` for fallback strategy chains. |
