@@ -287,6 +287,23 @@ impl<K: SortableKey> PreviewDrop<K> {
     }
 }
 
+/// A keyboard drop into another group hands focus to the item there, so the
+/// card still mounted in its old group can't claim it.
+fn refocus_moved_item<K: SortableKey>(
+    mut dnd: DndContext<SortablePayload<K>>,
+    mode: crate::core::DragMode,
+    active: &SortablePayload<K>,
+    group: SortableGroupId,
+) {
+    if mode.is_keyboard() && active.group != group {
+        dnd.request_refocus(SortablePayload::new(
+            group,
+            active.item.clone(),
+            active.position,
+        ));
+    }
+}
+
 #[component]
 fn ProvideParentZone(zone_id: ZoneId, children: Element) -> Element {
     use_context_provider(|| ParentZone(zone_id));
@@ -691,6 +708,7 @@ fn SortableGroupInstance<K: SortableKey>(
                 if let Some(last_target) = last_drop_target {
                     last_target.record(peek_settle_token(&dnd, joined), group_id);
                 }
+                refocus_moved_item(dnd, outcome.mode, &active, group_id);
                 reorder.call(
                     ReorderEvent::new(
                         active.item,
@@ -1076,6 +1094,7 @@ pub fn SortableItem<K: SortableKey>(
         if let Some(last_target) = last_drop_target {
             last_target.record(peek_settle_token(&dnd, joined), group.id);
         }
+        refocus_moved_item(dnd, outcome.mode, &active, group.id);
         group.on_reorder.call(
             ReorderEvent::new(
                 active.item,

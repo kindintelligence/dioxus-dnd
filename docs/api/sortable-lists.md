@@ -84,8 +84,8 @@ fn SortableBoard() -> Element {
 - `SortablePayload<K>` (`#[non_exhaustive]`; `SortablePayload::new(group, item, position)`): fields
   `group`, `item`, `position`, and `selected: Vec<K>` (`.with_selected(Vec<K>)`; with
   `K: PartialEq`: `count() -> usize` and `dragged_items() -> Vec<K>` return the distinct `selected`
-  batch when there are two or more, otherwise `[item]`). `PartialEq` / `Eq` compares `item` only
-  (ignoring `group`, `position`, and `selected`, so cross-group keyboard drops restore focus).
+  batch when there are two or more, otherwise `[item]`). `PartialEq` / `Eq` compares `group` and
+  `item` (ignoring `position` and `selected`).
 - `ReorderEvent<K>` (non-exhaustive; `ReorderEvent::new`) fields: `active: K`,
   `from_group: SortableGroupId`, `to_group: SortableGroupId`, `target: DropPlacement<K>`, and
   `selected: Vec<K>` (`.with_selected(Vec<K>)`, `moved_items() -> Vec<K>` requiring

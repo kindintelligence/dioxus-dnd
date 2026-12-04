@@ -2059,6 +2059,122 @@ fn cross_group_keyboard_drop_focuses_the_moved_card() {
 }
 
 #[test]
+fn a_cross_group_keyboard_drop_with_an_async_on_reorder_focuses_the_moved_card() {
+    const TODO: SortableGroupId = SortableGroupId::new(10);
+    const DONE: SortableGroupId = SortableGroupId::new(20);
+    type Board = Signal<HashMap<SortableGroupId, Vec<u32>>>;
+    thread_local! {
+        static PENDING: RefCell<Option<ReorderEvent<u32>>> = const { RefCell::new(None) };
+        static BOARD: RefCell<Option<Board>> = const { RefCell::new(None) };
+    }
+
+    fn app() -> Element {
+        let board = use_signal(|| HashMap::from([(TODO, vec![1u32]), (DONE, vec![2u32])]));
+        BOARD.with_borrow_mut(|slot| *slot = Some(board));
+        // The app applies the move later, as after a server round trip.
+        let on_reorder = move |ev: ReorderEvent<u32>| {
+            PENDING.with_borrow_mut(|pending| *pending = Some(ev));
+        };
+        let todo_cards = board.read()[&TODO].clone();
+        let done_cards = board.read()[&DONE].clone();
+        rsx! {
+            SortableProvider::<u32> {
+                SortableGroup::<u32> {
+                    id: TODO,
+                    label: "Todo",
+                    "data-test-id": "todo-group",
+                    on_reorder,
+                    for (pos, id) in todo_cards.into_iter().enumerate() {
+                        SortableItem::<u32> {
+                            key: "{id}",
+                            id,
+                            position: pos,
+                            label: format!("Card {id}"),
+                            "data-test-id": format!("todo-card-{id}"),
+                            "Card {id}"
+                        }
+                    }
+                }
+                SortableGroup::<u32> {
+                    id: DONE,
+                    label: "Done",
+                    "data-test-id": "done-group",
+                    on_reorder,
+                    for (pos, id) in done_cards.into_iter().enumerate() {
+                        SortableItem::<u32> {
+                            key: "{id}",
+                            id,
+                            position: pos,
+                            label: format!("Card {id}"),
+                            "data-test-id": format!("done-card-{id}"),
+                            "Card {id}"
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut dom = TestDom::new(app);
+    let mut ids = ElementIdTracker::default();
+    dom.rebuild(&mut ids);
+    let mount_rect = |dom: &mut TestDom, id: dioxus::core::ElementId, rect: Rect| {
+        let mounted = TestMounted::tracking(Rc::new(Cell::new(rect)), Rc::default());
+        let focused = mounted.focused.clone();
+        dispatch_mounted(dom, id, mounted);
+        focused
+    };
+    let todo_card = ids.id("todo-card-1");
+    mount_rect(
+        &mut dom,
+        ids.id("todo-group"),
+        Rect::new(0.0, 0.0, 120.0, 120.0),
+    );
+    let old_focus = mount_rect(&mut dom, todo_card, Rect::new(0.0, 0.0, 120.0, 40.0));
+    mount_rect(
+        &mut dom,
+        ids.id("done-group"),
+        Rect::new(200.0, 0.0, 120.0, 120.0),
+    );
+    mount_rect(
+        &mut dom,
+        ids.id("done-card-2"),
+        Rect::new(200.0, 0.0, 120.0, 40.0),
+    );
+    flush_dom(&mut dom, &mut ids);
+
+    dispatch_focus(&mut dom, todo_card);
+    for key in [
+        Key::Character(" ".into()),
+        Key::ArrowDown,
+        Key::ArrowDown,
+        Key::Character(" ".into()),
+    ] {
+        dispatch_key(&mut dom, todo_card, key);
+        flush_dom(&mut dom, &mut ids);
+    }
+    let event = PENDING
+        .with_borrow_mut(Option::take)
+        .expect("the drop reported a move");
+    assert!(!old_focus.get(), "the card left behind must not take focus");
+
+    let mut board = BOARD.with_borrow(|slot| slot.expect("app mounted"));
+    dom.in_runtime(|| apply_group_reorder(&mut board.write(), &event));
+    flush_dom(&mut dom, &mut ids);
+    let moved_focus = mount_rect(
+        &mut dom,
+        ids.id("done-card-1"),
+        Rect::new(200.0, 40.0, 120.0, 40.0),
+    );
+    flush_dom(&mut dom, &mut ids);
+
+    assert!(
+        moved_focus.get(),
+        "the moved card takes focus when it mounts"
+    );
+}
+
+#[test]
 fn sortable_live_region_forwards_as_tag() {
     fn app() -> Element {
         rsx! {

@@ -205,7 +205,8 @@ fn keyboard_drop<T: DndPayload>(
                 }
                 return;
             }
-            if !rt.dnd.dragging_peek() {
+            // The drop handler may already have named where focus goes.
+            if !rt.dnd.dragging_peek() && !rt.dnd.has_refocus_peek() {
                 rt.dnd.request_refocus(payload);
             }
             let name = record.label.unwrap_or_else(|| (strings.zone)(target));

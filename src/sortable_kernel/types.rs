@@ -32,7 +32,7 @@ define_auto_id! {
     }
 }
 
-/// Equal when both name the same item, regardless of group or position.
+/// Equal when both name the same item in the same group.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct SortablePayload<K> {
@@ -46,7 +46,7 @@ pub struct SortablePayload<K> {
 
 impl<K: PartialEq> PartialEq for SortablePayload<K> {
     fn eq(&self, other: &Self) -> bool {
-        self.item == other.item
+        self.group == other.group && self.item == other.item
     }
 }
 
