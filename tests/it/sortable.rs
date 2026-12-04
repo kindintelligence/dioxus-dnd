@@ -296,6 +296,64 @@ fn sortable_group_live_preview_gap_hover_does_not_flash_append() {
     );
 }
 
+#[test]
+fn a_live_preview_drop_commits_the_order_the_preview_showed() {
+    const GROUP: SortableGroupId = SortableGroupId::new(1);
+    thread_local! {
+        static ORDER: RefCell<Vec<u32>> = RefCell::new(vec![1, 2, 3]);
+    }
+
+    fn app() -> Element {
+        rsx! {
+            SortableProvider::<u32> {
+                DragSimProbe::<SortablePayload<u32>> {}
+                SortableGroup::<u32> {
+                    id: GROUP,
+                    label: "shown-group",
+                    live_preview: true,
+                    on_reorder: move |ev: ReorderEvent<u32>| {
+                        ORDER.with_borrow_mut(|order| apply_reorder(order, &ev));
+                    },
+                    for (pos, id) in [1u32, 2, 3].into_iter().enumerate() {
+                        SortableItem::<u32> {
+                            key: "{id}",
+                            id,
+                            position: pos,
+                            label: format!("shown-item-{id}"),
+                            "item-{id}"
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut dom = TestDom::new(app);
+    dom.rebuild_in_place();
+    let mut sim = drag_sim::<SortablePayload<u32>>();
+    sim.place_by_label(dom.vdom(), "shown-group", Rect::new(0.0, 0.0, 200.0, 140.0));
+    sim.place_by_label(dom.vdom(), "shown-item-1", Rect::new(0.0, 0.0, 200.0, 40.0));
+    let item_2 = sim.place_by_label(
+        dom.vdom(),
+        "shown-item-2",
+        Rect::new(0.0, 48.0, 200.0, 40.0),
+    );
+    sim.place_by_label(
+        dom.vdom(),
+        "shown-item-3",
+        Rect::new(0.0, 96.0, 200.0, 40.0),
+    );
+
+    sim.pick_up(dom.vdom(), SortablePayload::new(GROUP, 1, 0));
+    sim.move_to(dom.vdom(), Point::new(100.0, 80.0));
+    dom.rerender();
+    // The preview slid item 2 up into slot 0; a release re-measures it there.
+    sim.place(dom.vdom(), item_2, Rect::new(0.0, 0.0, 200.0, 40.0));
+    sim.release(dom.vdom());
+
+    assert_eq!(ORDER.with_borrow(Clone::clone), [2, 1, 3]);
+}
+
 // --- SortableGroup live_preview survives mid-drag RectRefresh -------------
 
 #[test]

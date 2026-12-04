@@ -89,6 +89,16 @@ enum CachedPlacement {
     Origin,
 }
 
+/// What a group's preview showed for a drop of its own drag.
+pub(super) enum Shown<K> {
+    /// The dragged item moved to this placement.
+    Move(DropPlacement<K>),
+    /// The dragged item back in its own slot.
+    Origin,
+    /// No placement; the zone that caught the drop decides.
+    Nothing,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ProjectedPlacementKey {
     drag_gen: Option<DragGeneration>,
@@ -482,6 +492,24 @@ impl<K: SortableKey> PreviewTracker<K> {
             target,
             slot_placement(strategy, from, to),
         ))
+    }
+
+    /// The placement the preview last showed for this group's own drag.
+    pub(super) fn shown_drop(&self) -> Shown<K> {
+        let Some(cache) = self.cache.try_read().while_alive() else {
+            return Shown::Nothing;
+        };
+        match cache.last_placement {
+            None => Shown::Nothing,
+            Some(CachedPlacement::Origin) => Shown::Origin,
+            Some(CachedPlacement::Append) => Shown::Move(DropPlacement::Append),
+            Some(CachedPlacement::Slot { index, placement }) => cache
+                .ordered_ids
+                .get(index)
+                .map_or(Shown::Nothing, |target| {
+                    Shown::Move(DropPlacement::from_item(target.clone(), placement))
+                }),
+        }
     }
 
     /// Translation that keeps the dragged `key` under the pointer, within the

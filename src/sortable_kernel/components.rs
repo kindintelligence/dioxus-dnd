@@ -33,7 +33,7 @@ use super::keys::{report_duplicate_item_ids, unique_render_keys, KeySource};
 use super::preview::{
     compute_selected_batch_from_items, pointer_over_selected_peer, use_group_preview, GroupContext,
     GroupPreview, LastDropTargetGroup, LivePreviewOffset, PreviewInputs, SelectedBatch,
-    SelectedSet,
+    SelectedSet, Shown,
 };
 use super::types::{
     item_drop_placement, DropPlacement, ItemSettleState, ItemSlot, LivePreviewStyle, MountedItem,
@@ -240,39 +240,47 @@ impl ItemStyle<'_> {
     }
 }
 
-/// Where a group's zones send a pointer drop under
-/// [`SortTargeting::Slot`]: whichever of them caught it, a drop from inside
-/// the group lands in the slot the group's tracker resolved.
-struct SlotDrop<K: SortableKey> {
+/// Where a group's zones send a pointer drop of the group's own drag: the
+/// placement its preview showed, whichever zone caught it.
+struct PreviewDrop<K: SortableKey> {
     group_id: SortableGroupId,
     preview: GroupPreview<K>,
     last_target: Option<LastDropTargetGroup<K>>,
     reorder: Callback<ReorderEvent<K>>,
 }
 
-impl<K: SortableKey> SlotDrop<K> {
-    /// Deliver `outcome` to its slot, or hand it back when it is not a slot
-    /// drop (edge targeting, a keyboard drop, or a drag from another group).
+impl<K: SortableKey> PreviewDrop<K> {
+    /// Deliver `outcome` as the preview showed it, or hand it back when the
+    /// preview showed nothing for it.
     fn deliver(
         self,
         outcome: DropOutcome<SortablePayload<K>>,
         targeting: SortTargeting,
         settle_token: Option<SettleGeneration>,
     ) -> Option<DropOutcome<SortablePayload<K>>> {
-        let is_slot_drop = targeting == SortTargeting::Slot
-            && outcome.mode.is_pointer()
-            && outcome.payload.group == self.group_id;
-        if !is_slot_drop {
+        if !outcome.mode.is_pointer() || outcome.payload.group != self.group_id {
             return Some(outcome);
         }
-        // The dragged item settles into its own (possibly unchanged) slot.
+        let shown = match targeting {
+            SortTargeting::Slot => self
+                .preview
+                .tracker
+                .slot_drop(&outcome.payload.item, outcome.client)
+                .map_or(Shown::Origin, Shown::Move),
+            SortTargeting::Edge => self.preview.tracker.shown_drop(),
+        };
+        let placement = match shown {
+            Shown::Nothing => return Some(outcome),
+            Shown::Origin => None,
+            Shown::Move(placement) => Some(placement),
+        };
         if let Some(last_target) = self.last_target {
             last_target.record(settle_token, self.group_id);
         }
-        let active = outcome.payload;
-        if let Some(target) = self.preview.tracker.slot_drop(&active.item, outcome.client) {
+        if let Some(placement) = placement {
+            let active = outcome.payload;
             self.reorder.call(
-                ReorderEvent::new(active.item, self.group_id, self.group_id, target)
+                ReorderEvent::new(active.item, self.group_id, self.group_id, placement)
                     .with_selected(active.selected),
             );
         }
@@ -602,14 +610,14 @@ fn SortableGroupInstance<K: SortableKey>(
             priority,
             as_tag,
             on_drop: move |outcome: DropOutcome<SortablePayload<K>>| {
-                let slot = SlotDrop {
+                let shown = PreviewDrop {
                     group_id,
                     preview,
                     last_target: last_drop_target,
                     reorder,
                 };
                 let Some(outcome) =
-                    slot.deliver(outcome, *targeting_state.peek(), peek_settle_token(&dnd, joined))
+                    shown.deliver(outcome, *targeting_state.peek(), peek_settle_token(&dnd, joined))
                 else {
                     return;
                 };
@@ -967,13 +975,13 @@ pub fn SortableItem<K: SortableKey>(
         query.mode.is_pointer() || query.payload.group != group.id || query.payload.item != *target
     });
     let on_drop = use_callback(move |outcome: DropOutcome<SortablePayload<K>>| {
-        let slot = SlotDrop {
+        let shown = PreviewDrop {
             group_id: group.id,
             preview: group.preview,
             last_target: last_drop_target,
             reorder: group.on_reorder,
         };
-        let Some(outcome) = slot.deliver(
+        let Some(outcome) = shown.deliver(
             outcome,
             *group.targeting.peek(),
             peek_settle_token(&dnd, joined),
