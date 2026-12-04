@@ -23,7 +23,7 @@ pub use draggable::{use_draggable_attrs, Draggable, DraggableAttrs, DraggableOpt
 pub(crate) use drop_zone::FlatDropZone;
 pub use drop_zone::{
     use_drop_zone_attrs, use_parent_zone, BridgeDropZone, BridgeParentZoneBoundary, DropZone,
-    DropZoneAttrs, DropZoneOptions, ParentZone,
+    DropZoneAttrs, DropZoneOptions, ParentZone, ZoneState,
 };
 pub use handle::{DragHandle, NoDrag};
 pub use overlay::{DragOverlay, SettleConfig, SettleSlot};

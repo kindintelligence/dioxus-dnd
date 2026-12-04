@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use dioxus::prelude::*;
 use dioxus_dnd::core::{
-    rank_collisions, BridgeGeometry, CollisionRequest, GlobalPoint, ScaleFactor, ZoneCandidate,
-    ZoneLocation,
+    rank_collisions, use_bridge_world, BridgeGeometry, CollisionRequest, GlobalDrop, GlobalPoint,
+    ScaleFactor, ZoneCandidate, ZoneLocation,
 };
 use dioxus_dnd::grid::{cell_of, index_of, GridCell};
 use dioxus_dnd::prelude::*;

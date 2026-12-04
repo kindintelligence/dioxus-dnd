@@ -28,13 +28,13 @@ pub use components::{
     use_draggable_attrs, use_drop_zone_attrs, use_parent_zone, BridgeDropZone,
     BridgeParentZoneBoundary, DndProvider, DragHandle, DragOverlay, Draggable, DraggableAttrs,
     DraggableOptions, DropZone, DropZoneAttrs, DropZoneOptions, NoDrag, ParentZone, SettleConfig,
-    SettleSlot,
+    SettleSlot, ZoneState,
 };
 pub use effects::{DropEffects, DropQuery};
 pub use hooks::{
     client_point, element_point, try_use_dnd, try_use_rect_refresh, try_use_zone_registry,
     use_bridge_world, use_dnd, use_dnd_provider, use_rect_refresh, use_zone_id, use_zone_registry,
-    BridgeGeometry, BridgeWorld,
+    BridgeGeometry,
 };
 pub use machine::{
     transition, transition_with, GestureEffect, GestureEvent, GesturePhase, Promotion,

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use dioxus::html::MountedData;
 use dioxus::prelude::*;
 
-use super::components::{drop_query, update_drag_hover};
+use super::components::{drop_query, update_drag_hover, ZoneState};
 use super::effects::DropQuery;
 use super::registry::{
     RectRefresh, RefreshThunkId, ZonePolicy, ZoneRecord, ZoneRegistration, ZoneRegistry,
@@ -575,18 +575,7 @@ impl BridgeGeometry {
     }
 }
 
-/// Live, type-erased state of one payload world at a bridge zone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub struct BridgeWorld {
-    /// An acceptable drag of this world's payload is in flight.
-    pub active: bool,
-    /// That drag currently hovers this zone.
-    pub over: bool,
-    /// A rejecting drag of this world's payload currently hovers this zone.
-    pub rejected: bool,
-}
-
-struct BridgeWorldRegistration {
+struct BridgeRegistration {
     zone_id: ZoneId,
     geometry: BridgeGeometry,
     registration: ZoneRegistration,
@@ -607,7 +596,7 @@ pub fn use_bridge_world_with_priority<T: DndPayload>(
     on_drop: EventHandler<DropOutcome<T>>,
     geometry: BridgeGeometry,
     priority: i32,
-) -> BridgeWorld {
+) -> ZoneState {
     let dnd = use_dnd::<T>();
     let joined = use_joined_window::<T>();
     let mut reg = use_zone_registry::<T>();
@@ -626,7 +615,7 @@ pub fn use_bridge_world_with_priority<T: DndPayload>(
         record.accepts = has_accepts.then_some(registered_accepts);
         let registration = reg.register(record);
         let writer = geometry.register(reg, registration);
-        Rc::new(RefCell::new(Some(BridgeWorldRegistration {
+        Rc::new(RefCell::new(Some(BridgeRegistration {
             zone_id,
             geometry: geometry.clone(),
             registration,
@@ -679,7 +668,7 @@ pub fn use_bridge_world_with_priority<T: DndPayload>(
         record.accepts = has_accepts.then_some(registered_accepts);
         let registration = reg.register(record);
         let writer = geometry.register(reg, registration);
-        *effect_registrations.borrow_mut() = Some(BridgeWorldRegistration {
+        *effect_registrations.borrow_mut() = Some(BridgeRegistration {
             zone_id,
             geometry,
             registration,
@@ -712,11 +701,7 @@ pub fn use_bridge_world_with_priority<T: DndPayload>(
     let is_rejected_memo = use_memo(use_reactive!(|(dragging, acceptable, zone_id)| {
         dragging && !acceptable && is_zone_rejected(&dnd, joined, zone_id)
     }));
-    BridgeWorld {
-        active: acceptable,
-        over: is_over_memo(),
-        rejected: is_rejected_memo(),
-    }
+    ZoneState::new(acceptable, is_over_memo(), is_rejected_memo())
 }
 
 /// Register `zone_id` in `T`'s payload world and return its live state.
@@ -732,7 +717,7 @@ pub fn use_bridge_world<T: DndPayload>(
     accepts: Option<Callback<DropQuery<T>, bool>>,
     on_drop: EventHandler<DropOutcome<T>>,
     geometry: BridgeGeometry,
-) -> BridgeWorld {
+) -> ZoneState {
     use_bridge_world_with_priority(zone_id, parent, label, accepts, on_drop, geometry, 0)
 }
 

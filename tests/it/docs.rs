@@ -466,6 +466,8 @@ fn llms_txt_documents_every_prelude_export() {
         "cell_of",
         "index_of",
         "GridCell",
+        "GlobalDrop",
+        "use_bridge_world",
     ] {
         assert!(
             !extracted.contains(moved),

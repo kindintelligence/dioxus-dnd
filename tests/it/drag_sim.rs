@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use dioxus::prelude::*;
-use dioxus_dnd::core::{GlobalPoint, ScaleFactor};
+use dioxus_dnd::core::{GlobalDrop, GlobalPoint, ScaleFactor};
 use dioxus_dnd::prelude::*;
 use dioxus_dnd::test::{drag_sim, DragSimProbe};
 

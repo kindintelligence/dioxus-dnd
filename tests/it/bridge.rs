@@ -1,4 +1,4 @@
-//! `BridgeDropZone`, `bridge_drop_zone!` and `BridgeWorld`: one box
+//! `BridgeDropZone`, `bridge_drop_zone!` and `use_bridge_world`: one box
 //! registered in several payload worlds, with per-world rejection, priority
 //! and semantic tags.
 
@@ -6,13 +6,13 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use dioxus::prelude::*;
-use dioxus_dnd::core::BridgeGeometry;
+use dioxus_dnd::core::{use_bridge_world, BridgeGeometry};
 use dioxus_dnd::prelude::*;
 use dioxus_dnd::test::{drag_sim, DragSimProbe};
 
 use super::harness::*;
 
-// --- BridgeDropZone, bridge_drop_zone!, and BridgeWorld ---------------------
+// --- BridgeDropZone, bridge_drop_zone!, and use_bridge_world ----------------
 
 dioxus_dnd::bridge_drop_zone!(pub ParityBridge {
     (u32, accepts_a, on_drop_a),
@@ -30,7 +30,7 @@ fn bridge_drop_zone_macro_and_world_support_data_rejected_priority_and_as_tag() 
     #[derive(Clone, Props)]
     struct BridgeProps {
         drops: Rc<RefCell<Vec<(&'static str, u32)>>>,
-        world_state: Rc<Cell<BridgeWorld>>,
+        world_state: Rc<Cell<ZoneState>>,
     }
     impl PartialEq for BridgeProps {
         fn eq(&self, other: &Self) -> bool {
@@ -42,7 +42,7 @@ fn bridge_drop_zone_macro_and_world_support_data_rejected_priority_and_as_tag() 
     #[component]
     fn WorldRejectProbe(
         drops: Rc<RefCell<Vec<(&'static str, u32)>>>,
-        world_state: Rc<Cell<BridgeWorld>>,
+        world_state: Rc<Cell<ZoneState>>,
     ) -> Element {
         let geometry = use_hook(BridgeGeometry::default);
         let accepts = Callback::new(|query: DropQuery<u32>| query.payload >= 10);
@@ -61,7 +61,7 @@ fn bridge_drop_zone_macro_and_world_support_data_rejected_priority_and_as_tag() 
         rsx! {
             div {
                 class: "world-probe",
-                "data-rejected": if world.rejected { "true" },
+                "data-rejected": if world.is_rejected() { "true" },
                 "world probe"
             }
         }
@@ -129,7 +129,7 @@ fn bridge_drop_zone_macro_and_world_support_data_rejected_priority_and_as_tag() 
     }
 
     let drops = Rc::new(RefCell::new(Vec::new()));
-    let world_state = Rc::new(Cell::new(BridgeWorld::default()));
+    let world_state = Rc::new(Cell::new(ZoneState::default()));
     let mut dom = TestDom::new_with_props(
         app,
         BridgeProps {
@@ -147,7 +147,7 @@ fn bridge_drop_zone_macro_and_world_support_data_rejected_priority_and_as_tag() 
         !sec_idle.contains("data-rejected") && !art_idle.contains("data-rejected"),
         "idle bridge zones must omit data-rejected: {idle_html}"
     );
-    assert!(!world_state.get().rejected);
+    assert!(!world_state.get().is_rejected());
 
     let mut sim = drag_sim::<u32>();
     let bridge_rect = Rect::new(0.0, 0.0, 120.0, 80.0);
@@ -227,15 +227,15 @@ fn bridge_drop_zone_macro_and_world_support_data_rejected_priority_and_as_tag() 
         "leaving ParityBridge must clear data-rejected: <article {left_art}>"
     );
     assert!(
-        world_state.get().rejected,
+        world_state.get().is_rejected(),
         "use_bridge_world must report world.rejected == true while hovered by rejected payload"
     );
-    assert!(!world_state.get().over && !world_state.get().active);
+    assert!(!world_state.get().is_over() && !world_state.get().is_active());
 
     sim.move_to(dom.vdom(), Point::new(900.0, 900.0));
     flush(&mut dom);
     assert!(
-        !world_state.get().rejected,
+        !world_state.get().is_rejected(),
         "use_bridge_world must clear world.rejected after pointer leaves"
     );
     sim.cancel(dom.vdom());
@@ -245,7 +245,7 @@ fn bridge_drop_zone_macro_and_world_support_data_rejected_priority_and_as_tag() 
     flush(&mut dom);
     let accepted_world = world_state.get();
     assert!(
-        accepted_world.active && accepted_world.over && !accepted_world.rejected,
+        accepted_world == ZoneState::Over,
         "accepted hover on use_bridge_world must set active/over without rejected: {accepted_world:?}"
     );
     sim.cancel(dom.vdom());

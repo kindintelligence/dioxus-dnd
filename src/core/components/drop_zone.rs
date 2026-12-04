@@ -203,17 +203,56 @@ impl<T: DndPayload> DropZoneOptions<T> {
     }
 }
 
+/// What the drag in flight means for one drop zone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ZoneState {
+    /// No drag this zone accepts is in flight, and none it rejects is over it.
+    #[default]
+    Idle,
+    /// A drag this zone accepts is in flight, not over it.
+    Available,
+    /// A drag this zone accepts is over it.
+    Over,
+    /// A drag this zone rejects is over it.
+    Rejected,
+}
+
+impl ZoneState {
+    pub(crate) const fn new(acceptable: bool, over: bool, rejected: bool) -> Self {
+        match (acceptable, over, rejected) {
+            (true, true, _) => Self::Over,
+            (true, false, _) => Self::Available,
+            (false, _, true) => Self::Rejected,
+            (false, _, false) => Self::Idle,
+        }
+    }
+
+    /// A drag this zone accepts is in flight (`data-active`).
+    #[must_use]
+    pub const fn is_active(self) -> bool {
+        matches!(self, Self::Available | Self::Over)
+    }
+
+    /// A drag this zone accepts is over it (`data-over`).
+    #[must_use]
+    pub const fn is_over(self) -> bool {
+        matches!(self, Self::Over)
+    }
+
+    /// A drag this zone rejects is over it (`data-rejected`).
+    #[must_use]
+    pub const fn is_rejected(self) -> bool {
+        matches!(self, Self::Rejected)
+    }
+}
+
 /// Live drop-zone state and attribute bundle returned by [`use_drop_zone_attrs`].
 #[derive(Clone, PartialEq)]
 pub struct DropZoneAttrs {
     /// Stable identifier registered in [`crate::core::ZoneRegistry`].
     pub zone_id: ZoneId,
-    /// Whether an acceptable drag is currently in flight.
-    pub active: bool,
-    /// Whether an acceptable drag currently hovers this zone.
-    pub over: bool,
-    /// Whether a rejecting drag currently hovers this zone.
-    pub rejected: bool,
+    /// What the drag in flight means for this zone.
+    pub state: ZoneState,
     /// Nearest tracked edge during pointer hover, when `edge` is configured.
     pub edge: Option<Edge>,
     on_mounted_cb: Callback<Rc<MountedData>>,
@@ -223,9 +262,7 @@ impl fmt::Debug for DropZoneAttrs {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DropZoneAttrs")
             .field("zone_id", &self.zone_id)
-            .field("active", &self.active)
-            .field("over", &self.over)
-            .field("rejected", &self.rejected)
+            .field("state", &self.state)
             .field("edge", &self.edge)
             .finish_non_exhaustive()
     }
@@ -235,16 +272,16 @@ impl DropZoneAttrs {
     /// Push presence-only `data-*` attributes (`data-active`, `data-edge`,
     /// `data-over`, `data-rejected`) in sorted name order into `attrs`.
     pub(crate) fn push_data_attrs(&self, attrs: &mut Vec<Attribute>) {
-        if self.active {
+        if self.state.is_active() {
             attrs.push(Attribute::new("data-active", "true", None, false));
         }
         if let Some(edge) = self.edge {
             attrs.push(Attribute::new("data-edge", edge.as_str(), None, false));
         }
-        if self.over {
+        if self.state.is_over() {
             attrs.push(Attribute::new("data-over", "true", None, false));
         }
-        if self.rejected {
+        if self.state.is_rejected() {
             attrs.push(Attribute::new("data-rejected", "true", None, false));
         }
     }
@@ -253,10 +290,10 @@ impl DropZoneAttrs {
     /// `data-over`, `data-rejected`) without `onmounted`, in sorted name order.
     #[must_use]
     pub fn data_attrs(&self) -> Vec<Attribute> {
-        let cap = usize::from(self.active)
+        let cap = usize::from(self.state.is_active())
             + usize::from(self.edge.is_some())
-            + usize::from(self.over)
-            + usize::from(self.rejected);
+            + usize::from(self.state.is_over())
+            + usize::from(self.state.is_rejected());
         if cap == 0 {
             return Vec::new();
         }
@@ -280,10 +317,10 @@ impl DropZoneAttrs {
     #[must_use]
     pub fn attrs(&self) -> Vec<Attribute> {
         let cap = 1
-            + usize::from(self.active)
+            + usize::from(self.state.is_active())
             + usize::from(self.edge.is_some())
-            + usize::from(self.over)
-            + usize::from(self.rejected);
+            + usize::from(self.state.is_over())
+            + usize::from(self.state.is_rejected());
         let mut attrs = Vec::with_capacity(cap);
         self.push_data_attrs(&mut attrs);
         let on_mounted = self.on_mounted_cb;
@@ -388,9 +425,7 @@ fn use_drop_zone_attrs_with_parent<T: DndPayload>(
 
     DropZoneAttrs {
         zone_id,
-        active: is_acceptable,
-        over: is_over,
-        rejected: is_rejected,
+        state: ZoneState::new(is_acceptable, is_over, is_rejected),
         edge: live_edge,
         on_mounted_cb,
     }
@@ -685,13 +720,13 @@ fn BridgeDropZoneInstance<A: DndPayload, B: DndPayload>(
         &["data-active", "data-over", "data-rejected", "onmounted"],
     );
     let mut merged_attrs = Vec::with_capacity(attributes.len() + 4);
-    if a.active || b.active {
+    if a.is_active() || b.is_active() {
         merged_attrs.push(Attribute::new("data-active", "true", None, false));
     }
-    if a.over || b.over {
+    if a.is_over() || b.is_over() {
         merged_attrs.push(Attribute::new("data-over", "true", None, false));
     }
-    if a.rejected || b.rejected {
+    if a.is_rejected() || b.is_rejected() {
         merged_attrs.push(Attribute::new("data-rejected", "true", None, false));
     }
     merged_attrs.push(super::event_attr(
@@ -804,9 +839,9 @@ macro_rules! bridge_drop_zone {
                     geometry.clone(),
                     priority,
                 );
-                active |= world.active;
-                over |= world.over;
-                rejected |= world.rejected;
+                active |= world.is_active();
+                over |= world.is_over();
+                rejected |= world.is_rejected();
             )+
 
             let mut merged_attrs = ::std::vec::Vec::with_capacity(attributes.len() + 4);
@@ -1411,7 +1446,7 @@ mod tests {
                 EventHandler::new(|_| {}),
                 geometry,
             );
-            world_rejected.set(w.rejected);
+            world_rejected.set(w.is_rejected());
             rsx! { div { "probe" } }
         }
 

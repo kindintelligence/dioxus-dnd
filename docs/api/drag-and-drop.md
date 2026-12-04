@@ -151,8 +151,8 @@ When you need zero wrapper elements or custom HTML tags (`<tr>`, `<li>`, custom 
   `DropZoneOptions::new(on_drop)` plus `.with_id()`, `.with_label()`, `.with_accepts()` (a
   `Callback<DropQuery<T>, bool>`), `.with_allowed_effects()`, `.with_edge()`, `.with_priority()`. Spread
   `..zone.attrs()` onto your element (or `zone.data_attrs()` plus `zone.on_mounted(data)` when
-  composing with another hook on one element) and read `zone.zone_id`, `zone.active`, `zone.over`,
-  `zone.rejected`, `zone.edge`.
+  composing with another hook on one element) and read `zone.zone_id`, `zone.state` (a `ZoneState`:
+  `Idle`, `Available`, `Over` or `Rejected`) and `zone.edge`.
 - `use_draggable_attrs::<T>(DraggableOptions<T>) -> DraggableAttrs`: construct options via
   `DraggableOptions::new(payload)` plus `.with_drag_id()`, `.with_zone()`, `.with_effect()`,
   `.with_disabled()`, `.with_activation()`, `.with_touch()`, `.with_label()`,

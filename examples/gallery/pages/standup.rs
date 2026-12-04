@@ -25,7 +25,7 @@ pub fn StandupPage() -> Element {
                 rows: vec![
                     ("bridge_drop_zone!", "macro (3+ worlds)", "Generates a typed drop-zone component bridging N independent DndProvider worlds with per-world accepts_* and on_drop_* props."),
                     ("BridgeDropZone<A, B>", "component (2 worlds)", "Built-in two-world bridge with accepts_a / accepts_b and on_drop_a / on_drop_b."),
-                    ("use_bridge_world<T>", "fn(ZoneId, ...) -> BridgeWorld", "Low-level hook powering custom multi-world targets with shared BridgeGeometry."),
+                    ("use_bridge_world<T>", "fn(ZoneId, ...) -> ZoneState", "Low-level hook powering custom multi-world targets with shared BridgeGeometry."),
                     ("id / label", "Option<ZoneId>, Option<String>", "Shared zone identity and screen-reader label registered across every bridged world."),
                     ("priority / as_tag", "i32 = 0, ElementTag = Div", "Collision tie-break priority and semantic HTML tag shared across bridged worlds."),
                 ],

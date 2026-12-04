@@ -103,7 +103,7 @@ source unmounts mid-drop.
 | `client_point(&DragEvent)` | `Point` | Viewport coordinates of a native `DragEvent`. |
 | `element_point(&DragEvent)` | `Point` | Element-relative coordinates of a native `DragEvent`. |
 
-`use_bridge_world`, `BridgeGeometry`, and `BridgeWorld` are documented in
+`use_bridge_world` and `BridgeGeometry` are documented in
 [docs/api/mixing-payload-types.md](mixing-payload-types.md).
 
 ## Zone registry
