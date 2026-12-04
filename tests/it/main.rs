@@ -23,6 +23,7 @@ mod performance;
 mod runtime;
 mod semantic_html;
 mod sortable;
+mod sortable_list;
 mod tree;
 #[cfg(feature = "serde")]
 mod typed_transport;
