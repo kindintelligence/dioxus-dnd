@@ -171,9 +171,7 @@ fn query_lookups_share_the_policy_pipeline() {
     dom.rebuild_in_place();
 }
 
-/// A registry call that meets a borrow someone else holds is a re-entrancy
-/// bug: `report_conflict` panics in debug builds so tests see it, and release
-/// builds skip the call with a warning.
+/// Run a call that meets a held borrow: debug builds panic, release builds skip it.
 fn conflicting(call: impl FnOnce()) {
     if cfg!(debug_assertions) {
         let message = expect_panic(call);

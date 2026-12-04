@@ -1,12 +1,5 @@
 //! World construction and the joined-window table: shared world storage,
 //! join/leave lifecycle, and window lookup.
-//!
-//! Ownership: a world's signals live in one [`DndScope`]. Every holder keeps a
-//! [`WorldShare`] (an `Rc` share of that scope): the owner that was current at
-//! [`DndWorld::new`] (normally the component calling `use_dnd_world`), each
-//! joined provider until it leaves, and each `VirtualDom` built by
-//! [`DndWorld::vdom`]. The last share to drop frees the world, so any window
-//! close order is safe and nothing outlives its last user.
 
 use std::fmt;
 use std::marker::PhantomData;
@@ -27,8 +20,7 @@ use super::geometry::{WindowGeometry, WindowKey};
 use super::joined::JoinedWindow;
 use super::settle::SettleClaim;
 
-/// One holder's share of a world's storage; the world is freed when the last
-/// share drops.
+/// One holder's share of a world's storage; the last share to drop frees it.
 pub(crate) struct WorldShare<T> {
     _storage: DndScope,
     _payload: PhantomData<fn() -> T>,
@@ -132,7 +124,7 @@ pub struct DndWorld<T: Clone + 'static> {
     pub(super) ctx: DndContext<T>,
     windows: Signal<Vec<WindowRecord<T>>>,
     /// Where the world's drag was picked up; `ctx.pointer()` is always in
-    /// that origin window's client CSS px. Its phase is derived from `ctx`.
+    /// that origin window's client CSS px.
     pub(super) active: Signal<Option<WorldAnchor>>,
     /// Active drag modifiers; kept separate from `active` so modifier changes
     /// do not invalidate drag-generation subscribers such as desktop pollers.
@@ -153,7 +145,7 @@ pub struct DndWorld<T: Clone + 'static> {
     pub(super) settle_claim: Signal<Option<SettleClaim>>,
     /// World-owned kill switch so custom hosts also respect `set_bridging(false)`.
     bridging: Signal<bool>,
-    /// Points back at the scope owning all of the above, without keeping it alive.
+    /// The scope owning these signals (non-owning).
     storage: CopyValue<WeakDndScope>,
 }
 
@@ -186,13 +178,9 @@ impl<T: Clone + 'static> fmt::Debug for DndWorld<T> {
 }
 
 impl<T: Clone + 'static> DndWorld<T> {
-    /// Create a world. Must run inside a Dioxus app; prefer
-    /// [`use_dnd_world`](super::use_dnd_world).
-    ///
-    /// The world lives while the owner current at this call (normally the
-    /// calling component) is alive, or while any window is joined to it or
-    /// was built with [`Self::vdom`], whichever is longer. Windows may close
-    /// in any order.
+    /// Create a world that lives while the current owner, or any window joined
+    /// to it or built with [`Self::vdom`], does. Must run inside a Dioxus app;
+    /// prefer [`use_dnd_world`](super::use_dnd_world).
     #[must_use]
     pub fn new() -> Self {
         let storage = DndScope::new();
@@ -373,8 +361,8 @@ impl<T: Clone + 'static> DndWorld<T> {
 
     /// Unregister a closing window, aborting any drag that originated there.
     pub(crate) fn leave(&self, key: WindowKey) {
-        // Runs in a destructor: while unwinding (where any panic aborts) the
-        // app is going down, so skip; degrade to a no-op if signals are gone.
+        // Runs in a destructor where a panic aborts; skip while unwinding and
+        // degrade to a no-op if signals are gone.
         if std::thread::panicking()
             || self.windows.try_peek().while_alive().is_none()
             || !self.ctx.alive()
@@ -397,8 +385,7 @@ impl<T: Clone + 'static> DndWorld<T> {
             Some(WorldPhase::Dragging(anchor)) if anchor.origin == key => {
                 self.abort_drag_from_closed_origin(anchor);
             }
-            // A surviving presenter keeps gliding from the snapshotted global
-            // pointer and origin scale; with none left, nothing can finish it.
+            // No surviving presenter window can finish the glide.
             Some(WorldPhase::Settling(anchor))
                 if anchor.origin == key && !self.settle_presenter_survives(key) =>
             {
@@ -460,8 +447,7 @@ impl<T: Clone + 'static> DndWorld<T> {
         }
     }
 
-    /// The drag's origin window closed: abort without calling source cleanup
-    /// that already tore down with the window.
+    /// Abort a drag whose origin window closed, skipping the torn-down source's cleanup.
     fn abort_drag_from_closed_origin(&self, anchor: WorldAnchor) {
         let mut ctx = self.ctx;
         match anchor.session.filter(|session| ctx.is_session(*session)) {

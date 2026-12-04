@@ -1,10 +1,5 @@
 //! Drag-session anchoring: which window the in-flight drag started in,
 //! and the origin-window conversion behind the global pointer.
-//!
-//! The world stores only a [`WorldAnchor`] (where and how a drag was picked
-//! up). Whether that drag is dragging, settling or over is never stored here:
-//! [`WorldPhase`] is derived from the shared context's phase on every read, so
-//! a context transition needs no matching world write.
 
 use std::sync::atomic::AtomicU64;
 
@@ -52,9 +47,8 @@ pub(crate) struct WorldDragToken {
     pub(crate) session: Option<DragSessionId>,
 }
 
-/// Where the world's current drag was picked up, recorded by
-/// [`DndWorld::begin_from`]. It belongs to one context drag (`drag`); for any
-/// other drag it is inert.
+/// Where the world's drag was picked up ([`DndWorld::begin_from`]); inert for
+/// any other context drag.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct WorldAnchor {
     pub(super) origin: WindowKey,
@@ -67,8 +61,8 @@ pub(super) struct WorldAnchor {
 }
 
 impl WorldAnchor {
-    /// The world phase of this anchor while the context is in `phase`:
-    /// dragging or settling *this* drag, else `None`.
+    /// This anchor's world phase while the context is in `phase`; `None` when
+    /// that phase belongs to another drag.
     pub(super) fn phase_in(self, phase: PhaseState) -> Option<WorldPhase> {
         let owns = |generation: DragGeneration| self.drag == generation;
         match phase {
@@ -84,8 +78,7 @@ impl WorldAnchor {
     }
 }
 
-/// The world's view of the active drag: the context phase joined with the
-/// anchor recorded for that drag. Derived on read, never stored.
+/// The world's view of the active drag: the context phase joined with its anchor.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum WorldPhase {
     Dragging(WorldAnchor),
@@ -264,8 +257,8 @@ impl<T: Clone + 'static> DndWorld<T> {
         (self.ctx.over_peek() == Some(location.zone)).then_some(location)
     }
 
-    /// Tracked pointer-drag session this world anchored, while the context
-    /// still owns it (through drop delivery, until the source is notified).
+    /// Tracked pointer-drag session this world anchored, until the source is
+    /// notified.
     #[must_use]
     pub fn drag_session(&self) -> Option<DragSessionId> {
         self.anchor_peek()?
@@ -333,7 +326,6 @@ impl<T: Clone + 'static> DndWorld<T> {
         if !ctx.is_session(session) {
             return false;
         }
-        // The anchor this session drives, if the world anchored it.
         let anchor = self
             .anchor_peek()
             .filter(|anchor| anchor.session == Some(session));
@@ -347,8 +339,7 @@ impl<T: Clone + 'static> DndWorld<T> {
         if !finished {
             return false;
         }
-        // The source's completion callback may have synchronously started
-        // (and re-anchored) a replacement drag; that drag owns the metadata now.
+        // Source completion callback may have synchronously started a replacement drag.
         if anchor.is_none() || self.anchor_peek() != anchor || ctx.dragging_peek() {
             return true;
         }
@@ -546,8 +537,7 @@ mod tests {
         dom.rebuild_in_place();
         let world = WORLD.with_borrow(|slot| slot.expect("test world"));
         let completion = COMPLETION.with_borrow(|slot| slot.expect("completion callback"));
-        // Asserted outside the component: a panic while rendering is caught
-        // and would not fail the test.
+        // Outside the component: a panic while rendering would not fail the test.
         dom.in_runtime(|| {
             let mut ctx = world.context();
             let session = ctx.start_tracked(

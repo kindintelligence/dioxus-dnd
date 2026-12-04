@@ -48,8 +48,7 @@ pub(crate) struct DragState<T: 'static> {
     /// Destination rect of an active drop-settle glide. While `Some`,
     /// `dragging()` is false but `payload` stays readable.
     pub settle: Option<Rect>,
-    /// The one record of where the drag lifecycle is. Private: only
-    /// `DndContext` transitions move it.
+    /// Lifecycle phase; only `DndContext` transitions move it.
     phase: PhaseState,
 }
 
@@ -178,8 +177,7 @@ pub(crate) struct DragToken {
     generation: DragGeneration,
 }
 
-/// The drag phase plus the identity tokens minted for it. Stored in
-/// [`DragState`], so there is exactly one per store.
+/// The drag phase plus the identity tokens minted for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum PhaseState {
     #[default]
@@ -266,8 +264,7 @@ impl PhaseState {
     }
 }
 
-/// A release waiting on rect reads before it lands: the drag it belongs to,
-/// the joined window it lands in, and the handle that stops its reads.
+/// A release waiting on rect reads before it lands.
 #[derive(Clone)]
 pub(crate) struct PendingRelease {
     pub(crate) token: DragToken,
@@ -276,12 +273,9 @@ pub(crate) struct PendingRelease {
     pub(crate) reads: AbortHandle,
 }
 
-/// Per-handle sidecar: effect negotiation, rejection, source completion,
-/// settle snapshot, a release waiting on rect reads, and monitors. Holds no
-/// phase.
+/// Per-handle sidecar state; the phase lives in [`DragState`].
 pub(super) struct DragRuntime<T: 'static> {
-    /// The drag whose release is waiting on rect reads; inert once that drag
-    /// is over.
+    /// Inert once the drag it belongs to is over.
     pending_release: CopyValue<Option<PendingRelease>>,
     proposed_effect: Signal<DropEffect>,
     rejected_over: Signal<Vec<ZoneId>>,
@@ -456,8 +450,7 @@ impl<T: Clone + 'static> DndContext<T> {
                 .is_some_and(|refocus| refocus.is_some())
     }
 
-    /// Whether the active drag was released and is waiting on rect reads
-    /// before it lands; host tracking and further releases stand down.
+    /// Whether the active drag's release is waiting on rect reads.
     pub(crate) fn release_pending(&self) -> bool {
         let Some(active) = self.active_drag_token_peek() else {
             return false;
@@ -476,9 +469,8 @@ impl<T: Clone + 'static> DndContext<T> {
         }
     }
 
-    /// Stop the active drag's release if it is waiting to land in `window`,
-    /// which closed: its rect reads would never answer. Returns the abandoned
-    /// release, which the caller must cancel.
+    /// Stop the active drag's release if it waits to land in closed `window`;
+    /// returns it for the caller to cancel.
     pub(crate) fn abandon_release_into(&mut self, window: WindowKey) -> Option<PendingRelease> {
         let active = self.active_drag_token_peek()?;
         let mut pending = self.runtime.pending_release.try_write().while_alive()?;
@@ -488,7 +480,7 @@ impl<T: Clone + 'static> DndContext<T> {
         Some(abandoned)
     }
 
-    /// Stop any release waiting on rect reads: its provider is unmounting.
+    /// Stop any release waiting on rect reads (the provider is unmounting).
     pub(crate) fn abandon_release(&mut self) {
         if let Some(mut pending) = self.runtime.pending_release.try_write().while_alive() {
             if let Some(release) = pending.take() {
@@ -533,9 +525,8 @@ impl<T: Clone + 'static> DndContext<T> {
             .emit_lazy(|| self.snapshot_peek().map(DndEvent::Moved));
     }
 
-    /// Wake `pointer()` subscribers without moving the pointer, for when the
-    /// zones moved under it (a scroll): views that place things from the
-    /// pointer and a cached zone rect recompute against the fresh rects.
+    /// Wake `pointer()` subscribers without moving the pointer (zones moved
+    /// under it, e.g. a scroll).
     pub(crate) fn renotify_pointer(&mut self) {
         if self.phase_peek() != DragPhase::Dragging {
             return;

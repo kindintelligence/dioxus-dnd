@@ -1,6 +1,5 @@
 //! Multi-window drag worlds: one [`DndWorld`] shared across independent
-//! desktop `VirtualDom` windows on the main thread. A world lives while its
-//! creating component, or any window joined to it, does.
+//! desktop `VirtualDom` windows on the main thread.
 
 use dioxus::prelude::*;
 
@@ -26,11 +25,9 @@ pub use state::{DndWorld, WindowRecord, ZoneLocation};
 /// Create a [`DndWorld<T>`] and provide it in context.
 /// Call once in any window and seed siblings with [`DndWorld::vdom`].
 ///
-/// The world lives while the calling component is mounted, and while any
-/// window is joined to it or was built with [`DndWorld::vdom`], so windows may
-/// close in any order. Once the last of those is gone its state is freed; a
-/// remount creates a fresh world. For state the windows share, create the
-/// world with [`use_dnd_world_with`] instead.
+/// The world lives while the calling component, or any window joined to it or
+/// built with [`DndWorld::vdom`], does, so windows may close in any order. For
+/// state the windows share, use [`use_dnd_world_with`].
 pub fn use_dnd_world<T: Clone + 'static>() -> DndWorld<T> {
     use_hook(|| provide_context(DndWorld::<T>::new()))
 }

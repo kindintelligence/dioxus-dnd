@@ -18,15 +18,13 @@ use super::state::{set_if_changed, try_peek_copy, DndWorld, ZoneLocation};
 pub enum GlobalDrop {
     /// The drop landed in this window-qualified zone.
     Delivered(ZoneLocation),
-    /// The receiving window is re-measuring its zones (their rects can only
-    /// be read asynchronously, as on desktop); the drop lands, or the drag is
-    /// cancelled, once that finishes.
+    /// The receiving window is re-measuring its zones asynchronously; the drop
+    /// lands, or the drag is cancelled, once that finishes.
     Measuring,
-    /// The release did not land: no zone took it, so the drag was cancelled,
-    /// or an `accepts`/`on_drop` callback ended or replaced the drag first.
+    /// The release did not land: no zone took it (the drag was cancelled), or
+    /// a callback ended or replaced the drag first.
     Missed,
-    /// No bridged pointer drag was in flight (idle, a keyboard drag, or
-    /// bridging is off), so nothing happened.
+    /// No bridged pointer drag was in flight, so nothing happened.
     Ignored,
 }
 
@@ -184,12 +182,9 @@ impl<T: Clone + 'static> DndWorld<T> {
 
     /// Complete an in-flight pointer drag at `global` (global desktop
     /// coordinates: physical px on Windows/X11, AppKit logical points on macOS)
-    /// in the window under it, picking the target exactly as the gesture does:
-    /// re-measure that window's zones, take an exact hit, else the best
-    /// acceptable zone within its release policy's recovery radius.
-    /// Idempotent: a release with no bridged drag in flight is
-    /// [`GlobalDrop::Ignored`]. Call it inside a window's Dioxus runtime: a
-    /// release that waits on rect reads lands from a task.
+    /// in the window under it, using that window's release policy. Idempotent:
+    /// [`GlobalDrop::Ignored`] with no bridged drag in flight. Call it inside a
+    /// window's Dioxus runtime (a release waiting on rect reads lands from a task).
     #[must_use]
     pub fn drop_at_global(&self, global: GlobalPoint) -> GlobalDrop
     where

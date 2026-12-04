@@ -1,15 +1,5 @@
-//! Fallible signal access that tells teardown apart from bugs.
-//!
-//! A `try_read`/`try_peek`/`try_write` on a signal or `CopyValue` fails in one
-//! of two ways. The value was dropped: normal while components unmount, so it
-//! stays quiet. Or it is already borrowed: a re-entrancy bug, so it warns, and
-//! panics in debug builds so tests catch it.
-//!
-//! The one way in: call [`TryAccess::while_alive`] on the result instead of
-//! `.ok()` or `let Ok(..) = .. else`. Code that reports its own failures (the
-//! zone registry's trace log) asks [`BorrowFailure::is_conflict`] and hands a
-//! conflict to [`report_conflict`]. Keep a bare `.ok()` only where a borrow
-//! conflict is expected, with a comment saying why.
+//! Fallible signal access: a dropped value is skipped quietly, a borrow
+//! conflict warns (and panics in debug builds).
 
 use std::fmt::Display;
 
@@ -17,8 +7,7 @@ use dioxus::signals::{BorrowError, BorrowMutError};
 
 /// The result of a fallible signal access.
 pub(crate) trait TryAccess<T> {
-    /// The value, or `None` if it was dropped (quietly) or is already
-    /// borrowed (loudly).
+    /// The value, or `None` if it was dropped (quietly) or is already borrowed (loudly).
     fn while_alive(self) -> Option<T>;
 }
 

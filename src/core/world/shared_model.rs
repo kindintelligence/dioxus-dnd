@@ -8,10 +8,9 @@ use super::DndWorld;
 /// Create a [`DndWorld<T>`] and a model in its storage, provide both in
 /// context, and return them.
 ///
-/// The model lives exactly as long as the world, whichever window closes
-/// first; seed other windows with `world.vdom(root).with_root_context(model)`.
-/// Signals and stores must be allocated inside `init`: a handle made before
-/// it is not reparented.
+/// The model lives exactly as long as the world; seed other windows with
+/// `world.vdom(root).with_root_context(model)`. Allocate signals and stores
+/// inside `init`: a handle made before it is not reparented.
 ///
 /// ```
 /// use dioxus::prelude::*;

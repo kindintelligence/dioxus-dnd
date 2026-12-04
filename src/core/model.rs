@@ -99,8 +99,7 @@ impl Default for DndScope {
     }
 }
 
-/// Non-owning [`DndScope`] handle: lets the state a scope owns point back at
-/// it without keeping itself alive.
+/// Non-owning [`DndScope`] handle, so state a scope owns can point back at it.
 #[derive(Clone, Default)]
 pub(crate) struct WeakDndScope(Weak<DndScopeOwners>);
 

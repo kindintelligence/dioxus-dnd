@@ -159,8 +159,7 @@ pub(crate) fn viewport_size() -> Option<Size> {
     }
 }
 
-/// What the window tells an in-flight pointer drag. Only the wasm `web`
-/// listeners send these, so other builds never construct a variant.
+/// What the window tells an in-flight pointer drag (wasm `web` only).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(
     not(all(feature = "web", target_arch = "wasm32")),
@@ -170,11 +169,9 @@ pub(crate) fn viewport_size() -> Option<Size> {
     )
 )]
 pub(crate) enum WindowSignal {
-    /// End the drag: Escape (`User`) or the window losing focus
-    /// (`PointerCancelled`).
+    /// End the drag: Escape (`User`) or window blur (`PointerCancelled`).
     Cancel(CancelReason),
-    /// The page or a scroll container moved under the pointer, so zone rects
-    /// measured before it are stale.
+    /// The page or a scroll container scrolled, so measured zone rects are stale.
     Scrolled,
 }
 

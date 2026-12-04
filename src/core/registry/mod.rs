@@ -91,8 +91,7 @@ impl RefreshThunkId {
     }
 }
 
-/// Log a registry access that couldn't run: quietly (trace) when the storage
-/// was dropped during teardown, loudly when it was already borrowed (a bug).
+/// Log a failed registry access; a borrow conflict (a bug) is also reported loudly.
 #[track_caller]
 fn trace_registry_failure(
     operation: &'static str,
@@ -141,9 +140,7 @@ pub struct ZoneRecord<T: Clone + 'static> {
     pub label: Option<String>,
     /// Delivers a completed drop to the zone's owner.
     pub on_drop: Callback<DropOutcome<T>>,
-    /// The zone's acceptance filter, if any: it sees the whole
-    /// [`DropQuery`] (payload, source zone, proposed effect, input mode, drag
-    /// id) and returns `false` to refuse the drag.
+    /// The zone's acceptance filter, if any; `false` refuses the drag.
     pub accepts: Option<Callback<DropQuery<T>, bool>>,
     /// Collision priority for overlapping or competing zones (higher wins; default `0`).
     pub priority: i32,
@@ -212,8 +209,7 @@ impl<T: Clone + 'static> ZoneRecord<T> {
     }
 }
 
-/// Private per-registration target policy: the effects a zone allows and the
-/// edges it tracks. Its filter lives on [`ZoneRecord::accepts`].
+/// Private per-registration target policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct ZonePolicy {
     pub(crate) allowed_effects: DropEffects,
@@ -795,9 +791,8 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
         self.measure_now().finish(*self).await;
     }
 
-    /// Re-measure every mounted zone: store each rect readable now (web's
-    /// synchronous read, or a renderer read that is ready on its first poll)
-    /// and start the rest, returned to await with [`PendingRects::finish`].
+    /// Re-measure every mounted zone: store each rect readable now and return
+    /// the rest to await with [`PendingRects::finish`].
     pub(crate) fn measure_now(&self) -> PendingRects {
         let mut registry = *self;
         let mut pending = Vec::new();
@@ -811,8 +806,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
                 Poll::Ready(Ok(rect)) => {
                     registry.set_rect_if_present(registration, Rect::from(rect));
                 }
-                // An element that cannot be read keeps its last rect, as on
-                // every other measurement path.
+                // An unreadable element keeps its last rect.
                 Poll::Ready(Err(_)) => {}
                 // Already started: awaiting it later reuses the in-flight read.
                 Poll::Pending => pending.push((registration, read)),
@@ -863,10 +857,8 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
         let _ = self.mount_revision.try_read().while_alive();
     }
 
-    /// Store every rect the renderer can read synchronously (web) and return
-    /// the zones still needing an async measurement. Without this, a drag
-    /// that starts after the page scrolled would hit-test, and draw live
-    /// previews, against pre-scroll rects until the async reads land.
+    /// Store every rect readable synchronously (web), so a drag after a scroll
+    /// never hit-tests stale rects; returns the zones still needing an async read.
     fn measure_synchronously(
         &self,
         targets: Vec<(ZoneRegistration, Rc<MountedData>)>,

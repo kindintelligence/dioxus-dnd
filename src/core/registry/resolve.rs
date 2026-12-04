@@ -577,11 +577,9 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
         .map(|hit| (hit.zone, hit.effect))
     }
 
-    /// Where a release at `point` lands, in the one order every release path
-    /// uses: an exact hit on the current rects, else the best acceptable zone
-    /// within the release policy's recovery radius. Each zone's acceptance
-    /// callbacks run at most once. Re-measure the rects first (see
-    /// [`ZoneRegistry::measure_now`]).
+    /// Where a release at `point` lands: an exact hit, else the best acceptable
+    /// zone within the recovery radius. Runs each zone's `accepts` at most once;
+    /// re-measure the rects first ([`ZoneRegistry::measure_now`]).
     pub(crate) fn release_target(
         &self,
         query: &DropQuery<T>,
