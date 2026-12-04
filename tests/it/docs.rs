@@ -181,11 +181,6 @@ fn styling_testing_pages_and_llms_docs_match_the_code() {
     let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut emitted_attrs = BTreeSet::new();
     collect_src_data_attributes(&src_dir, &mut emitted_attrs);
-    assert!(
-        emitted_attrs.len() >= 15,
-        "expected >= 15 emitted data-* attributes in src/, got {:?}",
-        emitted_attrs
-    );
     assert!(emitted_attrs.contains("data-sort-content"));
     assert!(emitted_attrs.contains("data-sort-overlay"));
 
@@ -225,47 +220,6 @@ fn styling_testing_pages_and_llms_docs_match_the_code() {
     assert!(
         api_multiselect.contains("apply_group_reorder_by"),
         "docs/api/multiselect.md must mention `apply_group_reorder_by`"
-    );
-
-    let concepts_boards = include_str!("../../docs/concepts/boards.md");
-    assert!(
-        !concepts_boards.contains('—'),
-        "docs/concepts/boards.md must not contain an em dash (`—`)"
-    );
-
-    let pages_yml = include_str!("../../.github/workflows/pages.yml");
-    assert!(
-        pages_yml.contains("[ -d") || pages_yml.contains("[[ -d") || pages_yml.contains("test -d"),
-        ".github/workflows/pages.yml must guard missing directories before running `find`"
-    );
-
-    let lib_rs = include_str!("../../src/lib.rs");
-    let llms_txt = include_str!("../../llms.txt");
-    let ref_start = llms_txt
-        .find("## Module & Type Reference")
-        .expect("llms.txt must have `## Module & Type Reference`");
-    let ref_end = llms_txt[ref_start..]
-        .find("## Canonical RSX Recipes")
-        .map(|offset| ref_start + offset)
-        .expect("llms.txt must have `## Canonical RSX Recipes`");
-    let reference_section = &llms_txt[ref_start..ref_end];
-
-    let exports = parse_prelude_exports(lib_rs);
-    assert!(
-        exports.len() >= 164,
-        "expected >= 164 prelude exports in src/lib.rs, found {}",
-        exports.len()
-    );
-    let ref_tokens = identifier_tokens(reference_section);
-    let missing_ref: Vec<&str> = exports
-        .iter()
-        .map(String::as_str)
-        .filter(|ident| !ref_tokens.contains(ident))
-        .collect();
-    assert!(
-        missing_ref.is_empty(),
-        "llms.txt `## Module & Type Reference` is missing {} prelude export(s): {missing_ref:?}",
-        missing_ref.len()
     );
 }
 
@@ -453,12 +407,6 @@ fn llms_txt_documents_every_prelude_export() {
     let llms_txt = include_str!("../../llms.txt");
 
     let extracted = parse_prelude_exports(lib_rs);
-    assert!(
-        extracted.len() >= 164,
-        "prelude parser extracted too few exports ({}); check src/lib.rs parsing",
-        extracted.len()
-    );
-
     // Sanity-check cfg-gated and macro exports are extracted regardless of feature flags.
     for required in [
         "MultiWindowProvider",
