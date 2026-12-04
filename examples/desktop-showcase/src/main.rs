@@ -35,8 +35,7 @@ fn main() {
 }
 
 fn mission_control() -> Element {
-    let world = use_dnd_world::<Widget>();
-    let model = use_dnd_model(world, Model::new);
+    let (world, model) = use_dnd_world_with::<Widget, _>(Model::new);
     ticker::use_ticker(model.clone());
     use_demo_layout(model.clone(), WindowRole::MissionControl);
 

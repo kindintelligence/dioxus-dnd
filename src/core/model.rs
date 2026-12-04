@@ -36,7 +36,7 @@ impl std::error::Error for ApplyDropError {}
 /// retain a clone while that state is used; storage is reclaimed when the last
 /// clone drops. Do not drop the last clone while an owned read/write guard is
 /// live. For the model several windows share, use
-/// [`use_dnd_model`](crate::core::use_dnd_model).
+/// [`use_dnd_world_with`](crate::core::use_dnd_world_with).
 ///
 /// ```no_run
 /// use dioxus::prelude::*;

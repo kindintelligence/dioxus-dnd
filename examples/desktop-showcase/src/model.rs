@@ -114,7 +114,7 @@ pub struct Satellite {
     pub widgets: Signal<Vec<Widget>>,
 }
 
-/// App-wide state created by `use_dnd_model(world, ..)`. Its
+/// App-wide state created by `use_dnd_world_with`. Its
 /// signals live as long as the world (while any window is open); satellite
 /// scopes are reclaimed on close, while scopes for widgets cloned later are
 /// retained by the world-lived `widget_scopes` signal.
@@ -285,9 +285,7 @@ mod tests {
 
     fn creator_window() -> Element {
         let slot = use_context::<ModelSlot>();
-        // As in `mission_control`: the model lives as long as the world.
-        let world = use_dnd_world::<Widget>();
-        let model = use_dnd_model(world, Model::new);
+        let (world, model) = use_dnd_world_with::<Widget, _>(Model::new);
         *slot.borrow_mut() = Some((model, world));
         rsx! {}
     }

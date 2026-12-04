@@ -8,7 +8,7 @@ Concept guide: [docs/concepts/multi-window.md](../concepts/multi-window.md). Pla
 
 - `desktop` feature (`dioxus_dnd::desktop`, pulls `dioxus-desktop`): `MultiWindowProvider` (also in
   prelude when enabled), `use_window_geometry_feed`, `DragBridge`.
-- Core (always compiled, platform-free): `DndWorld`, `use_dnd_world`, `DndScope`, `use_dnd_model`,
+- Core (always compiled, platform-free): `DndWorld`, `use_dnd_world`, `use_dnd_world_with`, `DndScope`,
   `WindowKey`, `GlobalDrop`, and `Size` are in the prelude; host-level plumbing (`use_joined_window`,
   `JoinedWindow`, `WindowGeometry`, `FocusStamp`, `WindowRecord`, `ZoneLocation`, `GlobalPoint`,
   `ScaleFactor`) is imported from `dioxus_dnd::core`.
@@ -27,8 +27,7 @@ impl Model {
 }
 
 fn board_window() -> Element {
-    let world = use_dnd_world::<Card>();
-    let model = use_dnd_model(world, Model::new);
+    let (world, model) = use_dnd_world_with::<Card, _>(Model::new);
     let open = move |_| {
         let dom = world.vdom(popup).with_root_context(model.clone());
         dioxus_desktop::window().new_window(dom, Default::default());
@@ -167,21 +166,18 @@ Drag metadata, settle routing, and bridging kill switch:
 | `settling_in() -> Option<WindowKey>` | Elected window for the active settle glide. |
 | `set_bridging(enabled)` / `bridging_enabled()` | Runtime toggle for host-side bridging; when off, degrades to per-window drags (local drags/settle/delivery/`cancel_drag` stay live). Initialized once from `DIOXUS_DND_NO_BRIDGE` (any non-empty value except `"0"` disables). |
 
-## `use_dnd_world`, `use_dnd_model`, and `DndScope`
+## `use_dnd_world`, `use_dnd_world_with`, and `DndScope`
 
 - `use_dnd_world<T: Clone + 'static>() -> DndWorld<T>`: creates a world and provides it in
   context. Call once in any window; spawn siblings with `world.vdom(root)`. It lives while the
   calling component is mounted or any joined/`vdom` window is open, then is freed; a remount
   creates a fresh world.
-- `use_dnd_model<T, M: Clone + 'static>(world: DndWorld<T>, init: impl FnOnce() -> M) -> M`: runs
-  `init` once inside the world's storage, provides `M` in context, and returns it. The model (its
-  `Signal`s and `Store`s, and signals copied out of it) lives exactly as long as `world`: seed `M`
-  into spawned windows after `world.vdom(root)` and any close order is safe. Taking the world as
-  an argument means the model cannot be made before it. Call it once, in the component that called
-  `use_dnd_world` (a remounting component would add a model per mount until the world is freed);
-  panics, naming the call site, if `world` was already freed. Allocate owner-backed values
-  synchronously inside `init`. State for one component needs no world: use Dioxus's
-  `use_context_provider`.
+- `use_dnd_world_with<T, M: Clone + 'static>(init: impl FnOnce() -> M) -> (DndWorld<T>, M)`:
+  creates a world as `use_dnd_world` does and runs `init` once inside its storage, providing both
+  in context. The model (its `Signal`s and `Store`s, and signals copied out of it) lives exactly as
+  long as the world: seed `M` into spawned windows after `world.vdom(root)` and any close order is
+  safe. Allocate owner-backed values synchronously inside `init`. State for one component needs no
+  world: use Dioxus's `use_context_provider`.
 - `DndScope`: cloneable `Rc`-shared reclaimable owner pair (`DndScope::new()` / `Default`,
   `scope.with(|| ...)` inside a Dioxus runtime) for dynamic per-window state. Remove shared handles
   from the app model and ensure all read/write guards have dropped before dropping the last clone

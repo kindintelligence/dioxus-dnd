@@ -39,17 +39,17 @@ pub mod prelude {
     pub use crate::core::{
         apply_clone_or_move, apply_list_clone_or_move, try_apply_clone_or_move,
         try_apply_list_clone_or_move, try_use_dnd, try_use_rect_refresh, try_use_zone_registry,
-        use_dnd, use_dnd_model, use_dnd_monitor, use_dnd_provider, use_dnd_strings, use_dnd_world,
-        use_draggable_attrs, use_drop_zone_attrs, use_rect_refresh, use_zone_id, use_zone_registry,
-        ActivationConstraint, ActivationPolicy, ApplyDropError, Axis, BridgeDropZone, CancelReason,
-        CanvasViewport, CollisionDetector, CollisionStrategy, Direction, DndContext, DndEvent,
-        DndPayload, DndProvider, DndScope, DndStrings, DndWorld, DragCompletion, DragHandle,
-        DragId, DragMode, DragModifier, DragOverlay, DragSessionId, DragSnapshot, DragStart,
-        Draggable, DraggableAttrs, DraggableOptions, DropEffect, DropEffects, DropOutcome,
-        DropQuery, DropReceipt, DropZone, DropZoneAttrs, DropZoneOptions, Easing, Edge, EdgeSet,
-        ElementTag, HoverRetention, ModifierCtx, NoDrag, ParentZone, Point, PointerKind, Rect,
-        RectRefresh, ReleasePolicy, SettleConfig, SettleSlot, Size, TouchSense, WindowKey, ZoneId,
-        ZoneRecord, ZoneRegistration, ZoneRegistry, ZoneState,
+        use_dnd, use_dnd_monitor, use_dnd_provider, use_dnd_strings, use_dnd_world,
+        use_dnd_world_with, use_draggable_attrs, use_drop_zone_attrs, use_rect_refresh,
+        use_zone_id, use_zone_registry, ActivationConstraint, ActivationPolicy, ApplyDropError,
+        Axis, BridgeDropZone, CancelReason, CanvasViewport, CollisionDetector, CollisionStrategy,
+        Direction, DndContext, DndEvent, DndPayload, DndProvider, DndScope, DndStrings, DndWorld,
+        DragCompletion, DragHandle, DragId, DragMode, DragModifier, DragOverlay, DragSessionId,
+        DragSnapshot, DragStart, Draggable, DraggableAttrs, DraggableOptions, DropEffect,
+        DropEffects, DropOutcome, DropQuery, DropReceipt, DropZone, DropZoneAttrs, DropZoneOptions,
+        Easing, Edge, EdgeSet, ElementTag, HoverRetention, ModifierCtx, NoDrag, ParentZone, Point,
+        PointerKind, Rect, RectRefresh, ReleasePolicy, SettleConfig, SettleSlot, Size, TouchSense,
+        WindowKey, ZoneId, ZoneRecord, ZoneRegistration, ZoneRegistry, ZoneState,
     };
     pub use crate::debug::DndDebugOverlay;
     #[cfg(feature = "desktop")]

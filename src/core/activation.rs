@@ -277,7 +277,10 @@ mod tests {
 
     #[test]
     fn nan_distance_and_tolerance_are_sanitized() {
-        assert_eq!(ActivationConstraint::Distance(f64::NAN).min_distance(), None);
+        assert_eq!(
+            ActivationConstraint::Distance(f64::NAN).min_distance(),
+            None
+        );
         assert_eq!(
             ActivationConstraint::Distance(f64::INFINITY).min_distance(),
             None

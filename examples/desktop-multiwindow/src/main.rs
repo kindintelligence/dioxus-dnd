@@ -3,11 +3,10 @@
 //! windows, with the ghost handing off between windows mid-drag.
 //!
 //! The interesting parts:
-//! - `use_dnd_world` creates the shared world; `world.vdom(tray_window)`
-//!   makes it impossible to spawn a tray without seeding that world.
-//! - `use_dnd_model(world, ..)` keeps the app-wide board/tray model in the
-//!   world's storage, so it lives as long as the world (while any window is
-//!   open) and the board window may close before its trays.
+//! - `use_dnd_world_with` creates the shared world and the app-wide
+//!   board/tray model in its storage, so the model lives as long as the
+//!   world (while any window is open) and the board window may close before
+//!   its trays. `world.vdom(tray_window)` seeds each tray with that world.
 //! - Each tray's reclaimable card list is minted under a `DndScope` and
 //!   retired only after its cards return to the board.
 //! - `MultiWindowProvider` installs the geometry feed, provider and host
@@ -45,7 +44,7 @@ struct Tray {
 }
 
 /// App-wide signal handles plus reclaimable per-tray scopes. The signals are
-/// created by `use_dnd_model`; every live window carries a clone of this
+/// created by `use_dnd_world_with`; every live window carries a clone of this
 /// handle, so the scope table remains available for its teardown callback.
 #[derive(Clone)]
 struct Model {
@@ -168,8 +167,7 @@ fn main() {
 }
 
 fn board_window() -> Element {
-    let world = use_dnd_world::<Card>();
-    let model = use_dnd_model(world, Model::new);
+    let (world, model) = use_dnd_world_with::<Card, _>(Model::new);
 
     let mut tray_seq = use_signal(|| 0u32);
     let model_for_open = model.clone();

@@ -20,7 +20,7 @@ pub use geometry::{FocusStamp, WindowGeometry, WindowKey};
 pub use host::GlobalDrop;
 pub use joined::JoinedWindow;
 pub(crate) use joined::{OverlayPhase, OverlayScaling, WorldHit, WorldMembership};
-pub use shared_model::use_dnd_model;
+pub use shared_model::use_dnd_world_with;
 pub use state::{DndWorld, WindowRecord, ZoneLocation};
 
 /// Create a [`DndWorld<T>`] and provide it in context.
@@ -29,8 +29,8 @@ pub use state::{DndWorld, WindowRecord, ZoneLocation};
 /// The world lives while the calling component is mounted, and while any
 /// window is joined to it or was built with [`DndWorld::vdom`], so windows may
 /// close in any order. Once the last of those is gone its state is freed; a
-/// remount creates a fresh world. State the windows share goes in
-/// [`use_dnd_model`]`(world, ..)`, which lives exactly as long as this world.
+/// remount creates a fresh world. For state the windows share, create the
+/// world with [`use_dnd_world_with`] instead.
 pub fn use_dnd_world<T: Clone + 'static>() -> DndWorld<T> {
     use_hook(|| provide_context(DndWorld::<T>::new()))
 }

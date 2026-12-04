@@ -111,7 +111,7 @@ fn App() -> Element {
 | Multi-select | `use_selection`, `SelectableDraggable`, `SelectionCount` | [multiselect](docs/concepts/multiselect.md) | [api](docs/api/multiselect.md) |
 | File drops | `FileDropZone`, `FileFilter`, `FileDrop` | [file-drops](docs/concepts/file-drops.md) | [api](docs/api/file-drops.md) |
 | External in / Drag out | `ExternalDropZone`, `ExternalDragSource`, `TypedDragSource` | [external](docs/concepts/external-content.md) · [drag-out](docs/concepts/drag-out.md) | [in](docs/api/external-content.md) · [out](docs/api/drag-out.md) |
-| Multi-window desktop | `DndWorld`, `MultiWindowProvider`, `use_dnd_model`, `DndScope` | [multi-window](docs/concepts/multi-window.md) | [api](docs/api/multi-window.md) |
+| Multi-window desktop | `DndWorld`, `MultiWindowProvider`, `use_dnd_world_with`, `DndScope` | [multi-window](docs/concepts/multi-window.md) | [api](docs/api/multi-window.md) |
 | Virtualized lists | `DropZone`, `SortableGroup`, `AutoScroll`, `use_rect_refresh` | [virtualized-lists](docs/concepts/virtualized-lists.md) | [core](docs/api/core.md) |
 | Mixing payload types | `BridgeDropZone`, `bridge_drop_zone!`, `use_bridge_world` | [mixing-types](docs/concepts/mixing-payload-types.md) | [api](docs/api/mixing-payload-types.md) |
 | Motion & auto-scroll | `FlipItem`, `AutoScroll`, `use_rect_refresh` | [animation](docs/concepts/animation.md) · [autoscroll](docs/concepts/autoscroll.md) | [flip](docs/api/animation.md) · [scroll](docs/api/autoscroll.md) |
@@ -196,8 +196,7 @@ mod multi_window {
     }
 
     fn board_window() -> Element {
-        let world = use_dnd_world::<Card>();
-        let model = use_dnd_model(world, Model::new);
+        let (world, model) = use_dnd_world_with::<Card, _>(Model::new);
         let tray_model = model.clone();
         let open_tray = move |_| {
             dioxus_desktop::window().new_window(

@@ -37,8 +37,8 @@ fn TargetInspector() -> Element {
 Core, platform-dependency-free lifetime primitives re-exported in the prelude (wiring and teardown:
 [docs/api/multi-window.md](multi-window.md)):
 
-- `use_dnd_model(world, init)` runs `init` once inside `world`'s storage, provides the model in
-  context, and returns it; it lives exactly as long as the world (any joined or `world.vdom` window
+- `use_dnd_world_with(init)` creates a world and runs `init` once inside its storage, providing
+  both in context; the model lives exactly as long as the world (any joined or `world.vdom` window
   keeps it). Allocate owner-backed values synchronously inside `init`; existing signals/stores
   cannot be reparented. For one component's state use Dioxus's `use_context_provider`.
 - `DndScope::new()` creates an `Rc`-shared reclaimable owner pair; `scope.with(|| ...)` allocates
@@ -290,4 +290,4 @@ Also in `core::types`: `Edge`, `EdgeSet`, `edge_of`, `DropOutcome`
 | `core::model` | this file (`DndScope`); [drop-effects.md](drop-effects.md) |
 | `core::modifiers`, `core::viewport` | [canvas.md](canvas.md) |
 | `core::strings` | [localization.md](localization.md) |
-| `core::world` | [multi-window.md](multi-window.md) (`use_dnd_world`, `use_dnd_model`) |
+| `core::world` | [multi-window.md](multi-window.md) (`use_dnd_world`, `use_dnd_world_with`) |

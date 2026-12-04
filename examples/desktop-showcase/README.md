@@ -33,7 +33,7 @@ GDK_BACKEND=wayland bash examples/desktop-showcase/run-wsl.sh
 ```
 
 There is no separate WSL Rust implementation: both launchers use the same
-`src/` code, including `use_dnd_model`, reclaimable `DndScope`s,
+`src/` code, including `use_dnd_world_with`, reclaimable `DndScope`s,
 `DndWorld::vdom`, and `MultiWindowProvider`.
 
 ## Things to try
@@ -51,7 +51,7 @@ There is no separate WSL Rust implementation: both launchers use the same
 - Close windows in any order - including Mission Control first. Widgets
   keep running: the liveness ticker fails over to a surviving window
   (`ticker.rs`), and a closing satellite returns its widgets to the dock
-  (`model.rs`, using `use_dnd_model` plus reclaimable `DndScope`s).
+  (`model.rs`, using `use_dnd_world_with` plus reclaimable `DndScope`s).
 - Press **D** in any window to snap the demo filming layout
   (positions tuned for a 1920x1200 @1.5x screen, clamped elsewhere).
 

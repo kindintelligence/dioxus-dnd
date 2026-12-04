@@ -33,8 +33,7 @@ use dioxus::prelude::*;
 use dioxus_dnd::prelude::*;
 
 fn board_window() -> Element {
-    let world = use_dnd_world::<Card>();
-    let model = use_dnd_model(world, Model::new);
+    let (world, model) = use_dnd_world_with::<Card, _>(Model::new);
     let tray_model = model.clone();
     let open_tray = move |_| {
         window().new_window(
@@ -66,7 +65,7 @@ fallback on Wayland. Kill switch: `DndWorld::set_bridging(false)` or `DIOXUS_DND
 (`tracing` `debug` logs legs).
 
 - **Reactive payloads:** Window-scoped signals die with their window. Allocate app-wide
-  `Signal`/`Store` values inside `use_dnd_model(world, Model::new)` (they live in the world's
+  `Signal`/`Store` values inside `use_dnd_world_with(Model::new)` (they live in the world's
   storage, so as long as the world: while its creator or any joined window is open), or mint reclaimable
   state in a retained `DndScope` and drain handles before dropping it.
 - **Lifetime:** The world and its model are freed when the creating component has unmounted and

@@ -58,6 +58,6 @@ pub use viewport::{
     screen_delta_to_world, screen_to_world, world_delta_to_screen, world_to_screen, CanvasViewport,
 };
 pub use world::{
-    use_dnd_model, use_dnd_world, use_joined_window, DndWorld, FocusStamp, GlobalDrop,
+    use_dnd_world, use_dnd_world_with, use_joined_window, DndWorld, FocusStamp, GlobalDrop,
     JoinedWindow, WindowGeometry, WindowKey, WindowRecord, ZoneLocation,
 };

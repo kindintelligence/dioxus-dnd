@@ -161,16 +161,6 @@ fn install_quiet_hook() {
     });
 }
 
-/// Run `f` without printing the panics it causes on purpose (a render panic
-/// Dioxus catches and turns into a render error the test then inspects).
-pub(crate) fn silenced<R>(f: impl FnOnce() -> R) -> R {
-    install_quiet_hook();
-    let outer = PANIC_REPORT.replace(PanicReport::Silence);
-    let result = catch_unwind(AssertUnwindSafe(f));
-    PANIC_REPORT.set(outer);
-    result.unwrap_or_else(|payload| std::panic::resume_unwind(payload))
-}
-
 /// Run `f`, which must panic, and return its message without printing it.
 ///
 /// # Panics
