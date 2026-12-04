@@ -492,7 +492,7 @@ fn MusicLibraryDemo() -> Element {
                                     on_drop: handle_drop,
                                     class: "rounded-xl transition data-over:ring-1 data-over:ring-zinc-400/90 dark:data-over:ring-zinc-500/80",
 
-                                    // Full folder card is draggable; inner tracks isolate their own drags
+                                    // Nesting is fine: pressing a track drags the track, not the folder.
                                     Draggable::<MusicDrag> {
                                         payload: MusicDrag::Folder {
                                             from: folder_id,

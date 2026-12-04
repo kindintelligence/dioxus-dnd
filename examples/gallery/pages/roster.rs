@@ -1,7 +1,5 @@
-//! Shift roster: 7-day weekly calendar built with DndProvider, DropZone::accepts,
-//! DropEffect::Copy (bench assign) vs DropEffect::Move (reschedule / Alt-copy),
-//! DragOverlay::render_snapshot + SettleSlot, segmented overtime progress bars, and live
-//! rejection diagnostics.
+//! Shift roster: a weekly calendar with `accepts` rules, Copy (bench) vs Move (reschedule)
+//! effects, `DragOverlay::render_snapshot` + `SettleSlot`, and live rejection diagnostics.
 
 use std::collections::HashMap;
 
@@ -409,8 +407,7 @@ fn staff_assigned_shifts(
     out
 }
 
-/// Returns the entry IDs that fall past the 24h regular threshold (4th+ shift)
-/// in chronological week order, so overtime shifts carry the amber OT card tint.
+/// Entries past each person's `REGULAR_SHIFTS`, counted in chronological week order.
 fn overtime_entry_ids(
     roster: &HashMap<RosterSlot, Vec<ShiftEntry>>,
 ) -> std::collections::HashSet<u32> {
@@ -507,7 +504,6 @@ fn RosterDemo() -> Element {
             LiveRegion::<RosterDrag> {}
 
             div { class: "dnd-roster-shell",
-                // Unified top bar: prominent date on left, Reset + All staff | Available on right
                 div { class: "dnd-roster-topbar",
                     div { class: "space-y-0.5",
                         div { class: "flex items-baseline gap-2",
@@ -558,9 +554,7 @@ fn RosterDemo() -> Element {
                     }
                 }
 
-                // Split workspace: compact Team rail on left + 7-day x 3-shift calendar on right
                 div { class: "dnd-roster-body",
-                    // Left Team sidebar (copy sources + unassign drop zone)
                     DropZone::<RosterDrag> {
                         id: BENCH_ZONE,
                         label: "Team bench (unassign)",
@@ -677,7 +671,6 @@ fn RosterDemo() -> Element {
                         }
                     }
 
-                    // Right 7-day x 3-shift calendar
                     RosterCalendar {
                         roster,
                         next_entry_id,
@@ -687,7 +680,6 @@ fn RosterDemo() -> Element {
                     }
                 }
 
-                // Footer bar: Legend when idle, live drag/rejection status when dragging
                 RosterStatusBar { roster }
             }
 
@@ -742,7 +734,6 @@ fn RosterCalendar(
     rsx! {
         div { class: "dnd-roster-cal-wrap",
             div { class: "dnd-roster-grid",
-                // Header row
                 div { class: "dnd-roster-head dnd-roster-shift-head flex items-end bg-zinc-50/80 px-2.5 py-2 text-[10px] font-semibold uppercase tracking-wider text-zinc-400 dark:bg-zinc-900/50 dark:text-zinc-500",
                     "Shift"
                 }
@@ -778,7 +769,6 @@ fn RosterCalendar(
                     }
                 }
 
-                // Shift rows (Morning, Evening, On Call)
                 for (shift_ix, shift) in ShiftKind::ALL.into_iter().enumerate() {
                     {
                         let is_last_row = shift_ix + 1 == ShiftKind::ALL.len();

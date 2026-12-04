@@ -1,8 +1,5 @@
-//! Headless fixtures for the browser suite. This is not a showcase: each
-//! block exercises one library behavior in the smallest form a real browser
-//! can drive, with stable DOM hooks (headings, `id`s, `data-*`) the
-//! Playwright specs assert against. See
-//! `tests/browser/web-pointer-regressions.spec.js`.
+//! Browser-suite fixtures, one library behavior per section. The `tests/browser/`
+//! Playwright specs assert against their headings, `id`s and `data-*` hooks.
 //!
 //! ```sh
 //! dx serve --example regressions --platform web --features web,serde
@@ -58,8 +55,7 @@ fn App() -> Element {
     }
 }
 
-// --- live canvas preview: a drag that starts after the page scrolled draws its
-// chip under the pointer, not where the zone sat before the scroll ------------
+// --- live canvas preview: drags begun after a page scroll track the pointer ---
 
 const LIVE_CANVAS: ZoneId = ZoneId::new(4300);
 
@@ -186,11 +182,6 @@ fn SelectionFixture() -> Element {
 }
 
 // --- typed DataTransfer transport (serde) ---------------------------------
-// TypedDragSource serializes its payload (JSON under application/json plus
-// a text/plain fallback) at dragstart; TypedDropZone decodes drops back to
-// the type, ignores untyped drags, and reports undecodable JSON through
-// on_invalid. The spec drives it with real DragEvents carrying a real
-// DataTransfer - the boundary a headless VirtualDom cannot cross.
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 struct TypedCard {
@@ -234,12 +225,6 @@ fn TypedFixture() -> Element {
 }
 
 // --- match_source ghost + on_settled + SettleSlot ------------------------------
-// DragOverlay { match_source: true }: the ghost wears the grabbed element's
-// measured rect, so grabbing a wide row anywhere keeps the cursor inside the
-// ghost (the pointer - grab anchor is exact when sizes agree). on_settled
-// fires once when the settle glide lands - after release, never racing it.
-// And the landed element, wrapped in SettleSlot { active }, holds its space
-// invisibly (data-settling) until the ghost unmounts - never two copies.
 
 #[component]
 fn MatchSourceFixture() -> Element {
@@ -292,11 +277,6 @@ fn MatchSourceFixture() -> Element {
 }
 
 // --- FLIP: the reorder glide is armed synchronously on the real element -------
-// With the `web` feature, `FlipItem` hands invert-flush-release to the DOM in
-// one step, so by the time anything can observe the swap there is a live CSS
-// transition carrying the tile home - no dependency on a painted in-between
-// frame. Drives: a running animation exists right after the swap commits,
-// and the tiles land at exchanged positions.
 
 #[component]
 fn FlipFixture() -> Element {
@@ -333,11 +313,7 @@ fn FlipFixture() -> Element {
 }
 
 // --- touch auto-sense: scroll by swipe, drag by hold or sideways pull ---------
-// Whole-row SortableList under the default `TouchSense::Auto` inside a
-// scrollable container - the exact setup that used to trap mobile scrolling.
-// Drives: a vertical swipe scrolls the container and reorders nothing; a
-// 250ms hold picks the row up and the container stays put; a sideways pull
-// picks it up with no hold at all.
+// Relies on the default `TouchSense::Auto` and whole-row (handleless) drags.
 
 #[component]
 fn TouchSenseFixture() -> Element {
@@ -369,12 +345,8 @@ fn TouchSenseFixture() -> Element {
 }
 
 // --- touch: prevent_default() on ontouchmove blocks native scroll -------------
-// The touch auto-sensor rests on this: dioxus-web registers its delegated
-// listener without `passive`, and the default mount root `#main` is a plain
-// element (browsers force passive only on window/document/body), so a
-// synchronous handler's prevent_default() still reaches the native event in
-// time to cancel the pan. Two swipe lanes in one scroller pin it from both
-// sides: the blocking lane must not scroll, the free lane must.
+// The touch sensor relies on this: dioxus-web's delegated listener on `#main`
+// is not passive (browsers force passive only on window, document and body).
 
 #[component]
 fn TouchPreventFixture() -> Element {
@@ -401,13 +373,10 @@ fn TouchPreventFixture() -> Element {
     }
 }
 
-// --- #5: a pointer drop over a rejecting zone falls through to an accepting
-// zone stacked underneath, instead of cancelling. -----------------------------
+// --- overlap: a drop on a rejecting zone falls through to an accepting one ----
 
 #[component]
 fn OverlapReject() -> Element {
-    // "none" until a drop lands; "accept" if it reached the underlying zone,
-    // "reject" if it (wrongly) hit the top one.
     let mut landed = use_signal(|| "none".to_string());
     rsx! {
         h2 { "Overlap reject" }
@@ -419,9 +388,8 @@ fn OverlapReject() -> Element {
                         background:#fff; cursor:grab; user-select:none;",
                 "drag me"
             }
-            // Two zones at the same rect. The accepting zone registers first
-            // (so it sits *under* in hit-test order); the rejecting zone is
-            // registered second and is therefore the geometric topmost.
+            // Same rect: the later-registered rejecting zone is topmost in
+            // hit-test order.
             div {
                 id: "overlap-stack",
                 style: "position:relative; width:220px; height:120px; margin-top:20px;",
@@ -449,9 +417,6 @@ fn OverlapReject() -> Element {
 
 // --- sortable: overlay ghost geometry, and release-outside cancels ------------
 
-/// A five-row sortable with the floating-overlay ghost enabled. Drives:
-/// overlay matches the source row and cleans up after drop; a release
-/// outside the list commits no reorder; a release inside still does.
 #[component]
 fn SortableFixture() -> Element {
     let mut items = use_signal(|| {
@@ -534,9 +499,6 @@ fn GridFixture() -> Element {
 
 // --- autoscroll: edge drags scroll, leaving the container stops it ------------
 
-/// A scrollable queue with touch grips. Drives: autoscroll follows a mouse
-/// pointer drag near the edge (and never scrolls on passive hover); scrolling
-/// stops when the captured pointer leaves the container.
 #[component]
 fn AutoScrollFixture() -> Element {
     let mut rows = use_signal(|| {
@@ -776,11 +738,6 @@ fn AccessibleReorderFixture() -> Element {
 }
 
 // --- bridge: the same ZoneId registered in two payload worlds -----------------
-// The cross-type pattern (README "Mixing payload types", gallery "Standup"),
-// now `BridgeDropZone` in core: tickets (&str) and people (u32) drag in
-// separate providers; one shared box registers in both registries and each
-// drop arrives through its own typed callback. A world's other zones stay
-// dark for the foreign drag.
 
 #[component]
 fn BridgeFixture() -> Element {
@@ -808,8 +765,6 @@ fn BridgeFixture() -> Element {
                             "person #7"
                         }
                     }
-                    // A ticket-world-only zone: lights for ticket drags, stays
-                    // dark (and unreachable) for person drags.
                     DropZone::<&'static str> {
                         id: ZoneId::new(2001),
                         on_drop: move |o: DropOutcome<&'static str>| {
@@ -820,8 +775,7 @@ fn BridgeFixture() -> Element {
                                 border:2px dashed #999; padding:8px;",
                         "tickets only"
                     }
-                    // The bridge: one box, both worlds. (`id` is the ZoneId
-                    // prop here, so the DOM hook is a class.)
+                    // `id` is the ZoneId prop here, so the DOM hook is a class.
                     BridgeDropZone::<&'static str, u32> {
                         class: "bridge-zone",
                         on_drop_a: move |o: DropOutcome<&'static str>| {
@@ -846,9 +800,6 @@ fn BridgeFixture() -> Element {
 }
 
 // --- stale rects: hit-testing tracks zones that auto-scroll under a drag ------
-// Zone rects are cached at drag start; AutoScroll moves the zones mid-drag.
-// The rect-refresh channel re-measures after every scroll, so hover and the
-// drop land on the zone the user actually sees - not where it sat at pickup.
 
 #[component]
 fn StaleRectsFixture() -> Element {
@@ -861,9 +812,8 @@ fn StaleRectsFixture() -> Element {
                     class: "stale-scroll",
                     style: "margin-top:12px; max-height:180px; overflow-y:auto; \
                             width:300px; border:1px solid #ccc;",
-                    // The drag source lives inside the scroll container (as a
-                    // list item would), so captured pointer moves bubble
-                    // through the container and drive its autoscroll.
+                    // Inside the scroller so captured pointer moves bubble
+                    // through it and drive its autoscroll.
                     Draggable::<u32> {
                         payload: 1u32,
                         label: "parcel",
@@ -933,10 +883,6 @@ fn NativeBoundaryFixture() -> Element {
 }
 
 // --- drop-settle: the ghost glides into the receiving zone on drop -----------
-// DragOverlay { settle: SettleConfig::default() }: after a successful pointer drop the overlay
-// must survive the drop (while the zones unlight immediately), glide its
-// center onto the zone's center, and unmount on transitionend. A cancelled
-// drag just vanishes - settle is for completed drops only.
 
 #[component]
 fn SettleFixture() -> Element {
@@ -974,10 +920,6 @@ fn SettleFixture() -> Element {
 }
 
 // --- closest edge: data-edge tracks the pointer, the outcome carries it ------
-// DropZone { edge: EdgeSet::Vertical }: while an acceptable pointer drag
-// hovers the zone, data-edge reads the nearest allowed edge live on every
-// move; the delivered DropOutcome records the edge at release; the attribute
-// leaves with the drag.
 
 #[component]
 fn EdgeFixture() -> Element {
@@ -1014,9 +956,7 @@ fn EdgeFixture() -> Element {
 }
 
 // --- localized voice: keyboard announcements read DndStrings ------------------
-// A provided DndStrings context replaces every announcement the keyboard
-// path voices, and closures that read a locale signal follow a live switch
-// with no remount - the next phrase speaks the new language.
+// The closures read the locale when called, so a switch needs no remount.
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Locale {
@@ -1084,11 +1024,6 @@ fn VoiceFixture() -> Element {
 }
 
 // --- virtual list: zones recycling mid-drag stay droppable --------------------
-// A windowed list mounts/unmounts row zones as it scrolls. Rows that mount
-// MID-DRAG missed the pickup measurement and the last scroll ping (which ran
-// before they rendered), so they must measure themselves on mount to be
-// hit-testable - the regression this fixture pins. AutoScroll's on_scroll
-// drives the windowing; its internal ping keeps moved rows fresh.
 
 const VROWS: usize = 1000;
 const VROW_H: f64 = 30.0;
@@ -1100,8 +1035,8 @@ fn VirtualFixture() -> Element {
     let mut scroll_top = use_signal(|| 0.0f64);
     let mut scrolls = use_signal(|| 0u32);
     let mut landed = use_signal(|| "none".to_string());
-    // The container's mounted handle, for turning a row's viewport position
-    // back into a scroll offset (the wrapper shares the container's top).
+    // The wrapper shares the scroll container's top, so its rect stands in
+    // for the container's.
     let container = use_signal(|| None::<std::rc::Rc<dioxus::html::MountedData>>);
     let first = ((scroll_top() / VROW_H) as usize).saturating_sub(4);
     let last = (first + (VVIEW_H / VROW_H).ceil() as usize + 8).min(VROWS);
@@ -1146,13 +1081,9 @@ fn VirtualFixture() -> Element {
                                         },
                                         style: "height:{VROW_H}px; box-sizing:border-box; \
                                                 border-bottom:1px solid #eee; padding:4px 8px;",
-                                        // Rendered rows are their own scroll sentinels: any
-                                        // crossing of the container's clip edge fires, and the
-                                        // entry rect + the row's canvas position recover the
-                                        // offset - IntersectionObserver-driven, so it works for
-                                        // wheel, scrollbar and programmatic scrolls alike, idle
-                                        // or mid-drag (dioxus 0.7's documented virtual-list
-                                        // pattern; scroll events never reach dioxus-web).
+                                        // Scroll events never reach dioxus-web, so each row's
+                                        // `onvisible` recovers the scroll offset from its rect
+                                        // (dioxus 0.7's virtual-list pattern).
                                         div {
                                             style: "height:100%;",
                                             onvisible: move |evt: VisibleEvent| {

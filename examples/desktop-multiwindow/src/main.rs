@@ -1,18 +1,5 @@
-//! Multi-window desktop drags: a board window and N tear-off
-//! tray windows sharing one `DndWorld<Card>` - drag cards between any
-//! windows, with the ghost handing off between windows mid-drag.
-//!
-//! The interesting parts:
-//! - `use_dnd_world_with` creates the shared world with the board/tray model
-//!   in its storage, so the board window may close before its trays.
-//!   `world.vdom(tray_window)` seeds each tray with that world.
-//! - Each tray's reclaimable card list is minted under a `DndScope` and
-//!   retired only after its cards return to the board.
-//! - `MultiWindowProvider` installs the geometry feed, provider and host
-//!   bridge in their required nesting order in every window.
-//! - On Wayland a window cannot learn its own screen position; the feed
-//!   then leaves geometry cleared and drags gracefully stay per-window.
-//!   (Try `GDK_BACKEND=x11` under WSLg/X11 for the full cross-window path.)
+//! Multi-window desktop drags: a board and tear-off tray windows share one
+//! `DndWorld<Card>`, and the ghost hands off between windows mid-drag.
 
 use dioxus::desktop::tao::dpi::LogicalSize;
 use dioxus::desktop::{window, Config, WindowBuilder};
@@ -31,10 +18,8 @@ struct Card {
     label: &'static str,
 }
 
-/// One open tray window: its own zone id and its own card list. The world
-/// qualifies zone identity by window, so duplicate explicit ids are safe for
-/// hover and delivery. This example still assigns unique ids because its
-/// shared model uses the bare `ZoneId` as the key for each tray's card list.
+/// One open tray window. Zone ids need only be unique per window, but this model keys
+/// tray lists by bare `ZoneId`, so each tray takes a fresh `ZoneId::auto()`.
 #[derive(Clone, Copy, PartialEq)]
 struct Tray {
     n: u32,
@@ -42,9 +27,8 @@ struct Tray {
     cards: Signal<Vec<Card>>,
 }
 
-/// App-wide signal handles plus reclaimable per-tray scopes. The signals are
-/// created by `use_dnd_world_with`; every live window carries a clone of this
-/// handle, so the scope table remains available for its teardown callback.
+/// App-wide state. `use_dnd_world_with` creates its signals in world storage, so they
+/// outlive the board window; each tray's list lives in its own `DndScope` until it closes.
 #[derive(Clone)]
 struct Model {
     board: Signal<Vec<Card>>,
@@ -98,14 +82,12 @@ impl Model {
         tray
     }
 
-    /// Return a closing tray's cards and reclaim its signal as one operation.
+    /// Returns a closing tray's cards to the board and reclaims its signal; `false` if the
+    /// tray was already retired.
     ///
-    /// The caller owns the closing window's sole teardown callback. Desktop
-    /// VDOMs render and retire serially on this thread, so all render/event
-    /// signal guards have returned before `use_drop` runs. Under that
-    /// ownership condition cleanup is deliberately infallible instead of
-    /// silently abandoning a transient `try_write` failure with no window
-    /// left to retry it.
+    /// Call only from the tray's `use_drop`: desktop VDOMs retire serially on this thread,
+    /// so no signal guard is live there. Plain `write` is deliberate, since a failed
+    /// `try_write` would leave no window to retry the cleanup.
     fn close_tray(&self, tray: Tray) -> bool {
         let retired_scope = {
             let mut scopes = self.tray_scopes.borrow_mut();
@@ -115,9 +97,8 @@ impl Model {
             let mut trays = self.trays;
             let mut cards = tray.cards;
             let mut board = self.board;
-            // Acquire every guard before mutation. If the quiescent-teardown
-            // invariant above is ever violated, unwinding cannot observe a
-            // partially retired tray.
+            // Take every guard before mutating, so a panic cannot leave a
+            // half-retired tray.
             let mut open_trays = trays.write();
             let mut tray_cards = cards.write();
             let mut board_cards = board.write();
@@ -145,9 +126,8 @@ impl Model {
                 let mut cards = t.cards;
                 cards.write().push(card);
             }
-            // BOARD, or a tray that closed in the race between hit-test
-            // and delivery: the board is the fallback so a card can
-            // never vanish.
+            // BOARD, or a tray that closed between hit-test and delivery:
+            // falling back to the board means no card is lost.
             None => board.write().push(card),
         }
     }
@@ -216,16 +196,13 @@ fn tray_window() -> Element {
 }
 
 fn use_tray_cleanup(model: Model, tray: Tray) {
-    // Closing a tray returns its cards to the board, retires its zone, and
-    // reclaims its independently scoped signal. `false` means this exact tray
-    // was already retired, so repeated teardown stays inert.
     use_drop(move || {
         let _ = model.close_tray(tray);
     });
 }
 
-/// Shared per-window shell. MultiWindowProvider owns the fixed desktop
-/// wiring; the overlay and live region remain app-styled children.
+/// Per-window shell. `MultiWindowProvider` installs the geometry feed, provider and host
+/// bridge in their required order; the overlay and live region stay app-styled children.
 #[component]
 fn Chrome(header: Element, children: Element) -> Element {
     rsx! {
@@ -249,6 +226,8 @@ fn Chrome(header: Element, children: Element) -> Element {
 
 #[component]
 fn WorldStatus(world: DndWorld<Card>) -> Element {
+    // Wayland hides window positions, so geometry stays off there; under WSLg,
+    // `GDK_BACKEND=x11` restores cross-window drags.
     let geometry = use_context::<WindowGeometry>();
     let windows_joined = world.windows().len();
     let cross = geometry.live();

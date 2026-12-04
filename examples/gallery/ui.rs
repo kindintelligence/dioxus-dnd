@@ -1,13 +1,12 @@
-//! Shared component-library chrome for the dioxus-dnd gallery:
-//! crisp neutral light/dark tokens, iconic DnD mark, Preview/Code workbench,
-//! syntax highlighting, icons, and compact API reference tables.
+//! Shared gallery chrome: style tokens, theme switching, icons, the Preview/Code
+//! workbench, syntax highlighting and API reference tables.
 
 use std::time::Duration;
 
 use dioxus::prelude::*;
 use dioxus_dnd::prelude::*;
 
-/// Draggable item surface: crisp card with 1px hairline border that melts into a lifted fill on hover.
+/// Card surface for a `Draggable` item.
 pub const ITEM: &str = "group block cursor-grab select-none rounded-lg border border-zinc-200/90 bg-white px-3 py-2 text-[13px] text-zinc-900 shadow-[0_1px_2px_rgba(9,9,11,0.03)] transition hover:border-transparent hover:bg-zinc-100/90 hover:shadow-none active:cursor-grabbing data-dragging:opacity-40 dark:border-zinc-800/90 dark:bg-zinc-900 dark:text-zinc-100 dark:shadow-[0_1px_2px_rgba(0,0,0,0.4)] dark:hover:border-transparent dark:hover:bg-zinc-800/85 dark:hover:shadow-none";
 
 /// Flex layout wrapper placed inside `Draggable`.
@@ -16,23 +15,23 @@ pub const ROW: &str = "flex w-full items-center gap-2.5";
 /// Lifted drag overlay card for `DragOverlay { match_source: true }`.
 pub const GHOST: &str = "pointer-events-none flex items-center gap-2.5 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-[13px] text-zinc-900 shadow-[0_12px_30px_-8px_rgba(9,9,11,0.16),0_2px_6px_rgba(9,9,11,0.06)] dark:border-zinc-700/80 dark:bg-zinc-900 dark:text-zinc-100 dark:shadow-[0_14px_34px_-8px_rgba(0,0,0,0.65)]";
 
-/// Drop zone container with crisp active/over feedback in light and dark modes.
+/// Drop zone container styled by `data-active` and `data-over`.
 pub const ZONE: &str = "rounded-lg border border-dashed border-zinc-300 bg-white/80 p-3 min-h-24 transition space-y-2 data-active:border-blue-400 data-active:bg-blue-50/40 data-over:border-solid data-over:border-blue-600 data-over:bg-blue-50/80 dark:border-zinc-700 dark:bg-zinc-900/60 dark:data-active:border-blue-500/70 dark:data-active:bg-blue-950/30 dark:data-over:border-solid dark:data-over:border-blue-500 dark:data-over:bg-blue-950/60";
 
 /// Recessed panel container for lists, columns, and trays.
 pub const PANEL: &str = "rounded-lg border border-zinc-200/75 bg-white/85 shadow-[0_1px_2px_rgba(9,9,11,0.03)] dark:border-zinc-800/65 dark:bg-zinc-900/70 dark:shadow-none";
 
-/// Shared `SortableList` rail container and `[data-sortable-item]` divider, hover, and dragging classes.
+/// `SortableList` container that also styles its `[data-sortable-item]` rows.
 pub const SORTABLE_RAIL: &str = "relative overflow-hidden rounded-lg border border-zinc-200/80 bg-white/95 shadow-[0_1px_2px_rgba(9,9,11,0.03)] dark:border-zinc-800/80 dark:bg-zinc-900/90 dark:shadow-none [&>[data-sortable-item]]:bg-white [&>[data-sortable-item]]:transition-colors dark:[&>[data-sortable-item]]:bg-zinc-900 [&>[data-sortable-item]+[data-sortable-item]]:border-t [&>[data-sortable-item]+[data-sortable-item]]:border-zinc-100/90 dark:[&>[data-sortable-item]+[data-sortable-item]]:border-zinc-800/70 [&>[data-sortable-item]:hover]:bg-zinc-50 dark:[&>[data-sortable-item]:hover]:bg-zinc-800/50 [&>[data-sortable-item][data-dragging]]:relative [&>[data-sortable-item][data-dragging]]:z-10 [&>[data-sortable-item][data-dragging]]:bg-zinc-100 [&>[data-sortable-item][data-dragging]]:shadow-[0_6px_18px_-6px_rgba(9,9,11,0.16)] dark:[&>[data-sortable-item][data-dragging]]:bg-zinc-800 dark:[&>[data-sortable-item][data-dragging]]:shadow-[0_8px_22px_-6px_rgba(0,0,0,0.65)]";
 
-/// Flush squircle track for segmented tab controls.
+/// Track for segmented tab controls.
 pub const SEG_TRACK: &str = "inline-flex items-center rounded-md bg-zinc-100 dark:bg-zinc-800/60";
 
-/// Full-width flush squircle track for inspector and sidecar tab bars.
+/// Full-width variant of `SEG_TRACK`.
 pub const SEG_TRACK_FILL: &str =
     "flex w-full items-center rounded-md bg-zinc-100 dark:bg-zinc-800/60";
 
-/// Flush squircle tab button class matching `SEG_TRACK`.
+/// Tab button class for `SEG_TRACK`.
 pub fn seg_tab(active: bool) -> &'static str {
     if active {
         "rounded-md bg-white px-2.5 py-1 text-[11.5px] font-medium text-zinc-950 shadow-[0_1px_2px_rgba(9,9,11,0.04)] ring-1 ring-inset ring-zinc-200/80 transition dark:bg-zinc-700/70 dark:text-zinc-50 dark:shadow-none dark:ring-zinc-600/40"
@@ -41,7 +40,7 @@ pub fn seg_tab(active: bool) -> &'static str {
     }
 }
 
-/// Full-width equal-flex tab button matching `SEG_TRACK_FILL`.
+/// Equal-width tab button class for `SEG_TRACK_FILL`.
 pub fn seg_tab_fill(active: bool) -> &'static str {
     if active {
         "flex-1 rounded-md bg-white px-2.5 py-1 text-center text-[11.5px] font-medium text-zinc-950 shadow-[0_1px_2px_rgba(9,9,11,0.04)] ring-1 ring-inset ring-zinc-200/80 transition dark:bg-zinc-700/70 dark:text-zinc-50 dark:shadow-none dark:ring-zinc-600/40"
@@ -50,7 +49,7 @@ pub fn seg_tab_fill(active: bool) -> &'static str {
     }
 }
 
-/// Compact segmented tab button matching `SEG_TRACK`.
+/// Compact tab button class for `SEG_TRACK`.
 pub fn seg_tab_sm(active: bool) -> &'static str {
     if active {
         "rounded-md bg-white px-2.5 py-0.5 text-[10.5px] font-medium text-zinc-950 shadow-[0_1px_2px_rgba(9,9,11,0.04)] ring-1 ring-inset ring-zinc-200/80 transition dark:bg-zinc-700/70 dark:text-zinc-50 dark:shadow-none dark:ring-zinc-600/40"
@@ -64,7 +63,7 @@ pub fn gallery_settle() -> SettleConfig {
     SettleConfig::new(Duration::from_millis(200)).with_easing("cubic-bezier(0.22, 1, 0.36, 1)")
 }
 
-/// Subtle dot-grid canvas backdrop styled via CSS variables so light/dark switch seamlessly.
+/// Dot-grid backdrop class, themed by the `--dnd-dot-*` variables in `BASE_CSS`.
 pub const DOT_GRID: &str = "dnd-dot-grid";
 
 pub const BASE_CSS: &str = r#"
@@ -1155,8 +1154,8 @@ impl ThemeMode {
     }
 }
 
-/// Applies `.dark`/`.light` on `<html>` with CSS transitions suppressed for one
-/// paint frame so every component, border, icon, and code block repaints together.
+/// Sets `.dark`/`.light` on `<html>` and saves `mode`, suppressing CSS transitions until
+/// the next paint so the whole page switches at once. `System` keeps following the OS.
 pub fn apply_theme_now(mode: ThemeMode) {
     let mode_str = mode.as_str();
     let js = format!(
@@ -1198,8 +1197,7 @@ pub fn apply_theme_now(mode: ThemeMode) {
     let _ = document::eval(&js);
 }
 
-/// Clean geometric DnD brand mark: a precision lifted square card rising off
-/// a dashed drop-target slot, with a subtle cobalt corner anchor.
+/// Gallery logo: a card lifted off a dashed drop slot.
 #[component]
 pub fn DndLogo() -> Element {
     rsx! {
@@ -1410,7 +1408,7 @@ pub fn swatch(id: u32) -> &'static str {
     C[id as usize % C.len()]
 }
 
-/// Compact card face with drag grip, square color bar, title, and optional subtitle.
+/// Card face: grip, accent bar, title and optional subtitle.
 #[component]
 pub fn CardFace(card: Card) -> Element {
     rsx! {
@@ -1427,7 +1425,7 @@ pub fn CardFace(card: Card) -> Element {
 
 // --- component page scaffold -------------------------------------------------
 
-/// Concise component header: title, API primitive pill, one-line summary.
+/// Page header: title, API primitive pill and one-line summary.
 #[component]
 pub fn ComponentHeader(title: String, primitive: String, summary: String) -> Element {
     rsx! {
@@ -1451,8 +1449,7 @@ enum DemoTab {
     Code,
 }
 
-/// Tabbed Preview / Code workbench: the interactive demo lives in `Preview`
-/// on a subtle dot-grid stage; `Code` renders the clean RSX snippet in place.
+/// Preview/Code workbench: `children` is the live demo, `code` the snippet on the Code tab.
 #[component]
 pub fn DemoFrame(
     code: String,
@@ -1518,7 +1515,7 @@ pub fn ApiSection(children: Element) -> Element {
     }
 }
 
-/// Clean 3-column API table (`Name`, `Type`, `Description`).
+/// API table; each row is `(name, type, description)`.
 #[component]
 pub fn PropsTable(title: String, rows: Vec<(&'static str, &'static str, &'static str)>) -> Element {
     rsx! {

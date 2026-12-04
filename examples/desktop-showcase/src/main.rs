@@ -1,9 +1,5 @@
-//! Mission Control: the polished multi-window drag-and-drop showcase.
-//!
-//! Live signal-backed widgets that keep animating inside the drag ghost
-//! while crossing between windows - the thing serialized drag-and-drop
-//! cannot do. The payload is a [`model::Widget`]: a live `Signal` handle,
-//! which no OS drag protocol could carry.
+//! Mission Control: a multi-window showcase whose payload, [`model::Widget`], is a live
+//! `Signal` handle no OS drag protocol could carry, so widgets keep animating mid-drag.
 
 mod layout;
 mod model;
@@ -169,15 +165,13 @@ fn use_demo_layout(model: Model, role: WindowRole) {
 }
 
 fn use_satellite_cleanup(model: Model, satellite: Satellite) {
-    // Closing a satellite returns its widgets to the dock, retires its zone,
-    // and reclaims its independently owned list signal; repeats are inert.
     use_drop(move || {
         let _ = model.close_satellite(satellite);
     });
 }
 
-/// Shared per-window shell: provider, styles, bridge, ghost overlay and the
-/// accessibility live region.
+/// Per-window shell: each window is its own VirtualDom, so each needs its own provider,
+/// ghost overlay and live region.
 #[component]
 fn Chrome(header: Element, children: Element) -> Element {
     let model = use_context::<Model>();
@@ -189,7 +183,6 @@ fn Chrome(header: Element, children: Element) -> Element {
                 tabindex: "0",
                 autofocus: true,
                 onkeydown: move |event| {
-                    // `D` anywhere: snap every window to the filming layout.
                     if event.key().to_string().eq_ignore_ascii_case("d") {
                         let mut epoch = model.layout_epoch;
                         let next = *epoch.peek() + 1;

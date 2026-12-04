@@ -1,6 +1,5 @@
-//! Workflow builder: node-graph canvas combining CanvasDropZone, CanvasViewport,
-//! SnapGrid, smooth GPU-translated mid-drag nodes, live SVG bezier edges, and
-//! palette-to-canvas node creation.
+//! Workflow builder: a node-graph canvas with CanvasDropZone, CanvasViewport, SnapGrid,
+//! live bezier edges, and palette-to-canvas node creation.
 
 use dioxus::prelude::*;
 use dioxus_dnd::canvas::{canvas_world_position, client_to_canvas};
@@ -183,7 +182,6 @@ struct NodeConnections {
     outgoing: Vec<ConnectedStep>,
 }
 
-/// Copyable workflow graph state handle keeping mutations cohesive and reusable.
 #[derive(Clone, Copy, PartialEq)]
 struct WorkflowState {
     nodes: Signal<Vec<FlowNode>>,
@@ -193,9 +191,8 @@ struct WorkflowState {
     name: Signal<String>,
 }
 
-/// Provide the workflow graph model once at the gallery root so edits survive
-/// route changes and `Preview <-> Code` tab switches (it lives as long as the
-/// component that provides it).
+/// Call once at the gallery root: the model lives as long as the providing component,
+/// so edits survive route changes and Preview/Code tab switches.
 pub fn provide_workflow_model() {
     let _ = use_context_provider(|| WorkflowState {
         nodes: Signal::new(initial_nodes()),
@@ -913,7 +910,7 @@ fn WorkflowNodeCard(
     let dnd = use_dnd::<WorkflowDrag>();
     let registry = use_zone_registry::<WorkflowDrag>();
 
-    // Subscribe to dnd.pointer() only for the single node currently being dragged.
+    // Only the dragged node reads dnd.pointer(), so pointer moves re-render just that node.
     let dragged_pos: Option<Point> = if dnd.dragging() && dnd.mode().is_pointer() {
         match dnd.payload() {
             Some(WorkflowDrag::MoveNode(id)) if id == node.id => {
