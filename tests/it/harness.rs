@@ -240,29 +240,21 @@ impl TestPointer {
         }
     }
 
-    /// The primary mouse button pressing.
-    pub fn primary_down(pointer_id: i32, client: Point) -> Self {
+    /// A primary mouse press; [`Self::moved`] and [`Self::up`] continue it.
+    pub fn down(pointer_id: i32, client: Point) -> Self {
         Self::primary(pointer_id, client, "mouse")
     }
 
-    /// A mouse moving with the primary button held (no button changed).
-    pub fn primary_move(pointer_id: i32, client: Point) -> Self {
+    /// A mouse move with the primary button held (no button changed).
+    pub fn moved(pointer_id: i32, client: Point) -> Self {
         Self {
             trigger: None,
             ..Self::primary(pointer_id, client, "mouse")
         }
     }
 
-    /// A mouse press; [`Self::moved`] and [`Self::up`] continue it.
-    pub fn down(client: Point, pointer_id: i32) -> Self {
-        Self::primary(pointer_id, client, "mouse")
-    }
-
-    pub fn moved(client: Point, pointer_id: i32) -> Self {
-        Self::primary(pointer_id, client, "mouse")
-    }
-
-    pub fn up(client: Point, pointer_id: i32) -> Self {
+    /// A primary mouse release.
+    pub fn up(pointer_id: i32, client: Point) -> Self {
         Self {
             held: MouseButtonSet::empty(),
             ..Self::primary(pointer_id, client, "mouse")
@@ -271,15 +263,20 @@ impl TestPointer {
 
     /// A finger touching down; [`Self::touch_moved`] and
     /// [`Self::touch_up`] continue it.
-    pub fn touch_down(client: Point, pointer_id: i32) -> Self {
+    pub fn touch_down(pointer_id: i32, client: Point) -> Self {
         Self::primary(pointer_id, client, "touch")
     }
 
-    pub fn touch_moved(client: Point, pointer_id: i32) -> Self {
-        Self::primary(pointer_id, client, "touch")
+    /// A finger moving while touching (no button changed).
+    pub fn touch_moved(pointer_id: i32, client: Point) -> Self {
+        Self {
+            trigger: None,
+            ..Self::primary(pointer_id, client, "touch")
+        }
     }
 
-    pub fn touch_up(client: Point, pointer_id: i32) -> Self {
+    /// A finger lifting.
+    pub fn touch_up(pointer_id: i32, client: Point) -> Self {
         Self {
             held: MouseButtonSet::empty(),
             ..Self::primary(pointer_id, client, "touch")
@@ -686,32 +683,14 @@ pub fn opening_tag_for<'a>(html: &'a str, marker: &str) -> &'a str {
 /// Extract a numeric CSS pixel property (e.g. `left: 700px;`) from an opening tag.
 #[track_caller]
 pub fn css_px(tag: &str, prop: &str) -> f64 {
-    let style_marker = r#"style=""#;
-    let style_start = tag
-        .find(style_marker)
-        .map(|i| i + style_marker.len())
-        .unwrap_or_else(|| panic!("no `style` attribute on tag: {tag}"));
-    let style_end = tag[style_start..]
-        .find('"')
-        .map(|i| style_start + i)
-        .unwrap_or_else(|| panic!("unterminated `style` attribute on tag: {tag}"));
-    let style = &tag[style_start..style_end];
-    for decl in style.split(';') {
-        let Some((name, raw_val)) = decl.split_once(':') else {
-            continue;
-        };
-        if name.trim().eq_ignore_ascii_case(prop) {
-            let trimmed = raw_val.trim();
-            let num = trimmed
-                .strip_suffix("px")
-                .unwrap_or_else(|| panic!("expected px value for `{prop}` in `{style}`"));
-            return num
-                .trim()
-                .parse::<f64>()
-                .unwrap_or_else(|e| panic!("invalid number `{num}` for `{prop}`: {e}"));
-        }
-    }
-    panic!("CSS property `{prop}` not found in style `{style}`");
+    let raw = style_value(tag, prop)
+        .unwrap_or_else(|| panic!("CSS property `{prop}` not found on tag: {tag}"));
+    let num = raw
+        .strip_suffix("px")
+        .unwrap_or_else(|| panic!("expected px value for `{prop}`, got `{raw}` in {tag}"));
+    num.trim()
+        .parse::<f64>()
+        .unwrap_or_else(|e| panic!("invalid number `{num}` for `{prop}`: {e}"))
 }
 
 /// The vertical part of [`inline_translation`].
@@ -726,7 +705,9 @@ pub fn style_value<'a>(tag: &'a str, property: &str) -> Option<&'a str> {
     let style = &tag[style_start..style_start + tag[style_start..].find('"')?];
     style.split(';').find_map(|declaration| {
         let (name, value) = declaration.split_once(':')?;
-        (name.trim() == property).then(|| value.trim())
+        name.trim()
+            .eq_ignore_ascii_case(property)
+            .then(|| value.trim())
     })
 }
 

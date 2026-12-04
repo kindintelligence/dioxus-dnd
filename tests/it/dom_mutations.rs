@@ -1,10 +1,5 @@
-//! A stateful `WriteMutations` DOM simulator that mirrors `dioxus-web`'s
-//! sticky inline-style patching, catching:
-//! - inline CSS (`transform`, `transition`, `visibility`, `opacity`, `position`,
-//!   `z-index`) left behind after drag, drop, cancel or settle;
-//! - transient drag `data-*` attributes lingering at rest;
-//! - invalid HTML5 table/list content (`<div>` or `<style>` inside `<table>`,
-//!   `<thead>`, `<tbody>`, `<tfoot>`, `<tr>`, `<ul>` or `<ol>`) on any frame.
+//! Stateful `WriteMutations` DOM simulator mirroring `dioxus-web`'s sticky
+//! inline styles to catch leaked CSS, transient `data-*` attrs, and bad HTML5 nesting.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -1220,14 +1215,14 @@ fn sortable_list_and_grid_consecutive_pointer_drags_reset_z_index_position_and_n
         &mut dom,
         tr_a,
         "pointerdown",
-        TestPointer::down(Point::new(50.0, 20.0), 1),
+        TestPointer::down(1, Point::new(50.0, 20.0)),
     );
     // Pointer capture routes the drag's moves and release to the pressed row.
     sim.dispatch_pointer(
         &mut dom,
         tr_a,
         "pointermove",
-        TestPointer::moved(Point::new(50.0, 75.0), 1),
+        TestPointer::moved(1, Point::new(50.0, 75.0)),
     );
     assert_eq!(sim.style_prop(tr_a, "position"), Some("relative"));
     assert_eq!(sim.style_prop(tr_a, "z-index"), Some("10"));
@@ -1235,7 +1230,7 @@ fn sortable_list_and_grid_consecutive_pointer_drags_reset_z_index_position_and_n
         &mut dom,
         tr_a,
         "pointerup",
-        TestPointer::up(Point::new(50.0, 75.0), 1),
+        TestPointer::up(1, Point::new(50.0, 75.0)),
     );
 
     let list_sig = LIST_ITEMS.with_borrow(|s| s.unwrap());
@@ -1253,13 +1248,13 @@ fn sortable_list_and_grid_consecutive_pointer_drags_reset_z_index_position_and_n
         &mut dom,
         tr_b,
         "pointerdown",
-        TestPointer::down(Point::new(50.0, 20.0), 2),
+        TestPointer::down(2, Point::new(50.0, 20.0)),
     );
     sim.dispatch_pointer(
         &mut dom,
         tr_b,
         "pointermove",
-        TestPointer::moved(Point::new(50.0, 75.0), 2),
+        TestPointer::moved(2, Point::new(50.0, 75.0)),
     );
     assert_eq!(sim.style_prop(tr_b, "z-index"), Some("10"));
     assert!(
@@ -1273,7 +1268,7 @@ fn sortable_list_and_grid_consecutive_pointer_drags_reset_z_index_position_and_n
         &mut dom,
         tr_b,
         "pointerup",
-        TestPointer::up(Point::new(50.0, 75.0), 2),
+        TestPointer::up(2, Point::new(50.0, 75.0)),
     );
     assert_eq!(
         dom.in_runtime(|| list_sig.read().clone()),
@@ -1288,20 +1283,20 @@ fn sortable_list_and_grid_consecutive_pointer_drags_reset_z_index_position_and_n
         &mut dom,
         li_0,
         "pointerdown",
-        TestPointer::down(Point::new(40.0, 240.0), 3),
+        TestPointer::down(3, Point::new(40.0, 240.0)),
     );
     sim.dispatch_pointer(
         &mut dom,
         li_0,
         "pointermove",
-        TestPointer::moved(Point::new(160.0, 240.0), 3),
+        TestPointer::moved(3, Point::new(160.0, 240.0)),
     );
     assert_eq!(sim.style_prop(li_0, "z-index"), Some("10"));
     sim.dispatch_pointer(
         &mut dom,
         li_0,
         "pointerup",
-        TestPointer::up(Point::new(160.0, 240.0), 3),
+        TestPointer::up(3, Point::new(160.0, 240.0)),
     );
 
     let grid_sig = GRID_ITEMS.with_borrow(|s| s.unwrap());
@@ -1545,7 +1540,7 @@ fn touch_hold_capture_shield_autoscroll_file_drop_and_settle_slot_preserve_html5
             &mut dom,
             node,
             "pointerdown",
-            TestPointer::touch_down(Point::new(20.0, 20.0), pid),
+            TestPointer::touch_down(pid, Point::new(20.0, 20.0)),
         );
 
         // Fire the touch `HoldTimer` (`dnd-hold-arm`) so drag activates and `CaptureShield` mounts.
@@ -1556,13 +1551,13 @@ fn touch_hold_capture_shield_autoscroll_file_drop_and_settle_slot_preserve_html5
             &mut dom,
             node,
             "pointermove",
-            TestPointer::touch_moved(Point::new(5000.0, 5000.0), pid),
+            TestPointer::touch_moved(pid, Point::new(5000.0, 5000.0)),
         );
         sim.dispatch_pointer(
             &mut dom,
             node,
             "pointerup",
-            TestPointer::touch_up(Point::new(5000.0, 5000.0), pid),
+            TestPointer::touch_up(pid, Point::new(5000.0, 5000.0)),
         );
         sim.assert_clean_at_rest(false);
     }
@@ -1633,7 +1628,7 @@ fn sortable_list_table_tag_with_grip_and_overlay_settles_and_resets_opacity() {
         &mut dom,
         handles[0],
         "pointerdown",
-        TestPointer::down(Point::new(10.0, 20.0), 1),
+        TestPointer::down(1, Point::new(10.0, 20.0)),
     );
     // Pointer capture routes the drag's moves and release to the grabbed row.
     let row = sim.find_all_by_tag("tr")[0];
@@ -1641,21 +1636,32 @@ fn sortable_list_table_tag_with_grip_and_overlay_settles_and_resets_opacity() {
         &mut dom,
         row,
         "pointermove",
-        TestPointer::moved(Point::new(10.0, 80.0), 1),
+        TestPointer::moved(1, Point::new(10.0, 80.0)),
+    );
+    assert_eq!(
+        sim.style_prop(row, "opacity"),
+        Some("0"),
+        "source row must be hidden under the overlay mid-drag"
     );
     sim.dispatch_pointer(
         &mut dom,
         row,
         "pointerup",
-        TestPointer::up(Point::new(10.0, 80.0), 1),
+        TestPointer::up(1, Point::new(10.0, 80.0)),
     );
 
-    // Settle overlay is mounted inside `<tfoot><tr><td>` until `transitionend` completes.
-    for el in sim.live_elements() {
-        if sim.style_prop(el, "z-index") == Some("9999") {
-            sim.dispatch_transition_end(&mut dom, el, "transform");
-        }
-    }
+    let overlays: Vec<_> = sim
+        .live_elements()
+        .into_iter()
+        .filter(|&el| sim.attr(el, "data-sort-overlay") == Some("true"))
+        .collect();
+    assert_eq!(overlays.len(), 1, "settle overlay must mount after drop");
+    assert_eq!(
+        sim.attr(overlays[0], "data-settling"),
+        Some("true"),
+        "overlay must be settling after drop"
+    );
+    sim.dispatch_transition_end(&mut dom, overlays[0], "transform");
 
     let items = ITEMS.with_borrow(|s| s.unwrap());
     assert_eq!(

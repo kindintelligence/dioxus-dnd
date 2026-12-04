@@ -603,34 +603,6 @@ fn a_drag_ended_through_the_context_alone_is_over_for_the_world_too() {
 
 // --- One release order on every path ---------------------------------------
 
-/// A zone element at a fixed rect whose reads resolve at once.
-#[derive(Clone)]
-struct LaidOut(Rect);
-
-impl dioxus::html::RenderedElementBacking for LaidOut {
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn get_client_rect(
-        &self,
-    ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<
-                Output = dioxus::html::MountedResult<dioxus::html::geometry::PixelsRect>,
-            >,
-        >,
-    > {
-        let rect = self.0;
-        Box::pin(async move {
-            Ok(dioxus::html::geometry::PixelsRect::new(
-                dioxus::html::geometry::euclid::Point2D::new(rect.x, rect.y),
-                dioxus::html::geometry::PixelsSize::new(rect.width, rect.height),
-            ))
-        })
-    }
-}
-
 /// Window B's real layout (B-local CSS px): B2 on the left, B1 on the right.
 const B1_LAID_OUT: Rect = Rect::new(200.0, 50.0, 100.0, 100.0);
 const B2_LAID_OUT: Rect = Rect::new(50.0, 50.0, 100.0, 100.0);
@@ -643,8 +615,9 @@ fn LaidOutZone(id: ZoneId, layout: Rect) -> Element {
             id,
             Callback::new(move |o: DropOutcome<String>| log_drop("B", &o)),
         );
-        record.mounted = Some(std::rc::Rc::new(dioxus::html::MountedData::new(LaidOut(
+        record.mounted = Some(Rc::new(dioxus::html::MountedData::new(TestMounted::new(
             layout,
+            Rc::default(),
         ))));
         registry.register(record)
     });
@@ -749,21 +722,6 @@ fn window_b_held() -> Element {
     }
 }
 
-/// Run the woken tasks of `dom`, as its event loop would.
-fn run_ready_tasks(dom: &mut TestDom) {
-    use std::future::Future;
-    for _ in 0..4 {
-        {
-            let mut work = std::pin::pin!(dom.wait_for_work());
-            let _ = work
-                .as_mut()
-                .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()));
-        }
-        dom.process_events();
-        dom.render_immediate(&mut NoOpMutations);
-    }
-}
-
 fn answer_held_reads() {
     HELD_READS.with_borrow(|reads| {
         reads[0].answer(B1_LAID_OUT);
@@ -803,8 +761,8 @@ fn a_release_waiting_on_rect_reads_lands_once_and_ignores_echoes() {
     DROPS.with_borrow(|drops| assert!(drops.is_empty()));
 
     answer_held_reads();
-    run_ready_tasks(&mut tw.dom_b);
-    run_ready_tasks(&mut tw.dom_a);
+    flush(&mut tw.dom_b);
+    flush(&mut tw.dom_a);
 
     DROPS.with_borrow(|drops| {
         let landed: Vec<_> = drops.iter().map(|d| (d.1.as_str(), d.2)).collect();
@@ -837,7 +795,7 @@ fn a_drag_cancelled_while_its_release_measures_never_lands() {
     sim.pick_up(tw.dom_a.vdom(), "next".to_string());
 
     answer_held_reads();
-    run_ready_tasks(&mut tw.dom_b);
+    flush(&mut tw.dom_b);
 
     DROPS.with_borrow(|drops| assert!(drops.is_empty(), "nothing landed: {drops:?}"));
     assert_eq!(sim.payload(tw.dom_a.vdom()).as_deref(), Some("next"));
@@ -872,11 +830,24 @@ fn a_release_waiting_on_a_window_that_closes_cancels_instead_of_hanging() {
         vec![DragCompletion::Cancelled(CancelReason::NoTarget)]
     );
     // The aborted measurement task finishes without landing anything.
-    run_ready_tasks(&mut dom_a);
+    flush(&mut dom_a);
     DROPS.with_borrow(|drops| assert!(drops.is_empty(), "nothing landed: {drops:?}"));
-    // And the next drag releases normally instead of standing down.
     sim.pick_up(dom_a.vdom(), "next".to_string());
     assert!(sim.dragging(dom_a.vdom()));
+    sim.move_to(dom_a.vdom(), Point::new(100.0, 140.0));
+    assert_eq!(sim.release(dom_a.vdom()), Some(ZONE_A1));
+    assert!(!sim.dragging(dom_a.vdom()));
+    DROPS.with_borrow(|drops| {
+        let landed: Vec<_> = drops.iter().map(|d| (d.0, d.1.as_str(), d.2)).collect();
+        assert_eq!(landed, [("A", "next", ZONE_A1)]);
+    });
+    assert_eq!(
+        sim.completions(dom_a.vdom()),
+        vec![
+            DragCompletion::Cancelled(CancelReason::NoTarget),
+            DragCompletion::Dropped,
+        ]
+    );
 }
 
 thread_local! {
@@ -921,7 +892,7 @@ fn a_provider_that_unmounts_while_its_release_measures_drops_the_reads() {
 
     let mut show = SHOW_HELD.with_borrow(|slot| slot.expect("app mounted"));
     dom.in_runtime(|| show.set(false));
-    run_ready_tasks(&mut dom);
+    flush(&mut dom);
 
     assert_eq!(Rc::strong_count(&held.0), 1, "no task still holds the read");
 }
@@ -939,7 +910,6 @@ fn cancelling_or_replacing_a_drag_while_its_release_measures_drops_the_reads() {
     assert_eq!(Rc::strong_count(&held_0.0), 2);
     assert_eq!(Rc::strong_count(&held_1.0), 2);
 
-    // Cancelling while reads are pending must abort and drop the read futures.
     sim.pick_up(tw.dom_a.vdom(), "first".to_string());
     assert_eq!(
         tw.dom_b.in_runtime(|| tw.world.drop_at_global(release_at)),
@@ -949,7 +919,7 @@ fn cancelling_or_replacing_a_drag_while_its_release_measures_drops_the_reads() {
     assert_eq!(Rc::strong_count(&held_1.0), 3);
 
     tw.dom_a.in_runtime(|| tw.world.cancel_drag());
-    run_ready_tasks(&mut tw.dom_b);
+    flush(&mut tw.dom_b);
     assert_eq!(
         Rc::strong_count(&held_0.0),
         2,
@@ -961,7 +931,6 @@ fn cancelling_or_replacing_a_drag_while_its_release_measures_drops_the_reads() {
         "cancel must drop pending rect read 1"
     );
 
-    // Starting a new drag while reads are pending must abort and drop the old futures.
     sim.pick_up(tw.dom_a.vdom(), "second".to_string());
     assert_eq!(
         tw.dom_b.in_runtime(|| tw.world.drop_at_global(release_at)),
@@ -971,7 +940,7 @@ fn cancelling_or_replacing_a_drag_while_its_release_measures_drops_the_reads() {
     assert_eq!(Rc::strong_count(&held_1.0), 3);
 
     sim.pick_up(tw.dom_a.vdom(), "third".to_string());
-    run_ready_tasks(&mut tw.dom_b);
+    flush(&mut tw.dom_b);
     assert_eq!(
         Rc::strong_count(&held_0.0),
         2,
@@ -1037,9 +1006,8 @@ fn closing_origin_window_while_release_measures_into_it_abandons_as_source_unmou
     assert_eq!(held.reads(), 1);
     assert_eq!(Rc::strong_count(&held.0), 3);
 
-    // Origin window A closes while measuring into itself.
     drop(tw.dom_a);
-    run_ready_tasks(&mut dom_b);
+    flush(&mut dom_b);
 
     assert!(!dom_b.in_runtime(|| world.context().dragging()));
     assert_eq!(

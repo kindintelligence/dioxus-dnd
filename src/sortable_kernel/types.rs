@@ -165,11 +165,9 @@ pub enum SortTargeting {
     /// the pointer.
     #[default]
     Edge,
-    /// The dragged item takes the slot under the pointer (past its midpoint
-    /// for linear strategies), judged against positions measured at pickup.
-    /// The item whose slot it takes carries `data-drop-target="true"`; a
-    /// release outside the slots commits nothing. Drags from another group
-    /// use [`Self::Edge`].
+    /// Takes the slot under the pointer (past midpoint on linear strategies)
+    /// from pickup positions, marking that item `data-drop-target="true"`.
+    /// Releasing outside commits nothing; cross-group drags use [`Self::Edge`].
     Slot,
 }
 

@@ -1,7 +1,5 @@
-// A live canvas preview drawn from the zone's cached rect
-// (examples/regressions.rs, LiveCanvasPreviewFixture): page scrolling, before
-// or during a drag, must never pull the chip away from the pointer or move
-// where it lands.
+// Live canvas preview (examples/regressions.rs, LiveCanvasPreviewFixture):
+// page scrolling before or during a drag keeps the chip under the pointer.
 const { test, expect } = require("@playwright/test");
 
 async function openScrolled(page) {
@@ -46,6 +44,7 @@ test("the page scrolling mid-drag keeps the chip under the pointer and the drop 
   await expect.poll(() => offFromPointer(chip, pointer, grab), { timeout: 2_000 }).toBeLessThanOrEqual(2);
 
   await page.mouse.up();
+  await expect(chip).not.toHaveAttribute("data-dragging");
   await expect.poll(() => offFromPointer(chip, pointer, grab), { timeout: 2_000 }).toBeLessThanOrEqual(2);
 });
 

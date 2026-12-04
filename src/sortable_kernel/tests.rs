@@ -90,6 +90,28 @@ fn projection_uses_measured_slots_for_variable_rows() {
 }
 
 #[test]
+fn sortable_payload_equality_ignores_group_position_and_selected() {
+    let g1 = SortableGroupId::new(1);
+    let g2 = SortableGroupId::new(2);
+    let base = SortablePayload::new(g1, "card-1", 0);
+
+    assert_eq!(base, SortablePayload::new(g2, "card-1", 0));
+    assert_eq!(base, SortablePayload::new(g1, "card-1", 4));
+    assert_eq!(
+        base,
+        SortablePayload::new(g1, "card-1", 0).with_selected(vec!["card-1", "card-2"])
+    );
+    assert_eq!(
+        base,
+        SortablePayload::new(g2, "card-1", 7).with_selected(vec!["card-1", "card-3"])
+    );
+    assert_ne!(
+        SortablePayload::new(g1, "card-1", 0).with_selected(vec!["card-1", "card-2"]),
+        SortablePayload::new(g1, "card-2", 0).with_selected(vec!["card-1", "card-2"])
+    );
+}
+
+#[test]
 fn automatic_and_explicit_group_ids_are_disjoint() {
     let explicit = SortableGroupId::new(1);
     let automatic = SortableGroupId::auto();

@@ -44,7 +44,7 @@ fn hold_timer_inside_tr_draggable_and_sortable_item_emits_no_div_or_bare_style()
         &mut drag_dom,
         drag_ids.id("drag-tr"),
         "pointerdown",
-        TestPointer::primary_down(1, Point::new(10.0, 10.0)),
+        TestPointer::down(1, Point::new(10.0, 10.0)),
     );
     flush_dom(&mut drag_dom, &mut drag_ids);
 
@@ -86,7 +86,7 @@ fn hold_timer_inside_tr_draggable_and_sortable_item_emits_no_div_or_bare_style()
         &mut sort_dom,
         sort_ids.id("sort-tr"),
         "pointerdown",
-        TestPointer::primary_down(2, Point::new(10.0, 10.0)),
+        TestPointer::down(2, Point::new(10.0, 10.0)),
     );
     flush_dom(&mut sort_dom, &mut sort_ids);
 

@@ -365,14 +365,9 @@ impl<T: DndPayload> DragSim<T> {
         });
     }
 
-    /// Release at the current pointer position through the gesture's own
-    /// release path. Returns the zone that received the drop, or `None` when
-    /// the drag cancelled (no acceptable zone under the pointer or within the
-    /// receiving provider's recovery radius).
-    ///
-    /// Zones with a mounted element are re-measured first; if a rect cannot be
-    /// read immediately, the drop lands once the read finishes (drive the
-    /// `VirtualDom`) and this returns `None`.
+    /// Release at the current pointer position; returns the receiving zone or
+    /// `None` on cancel. Mounted zones re-measure first: if a read pends, this
+    /// returns `None` and the drop lands once the `VirtualDom` finishes the read.
     pub fn release(&mut self, dom: &VirtualDom) -> Option<ZoneId> {
         self.release_as(dom, DropEffect::Move)
     }
@@ -705,11 +700,9 @@ pub fn rerender(dom: &mut VirtualDom) {
     assert_rendered_cleanly(dom);
 }
 
-/// The error that stopped a component rendering, if one reached the root
-/// `ErrorBoundary`, where Dioxus silently catches render panics and `Err`s
-/// (including `Err`s from event handlers). Errors your own `ErrorBoundary`
-/// handled never reach it; panics in handlers, effects and tasks unwind and
-/// fail the test instead.
+/// The error caught by Dioxus's root `ErrorBoundary` (render panics and
+/// component/handler `Err`s). Errors handled by an inner `ErrorBoundary` do
+/// not appear here; panics in handlers, effects and tasks unwind directly.
 #[must_use]
 pub fn render_error(dom: &VirtualDom) -> Option<CapturedError> {
     // Before the first render the boundary does not exist and nothing failed.
@@ -719,12 +712,11 @@ pub fn render_error(dom: &VirtualDom) -> Option<CapturedError> {
     })
 }
 
-/// Fail the test when a component failed to render (see [`render_error`]).
-/// [`rerender`] and the simulators call it; call it after renders you trigger.
+/// Fail the test when [`render_error`] holds an error ([`rerender`] and the
+/// simulators already call this).
 ///
 /// # Panics
-/// Panics when [`render_error`] holds an error. A caught panic's own message
-/// and location are printed above this one by the panic hook.
+/// Panics when a component failed to render, quoting any captured panic.
 #[track_caller]
 pub fn assert_rendered_cleanly(dom: &VirtualDom) {
     let Some(error) = render_error(dom) else {
@@ -771,10 +763,9 @@ pub(crate) fn forget_last_panic() {
     LAST_PANIC.with_borrow_mut(|last| *last = None);
 }
 
-/// Install (once per process) a panic hook so [`assert_rendered_cleanly`]
-/// quotes a render panic's own message and location, not Dioxus's "Encountered
-/// panic". [`drag_sim`], [`sort_sim`], [`rerender`] and the simulators call it;
-/// call it before the first render of a test that uses none of them.
+/// Install (once per process) the panic hook that lets [`assert_rendered_cleanly`]
+/// quote render panics verbatim. Already called by [`TestDom`] and the helpers;
+/// call before rendering a bare `VirtualDom` directly.
 pub fn capture_render_panics() {
     static INSTALL: std::sync::Once = std::sync::Once::new();
     INSTALL.call_once(|| {
@@ -1509,7 +1500,6 @@ mod tests {
         );
 
         sim.pick_up_keyboard(dom.vdom(), KbPayload(2), None);
-        // Enter without arrow navigation falls back to first acceptable zone (Child).
         assert_eq!(sim.drop_keyboard(dom.vdom()), Some(child));
         assert_eq!(sim.announcement(dom.vdom()), "Dropped in Child.");
 
@@ -1693,7 +1683,6 @@ mod tests {
         assert!(dom.with_vdom_mut(|vdom| sim.sort_at(vdom, 1, 0, 3)));
         assert_eq!(*grid_out.borrow(), vec!["G3", "G1", "G2", "G0"]);
 
-        // Latest mounted sortable (SortableGrid) is targeted by `sort`.
         assert!(dom.with_vdom_mut(|vdom| sim.sort(vdom, 1, 2)));
         assert_eq!(*grid_out.borrow(), vec!["G3", "G2", "G1", "G0"]);
 
@@ -1819,7 +1808,6 @@ mod tests {
             assert_rendered_cleanly(&dom);
         });
         assert!(message.contains("failed to render"), "{message}");
-        // Quotes the assertion's own text and location, not "Encountered panic".
         let quoted = format!("panic: an assertion in a component body (at {}:", file!());
         assert!(message.contains(&quoted), "{message}");
     }
@@ -1906,5 +1894,20 @@ mod tests {
         dom.mark_dirty(ScopeId::APP);
         let message = expect_panic(|| rerender(&mut dom));
         assert!(message.contains("failed to render"), "{message}");
+    }
+
+    #[test]
+    fn dropping_a_test_dom_after_a_failed_render_fails_the_test() {
+        fn app() -> Element {
+            rsx! {
+                ReturnsErr {}
+            }
+        }
+        let mut raw = VirtualDom::new(app);
+        raw.rebuild_in_place();
+        let dom = TestDom::from(raw);
+        let message = expect_panic(move || drop(dom));
+        assert!(message.contains("failed to render"), "{message}");
+        assert!(message.contains("invalid digit"), "{message}");
     }
 }

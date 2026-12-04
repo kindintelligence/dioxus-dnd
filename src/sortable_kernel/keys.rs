@@ -124,18 +124,27 @@ fn unique_render_keys_in(build: Build, keys: Vec<String>, source: KeySource) -> 
 /// # Panics
 /// Always, in debug builds.
 pub(crate) fn report_duplicate_item_ids() {
-    report_duplicate_item_ids_in(BUILD);
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    report_duplicate_item_ids_in(BUILD, &WARNED);
 }
 
-fn report_duplicate_item_ids_in(build: Build) {
+/// Whether a release-build duplicate report logged its one warning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Report {
+    Warned,
+    AlreadyWarned,
+}
+
+fn report_duplicate_item_ids_in(build: Build, warned: &AtomicBool) -> Report {
     const MESSAGE: &str = "SortableCollection item ids must be unique";
     if build == Build::Debug {
         panic!("{MESSAGE}");
     }
-    static WARNED: AtomicBool = AtomicBool::new(false);
-    if !WARNED.swap(true, Ordering::Relaxed) {
-        tracing::warn!("{MESSAGE}; later duplicates are skipped by previews and selections");
+    if warned.swap(true, Ordering::Relaxed) {
+        return Report::AlreadyWarned;
     }
+    tracing::warn!("{MESSAGE}; later duplicates are skipped by previews and selections");
+    Report::Warned
 }
 
 #[cfg(test)]
@@ -204,6 +213,15 @@ mod tests {
         let keys =
             unique_render_keys_in(Build::Release, owned(&["a", "b", "a"]), KeySource::ItemKey);
         assert_eq!(keys, ["a", "b", "a~2"]);
-        report_duplicate_item_ids_in(Build::Release);
+
+        let warned = AtomicBool::new(false);
+        assert_eq!(
+            report_duplicate_item_ids_in(Build::Release, &warned),
+            Report::Warned
+        );
+        assert_eq!(
+            report_duplicate_item_ids_in(Build::Release, &warned),
+            Report::AlreadyWarned
+        );
     }
 }

@@ -604,10 +604,8 @@ impl<K: SortableKey> PreviewTracker<K> {
         let _ = self.sync();
     }
 
-    /// Where a pointer release at `client` puts `payload` under slot
-    /// targeting; `None` commits nothing (released on its own/selected slot
-    /// or outside the slots). Never re-syncs drag generation: the drag state
-    /// is gone by drop time, so that would lose the target the user saw.
+    /// Slot-targeting drop placement at `client`, or `None` on own/selected slot
+    /// or outside bounds; preserves pickup-frozen slots without re-syncing drag gen.
     pub(super) fn slot_drop(
         &self,
         payload: &SortablePayload<K>,
@@ -644,8 +642,7 @@ impl<K: SortableKey> PreviewTracker<K> {
         ))
     }
 
-    /// Where a pointer release at `client` puts `payload` under edge targeting,
-    /// judged against the group's frozen at-rest rects.
+    /// Edge-targeting drop placement at `client` against frozen at-rest rects.
     pub(super) fn edge_drop(
         &self,
         payload: &SortablePayload<K>,

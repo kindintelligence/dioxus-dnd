@@ -177,11 +177,8 @@ pub(crate) struct IndexedSortableProps {
     pub(crate) attributes: Vec<Attribute>,
 }
 
-/// A self-contained index-based sortable: its own provider, one
-/// slot-targeting group, one item per row.
-///
-/// A hook, not a component: the caller's render callbacks change without
-/// changing identity, so only the owner re-renders when rows change.
+/// Self-contained index-based sortable (own provider, slot-targeting group,
+/// one item per row); a hook so callers' render closures stay owner-scoped.
 pub(crate) fn use_indexed_sortable(props: IndexedSortableProps) -> Element {
     let IndexedSortableProps {
         len,
@@ -420,7 +417,6 @@ mod tests {
     #[test]
     fn a_kernel_placement_becomes_the_index_the_row_lands_at() {
         let rows = keyed(&["a", "b", "c", "d"]);
-        // Forward: after "c" lands at c's index; before "c" one short of it.
         assert_eq!(
             sort_event(&rows, &reorder("a", DropPlacement::After(item("c")))),
             Some(SortEvent::new(0, 2))
@@ -429,7 +425,6 @@ mod tests {
             sort_event(&rows, &reorder("a", DropPlacement::Before(item("c")))),
             Some(SortEvent::new(0, 1))
         );
-        // Backward: before "b" lands at b's index; after "b" one past it.
         assert_eq!(
             sort_event(&rows, &reorder("d", DropPlacement::Before(item("b")))),
             Some(SortEvent::new(3, 1))
@@ -438,7 +433,6 @@ mod tests {
             sort_event(&rows, &reorder("d", DropPlacement::After(item("b")))),
             Some(SortEvent::new(3, 2))
         );
-        // A swap names the other row's index; append the last index.
         assert_eq!(
             sort_event(&rows, &reorder("b", DropPlacement::On(item("d")))),
             Some(SortEvent::new(1, 3))

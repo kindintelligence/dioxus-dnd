@@ -243,13 +243,13 @@ fn multi_select_sortable_refreshes_batch_order_when_siblings_reorder_after_unmov
         &mut dom,
         item1,
         "pointerdown",
-        TestPointer::primary_down(1, Point::new(10.0, 10.0)),
+        TestPointer::down(1, Point::new(10.0, 10.0)),
     );
     dispatch_pointer(
         &mut dom,
         item1,
         "pointermove",
-        TestPointer::primary_move(1, Point::new(10.0, 30.0)),
+        TestPointer::moved(1, Point::new(10.0, 30.0)),
     );
     flush_dom(&mut dom, &mut ids);
 
@@ -413,7 +413,6 @@ fn slot_targeting_ignores_selected_peers_and_commits_nothing() {
     sim.place_by_label(dom.vdom(), "slot-ms-2", Rect::new(0.0, 50.0, 200.0, 40.0));
     sim.place_by_label(dom.vdom(), "slot-ms-3", Rect::new(0.0, 100.0, 200.0, 40.0));
 
-    // Dragging 1 past selected peer 2's midpoint must neither mark 2 nor emit a reorder.
     sim.pick_up(
         dom.vdom(),
         SortablePayload::new(GROUP, 1, 0).with_selected(vec![1, 2]),
@@ -425,7 +424,6 @@ fn slot_targeting_ignores_selected_peers_and_commits_nothing() {
         !opening_tag_for(&html, r#"data-test-id="slot-ms-2""#).contains("data-drop-target"),
         "selected peer 2 must not carry data-drop-target: {html}"
     );
-    // Entering 3 before its midpoint must not fall back to selected peer 2 either.
     sim.move_to(dom.vdom(), Point::new(100.0, 110.0));
     dom.rerender();
     let html = dioxus_ssr::render(dom.vdom());
@@ -442,7 +440,6 @@ fn slot_targeting_ignores_selected_peers_and_commits_nothing() {
     );
     assert_eq!(*items.borrow(), vec![1, 2, 3]);
 
-    // Dragging past unselected 3's midpoint marks 3 and moves the whole [1, 2] batch after it.
     sim.pick_up(
         dom.vdom(),
         SortablePayload::new(GROUP, 1, 0).with_selected(vec![1, 2]),

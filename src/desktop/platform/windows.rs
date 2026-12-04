@@ -1,10 +1,5 @@
-//! Windows/WebView2 raw-input leg (`WM_INPUT` via `Event::DeviceEvent`).
-//!
-//! WebView2's child HWND consumes mouse and keyboard messages before tao sees
-//! them, so portable `WindowEvent` legs never fire. The default `Unfocused`
-//! filter omits `RIDEV_INPUTSINK` while WebView2's process holds foreground
-//! focus, so the process-global `DeviceEventFilter::Never` is set while a
-//! bridged drag is in flight; presses and modifiers held before it are inferred.
+//! Windows/WebView2 raw-input leg (`WM_INPUT` via `Event::DeviceEvent`): sets
+//! `DeviceEventFilter::Never` only while a bridged drag is in flight.
 
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -691,18 +686,14 @@ mod tests {
     #[test]
     fn the_sink_is_installed_while_any_window_holds_it_and_removed_after_the_last() {
         let sink = SinkHolders::new();
-        // A drag starts in world 1's window: install `Never` once.
         assert_eq!(
             sink.update(Sink::Off, Sink::On),
             Some(DeviceEventFilter::Never)
         );
         assert_eq!(sink.update(Sink::On, Sink::On), None);
-        // World 2's idle window keeps handling events: no flip back.
         assert_eq!(sink.update(Sink::Off, Sink::Off), None);
-        // A second holder joins, then the first lets go: still on.
         assert_eq!(sink.update(Sink::Off, Sink::On), None);
         assert_eq!(sink.update(Sink::On, Sink::Off), None);
-        // The last holder lets go: back to tao's default.
         assert_eq!(
             sink.update(Sink::On, Sink::Off),
             Some(DeviceEventFilter::Unfocused)
@@ -719,7 +710,6 @@ mod tests {
         );
         assert_eq!(sink.release(), SinkRelease::NeedsRestore);
         assert_eq!(sink.reconcile(), Some(DeviceEventFilter::Unfocused));
-        // Releasing with no holders never underflows into "held".
         assert_eq!(sink.release(), SinkRelease::StillHeld);
         assert_eq!(sink.reconcile(), None);
     }
@@ -733,17 +723,13 @@ mod tests {
         );
         assert_eq!(sink.update(Sink::Off, Sink::On), None);
 
-        // First holder unmounts while a second remains: filter stays installed.
         assert_eq!(sink.release(), SinkRelease::StillHeld);
         assert_eq!(sink.reconcile(), None);
 
-        // Last holder unmounts: caller must schedule restoration, and the next
-        // window event reconciles back to Unfocused once.
         assert_eq!(sink.release(), SinkRelease::NeedsRestore);
         assert_eq!(sink.reconcile(), Some(DeviceEventFilter::Unfocused));
         assert_eq!(sink.reconcile(), None);
 
-        // A holding window receiving Destroyed mid-drag releases immediately.
         assert_eq!(
             sink.update(Sink::Off, wanted_sink(true, WindowLifecycle::Alive)),
             Some(DeviceEventFilter::Never)
@@ -787,7 +773,6 @@ mod tests {
         let buttons = Cell::new(RawPrimaryButton::default());
         sink_started(&keys, &buttons, Modifiers::empty());
 
-        // Drag A holds Control and presses Right while Left was unseen.
         keys.set(
             keys.get()
                 .apply(KeyCode::ControlLeft, ElementState::Pressed),
@@ -796,7 +781,6 @@ mod tests {
         tracker.on_press(PhysicalButton::Right, Some(drag_a));
         buttons.set(tracker);
 
-        // Drag B starts before the next tao event, so the sink stays On.
         if should_reset_sink(Sink::On, Sink::On, Some(drag_a), Some(drag_b)) == SinkReset::Reset {
             sink_started(&keys, &buttons, Modifiers::SHIFT);
         }
@@ -828,7 +812,6 @@ mod tests {
         let buttons = Cell::new(RawPrimaryButton::default());
         sink_started(&keys, &buttons, Modifiers::empty());
         let mut tracker = buttons.get();
-        // Drag A: Right pressed mid-drag; its release comes after the sink is off.
         tracker.on_press(PhysicalButton::Right, Some(drag_a));
         assert_eq!(
             tracker.on_release(PhysicalButton::Left, Some(drag_a)),
@@ -836,7 +819,6 @@ mod tests {
         );
         buttons.set(tracker);
 
-        // Drag B turns the sink back on; its Left release must end it.
         sink_started(&keys, &buttons, Modifiers::SHIFT);
         let mut tracker = buttons.get();
         assert_eq!(
@@ -892,7 +874,6 @@ mod tests {
         let mut tracker = RawPrimaryButton::default();
 
         tracker.on_press(PhysicalButton::Left, None);
-        // Pressing physical right mid-drag before motion latches left.
         tracker.on_press(PhysicalButton::Right, Some(drag));
         assert_eq!(
             tracker.on_release(PhysicalButton::Right, Some(drag)),
@@ -948,14 +929,12 @@ mod tests {
         let mask = RawKeyMask::seeded(Modifiers::CONTROL | Modifiers::ALT);
         assert_eq!(mask.modifiers(), Modifiers::CONTROL | Modifiers::ALT);
 
-        // Another modifier pressed mid-drag adds to, not replaces, the held ones.
         let mask = mask.apply(KeyCode::ShiftLeft, ElementState::Pressed);
         assert_eq!(
             mask.modifiers(),
             Modifiers::CONTROL | Modifiers::ALT | Modifiers::SHIFT
         );
 
-        // Which Ctrl was held is unknown, so either side's key-up releases it.
         let mask = mask.apply(KeyCode::ControlRight, ElementState::Released);
         assert_eq!(mask.modifiers(), Modifiers::ALT | Modifiers::SHIFT);
         let mask = mask.apply(KeyCode::AltLeft, ElementState::Released);

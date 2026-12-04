@@ -911,13 +911,13 @@ fn live_preview_backfills_late_measured_rect_and_selected_batch_tracks_cross_gro
             &mut dom,
             item10_el,
             "pointerdown",
-            TestPointer::primary_down(1, Point::new(10.0, 10.0)),
+            TestPointer::down(1, Point::new(10.0, 10.0)),
         );
         dispatch_pointer(
             &mut dom,
             item10_el,
             "pointermove",
-            TestPointer::primary_move(1, Point::new(30.0, 10.0)),
+            TestPointer::moved(1, Point::new(30.0, 10.0)),
         );
         flush_dom(&mut dom, &mut ids);
 
@@ -951,13 +951,13 @@ fn live_preview_backfills_late_measured_rect_and_selected_batch_tracks_cross_gro
             &mut dom,
             item10_el,
             "pointerdown",
-            TestPointer::primary_down(2, Point::new(10.0, 10.0)),
+            TestPointer::down(2, Point::new(10.0, 10.0)),
         );
         dispatch_pointer(
             &mut dom,
             item10_el,
             "pointermove",
-            TestPointer::primary_move(2, Point::new(30.0, 10.0)),
+            TestPointer::moved(2, Point::new(30.0, 10.0)),
         );
         flush_dom(&mut dom, &mut ids);
 
@@ -1758,7 +1758,6 @@ fn a_live_preview_edge_drop_commits_where_released_without_a_render_between() {
     sim.place_by_label(dom.vdom(), "edge-item-2", Rect::new(0.0, 48.0, 200.0, 40.0));
     sim.place_by_label(dom.vdom(), "edge-item-3", Rect::new(0.0, 96.0, 200.0, 40.0));
 
-    // Render with hover on item 2, then jump to item 3 and release with no render between.
     sim.pick_up(dom.vdom(), SortablePayload::new(GROUP, 1, 0));
     sim.move_to(dom.vdom(), Point::new(100.0, 80.0));
     dom.rerender();
@@ -1770,7 +1769,6 @@ fn a_live_preview_edge_drop_commits_where_released_without_a_render_between() {
         "release must commit After(3), not stale After(2)"
     );
 
-    // Jump back onto the dragged item itself and release with no render between.
     *order.borrow_mut() = vec![1, 2, 3];
     reorders.borrow_mut().clear();
     sim.pick_up(dom.vdom(), SortablePayload::new(GROUP, 1, 0));
@@ -1784,7 +1782,6 @@ fn a_live_preview_edge_drop_commits_where_released_without_a_render_between() {
         reorders.borrow()
     );
 
-    // Jump onto a selected peer and release with no render between.
     sim.pick_up(
         dom.vdom(),
         SortablePayload::new(GROUP, 1, 0).with_selected(vec![1, 2]),
@@ -1890,7 +1887,6 @@ fn slot_targeting_horizontal_follows_provider_direction_ltr_and_rtl() {
 
         sim.pick_up(dom.vdom(), SortablePayload::new(GROUP, 1, 0));
 
-        // Entering tab 2 without crossing its midpoint adopts nothing.
         sim.move_to(dom.vdom(), Point::new(before_mid, 20.0));
         dom.rerender();
         let html = dioxus_ssr::render(dom.vdom());
@@ -1899,7 +1895,6 @@ fn slot_targeting_horizontal_follows_provider_direction_ltr_and_rtl() {
             "{dir:?}: tab 2 must not adopt before midpoint: {html}"
         );
 
-        // Crossing tab 2's midpoint adopts it and shifts it by tab 1's signed pitch.
         sim.move_to(dom.vdom(), Point::new(past_mid, 20.0));
         dom.rerender();
         let html = dioxus_ssr::render(dom.vdom());
@@ -1914,7 +1909,6 @@ fn slot_targeting_horizontal_follows_provider_direction_ltr_and_rtl() {
             "{dir:?}: tab 2 must shift by {shift_x}: {tab2}"
         );
 
-        // Moving into tab 3 adopts tab 3; turning back keeps tab 3 until crossing tab 2's midpoint.
         sim.move_to(dom.vdom(), Point::new(in_third, 20.0));
         dom.rerender();
         sim.move_to(dom.vdom(), Point::new(back_before, 20.0));
@@ -2037,7 +2031,6 @@ fn cross_group_keyboard_drop_focuses_the_moved_card() {
     );
     flush_dom(&mut dom, &mut ids);
 
-    // Space picks up Card 1 in Todo, ArrowDown steps Todo -> Done, Space drops it there.
     dispatch_focus(&mut dom, todo_card);
     dispatch_key(&mut dom, todo_card, Key::Character(" ".into()));
     flush_dom(&mut dom, &mut ids);
@@ -2162,7 +2155,6 @@ fn slot_targeting_falls_back_to_edge_for_cross_group_drag() {
     sim.place_by_label(dom.vdom(), "dst-1", Rect::new(200.0, 0.0, 120.0, 40.0));
     sim.place_by_label(dom.vdom(), "dst-2", Rect::new(200.0, 40.0, 120.0, 40.0));
 
-    // Top edge of dst-2 -> data-edge="top", lands Before(2).
     sim.pick_up(dom.vdom(), SortablePayload::new(SRC, 10, 0));
     sim.move_to(dom.vdom(), Point::new(260.0, 48.0));
     dom.rerender();
@@ -2173,7 +2165,6 @@ fn slot_targeting_falls_back_to_edge_for_cross_group_drag() {
     sim.release(dom.vdom());
     assert_eq!(board.borrow()[&DST], vec![1, 10, 2]);
 
-    // Bottom edge of dst-2 -> data-edge="bottom", lands After(2).
     sim.pick_up(dom.vdom(), SortablePayload::new(SRC, 11, 0));
     sim.move_to(dom.vdom(), Point::new(260.0, 75.0));
     dom.rerender();
@@ -2217,23 +2208,21 @@ fn sortable_item_handle_mode_omits_surface_touch_styles_and_drags_on_touch() {
         "handle-mode item surface must not emit touch-action or user-select: {item_tag}"
     );
 
-    // Touching the handle and dragging vertically starts immediately with no hold timer.
     let handle_id = ids.id("item-handle");
     let item_id = ids.id("handle-item");
-    let touch = |y: f64| TestPointer {
-        pointer_id: 7,
-        client: Point::new(10.0, y),
-        pointer_type: "touch",
-        is_primary: true,
-        modifiers: Modifiers::empty(),
-        held: dioxus::html::input_data::MouseButtonSet::from(
-            dioxus::html::input_data::MouseButton::Primary,
-        ),
-        trigger: None,
-    };
-    dispatch_pointer(&mut dom, handle_id, "pointerdown", touch(20.0));
+    dispatch_pointer(
+        &mut dom,
+        handle_id,
+        "pointerdown",
+        TestPointer::touch_down(7, Point::new(10.0, 20.0)),
+    );
     flush_dom(&mut dom, &mut ids);
-    dispatch_pointer(&mut dom, item_id, "pointermove", touch(36.0));
+    dispatch_pointer(
+        &mut dom,
+        item_id,
+        "pointermove",
+        TestPointer::touch_moved(7, Point::new(10.0, 36.0)),
+    );
     flush_dom(&mut dom, &mut ids);
 
     let active_html = dioxus_ssr::render(dom.vdom());

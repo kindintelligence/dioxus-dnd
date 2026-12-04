@@ -12,7 +12,7 @@ use dioxus_dnd::prelude::*;
 use dioxus_dnd::test::{drag_sim, simulate_drag, DragSimProbe};
 
 use super::harness::*;
-use super::sortable_list::{mouse, tag_enclosing, MouseStep, ReorderFixture, ReorderHarness};
+use super::sortable_list::{tag_enclosing, ReorderFixture, ReorderHarness};
 
 type Shared<T> = Arc<Mutex<T>>;
 
@@ -2789,7 +2789,7 @@ fn animated_components_ship_the_reduced_motion_override() {
     // Drag "a" below "c": both displaced rows carry the mark while they slide.
     let fx = ReorderFixture::new(&["a", "b", "c"]);
     let mut list = ReorderHarness::list(&fx);
-    list.press_item(0, mouse(50.0, 20.0, MouseStep::Down));
+    list.press_item(0, TestPointer::down(1, Point::new(50.0, 20.0)));
     list.move_to(50.0, 110.0);
     let dragging = dioxus_ssr::render(list.dom.vdom());
     for row in ["b", "c"] {
@@ -5629,12 +5629,10 @@ fn drag_overlay_dynamic_settle_toggle_and_keyboard_settle_after_pointer_drag() {
     });
     flush_dom(&mut dom, &mut ids);
 
-    // Dynamically flip `settle` false -> true and `on_settled` None -> Some.
     settle_on.set(true);
     dom.mark_dirty(ScopeId::APP);
     flush_dom(&mut dom, &mut ids);
 
-    // 1. Pointer settle with duration 0.0 must finish immediately and invoke new `on_settled`.
     dom.in_runtime(|| {
         dnd.start(DragStart::new("p2".to_string(), Point::new(10.0, 10.0)));
         let _ = dnd.take_settling(Rect::new(50.0, 50.0, 40.0, 20.0));
@@ -5646,7 +5644,6 @@ fn drag_overlay_dynamic_settle_toggle_and_keyboard_settle_after_pointer_drag() {
     );
     assert_eq!(settled_calls.get(), 1);
 
-    // 2. Keyboard custom settle after prior pointer drag must also finish immediately.
     dom.in_runtime(|| {
         dnd.start(DragStart::new("kb".to_string(), Point::default()).with_mode(DragMode::Keyboard));
         let _ = dnd.take_settling(Rect::new(50.0, 50.0, 40.0, 20.0));
@@ -7264,13 +7261,13 @@ fn a_pointer_release_lands_on_where_zones_are_now_not_where_they_were() {
         &mut dom,
         card,
         "pointerdown",
-        TestPointer::down(Point::new(10.0, 10.0), 1),
+        TestPointer::down(1, Point::new(10.0, 10.0)),
     );
     dispatch_pointer(
         &mut dom,
         card,
         "pointermove",
-        TestPointer::moved(Point::new(50.0, 250.0), 1),
+        TestPointer::moved(1, Point::new(50.0, 250.0)),
     );
     // The zones swap places mid-drag: the cache still has "left" here.
     left_at.set(Rect::new(200.0, 200.0, 100.0, 100.0));
@@ -7279,7 +7276,7 @@ fn a_pointer_release_lands_on_where_zones_are_now_not_where_they_were() {
         &mut dom,
         card,
         "pointerup",
-        TestPointer::up(Point::new(50.0, 250.0), 1),
+        TestPointer::up(1, Point::new(50.0, 250.0)),
     );
     flush_dom(&mut dom, &mut ids);
 

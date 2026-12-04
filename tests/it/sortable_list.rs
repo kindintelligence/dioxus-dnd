@@ -233,12 +233,16 @@ impl ReorderHarness {
         self.pointer(
             self.mouse_target(),
             "pointermove",
-            mouse(x, y, MouseStep::Move),
+            TestPointer::moved(1, Point::new(x, y)),
         );
     }
 
     fn release_at(&mut self, x: f64, y: f64) {
-        self.pointer(self.mouse_target(), "pointerup", mouse(x, y, MouseStep::Up));
+        self.pointer(
+            self.mouse_target(),
+            "pointerup",
+            TestPointer::up(1, Point::new(x, y)),
+        );
     }
 
     /// Re-render after the test changed the fixture's items.
@@ -250,11 +254,11 @@ impl ReorderHarness {
     /// Move `pointer_id` (a finger) to `(x, y)`, routed to the item it pressed.
     fn move_finger(&mut self, pointer_id: i32, x: f64, y: f64) {
         let target = self.captured[&pointer_id];
-        let mut data = finger(pointer_id, x, y);
-        data.held = dioxus::html::input_data::MouseButtonSet::from(
-            dioxus::html::input_data::MouseButton::Primary,
+        self.pointer(
+            target,
+            "pointermove",
+            TestPointer::touch_moved(pointer_id, Point::new(x, y)),
         );
-        self.pointer(target, "pointermove", data);
     }
 
     /// Let every pending touch hold timer run out (the 250ms long-press).
@@ -293,56 +297,13 @@ impl ReorderHarness {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum MouseStep {
-    Down,
-    Move,
-    Up,
-}
-
-/// The primary mouse button (pointer 1) pressing, moving held, or releasing.
-pub(super) fn mouse(x: f64, y: f64, step: MouseStep) -> TestPointer {
-    use dioxus::html::input_data::{MouseButton, MouseButtonSet};
-    let (held, trigger) = match step {
-        MouseStep::Down => (
-            MouseButtonSet::from(MouseButton::Primary),
-            Some(MouseButton::Primary),
-        ),
-        MouseStep::Move => (MouseButtonSet::from(MouseButton::Primary), None),
-        MouseStep::Up => (MouseButtonSet::empty(), Some(MouseButton::Primary)),
-    };
-    TestPointer {
-        pointer_id: 1,
-        client: Point::new(x, y),
-        pointer_type: "mouse",
-        is_primary: true,
-        modifiers: Modifiers::empty(),
-        held,
-        trigger,
-    }
-}
-
-/// A finger touching down; touch pointers are primary within their own type.
-pub(super) fn finger(pointer_id: i32, x: f64, y: f64) -> TestPointer {
-    TestPointer {
-        pointer_id,
-        client: Point::new(x, y),
-        pointer_type: "touch",
-        is_primary: true,
-        modifiers: Modifiers::empty(),
-        held: dioxus::html::input_data::MouseButtonSet::empty(),
-        trigger: None,
-    }
-}
-
 #[test]
 fn sortable_list_keeps_a_mouse_drag_when_a_finger_touches_another_row() {
     let fx = ReorderFixture::new(&["a", "b", "c"]);
     let mut list = ReorderHarness::list(&fx);
-    list.press_item(0, mouse(50.0, 20.0, MouseStep::Down));
+    list.press_item(0, TestPointer::down(1, Point::new(50.0, 20.0)));
     list.move_to(50.0, 110.0);
-    // A palm lands on row "b" mid-drag and holds past the long-press delay.
-    list.press_item(1, finger(7, 50.0, 60.0));
+    list.press_item(1, TestPointer::touch_down(7, Point::new(50.0, 60.0)));
     list.hold_elapses();
     list.move_to(50.0, 112.0);
     list.release_at(50.0, 112.0);
@@ -357,9 +318,8 @@ fn sortable_list_keeps_a_mouse_drag_when_a_finger_touches_another_row() {
 fn sortable_list_drag_follows_its_item_when_a_row_above_is_removed() {
     let fx = ReorderFixture::new(&["a", "b", "c"]);
     let mut list = ReorderHarness::list(&fx);
-    list.press_item(2, mouse(50.0, 100.0, MouseStep::Down));
+    list.press_item(2, TestPointer::down(1, Point::new(50.0, 100.0)));
     list.move_to(50.0, 50.0);
-    // "a" is removed mid-drag, in the same frame as a pointer move.
     fx.overlay_shown.borrow_mut().clear();
     fx.items.borrow_mut().remove(0);
     list.dom.mark_dirty(ScopeId::APP);
@@ -383,15 +343,13 @@ fn sortable_list_drag_follows_its_item_when_a_row_above_is_removed() {
 fn sortable_list_with_item_key_rebaselines_slots_when_a_row_above_is_removed() {
     let fx = ReorderFixture::new(&["a", "b", "c"]);
     let mut list = ReorderHarness::list(&fx);
-    // Pick up "c" (80..120) and drag over "b" (40..80), displacing "b".
-    list.press_item(2, mouse(50.0, 100.0, MouseStep::Down));
+    list.press_item(2, TestPointer::down(1, Point::new(50.0, 100.0)));
     list.move_to(50.0, 50.0);
-    // Remove "a" mid-drag so "b" shifts to 0..40 and "c" shifts to 40..80.
     fx.items.borrow_mut().remove(0);
     list.rects[1].set(Rect::new(0.0, 0.0, 200.0, 40.0));
     list.rects[2].set(Rect::new(0.0, 40.0, 200.0, 40.0));
     list.rerender();
-    // Drop "c" on "b"'s new position (above its new midpoint 20, outside stale 40..120).
+    // Above "b"'s new midpoint (20), outside stale 40..120.
     list.release_at(50.0, 15.0);
     assert_eq!(
         fx.items(),
@@ -404,9 +362,8 @@ fn sortable_list_with_item_key_rebaselines_slots_when_a_row_above_is_removed() {
 fn sortable_list_overlay_never_shows_another_item_when_a_row_is_inserted_above() {
     let fx = ReorderFixture::new(&["a", "b", "c"]);
     let mut list = ReorderHarness::list(&fx);
-    list.press_item(2, mouse(50.0, 100.0, MouseStep::Down));
+    list.press_item(2, TestPointer::down(1, Point::new(50.0, 100.0)));
     list.move_to(50.0, 50.0);
-    // "x" is inserted at the front mid-drag, in the same frame as a pointer move.
     fx.overlay_shown.borrow_mut().clear();
     fx.items.borrow_mut().insert(0, "x");
     list.dom.mark_dirty(ScopeId::APP);
@@ -430,7 +387,7 @@ fn sortable_list_overlay_never_shows_another_item_when_a_row_is_inserted_above()
 fn sortable_list_removing_the_dragged_row_ends_the_drag() {
     let fx = ReorderFixture::new(&["a", "b", "c"]);
     let mut list = ReorderHarness::list(&fx);
-    list.press_item(1, mouse(50.0, 60.0, MouseStep::Down));
+    list.press_item(1, TestPointer::down(1, Point::new(50.0, 60.0)));
     list.move_to(50.0, 110.0);
     // "b" is removed mid-drag; its pointer capture (and release) goes with it.
     fx.items.borrow_mut().retain(|item| *item != "b");
@@ -438,8 +395,7 @@ fn sortable_list_removing_the_dragged_row_ends_the_drag() {
     list.rerender();
     assert_eq!(fx.items(), ["a", "c"], "no other row moves in its place");
 
-    // The next press starts a fresh drag, not a second pointer.
-    list.press_item(0, mouse(50.0, 20.0, MouseStep::Down));
+    list.press_item(0, TestPointer::down(1, Point::new(50.0, 20.0)));
     list.move_to(50.0, 70.0);
     list.release_at(50.0, 70.0);
     assert_eq!(fx.items(), ["c", "a"]);
@@ -449,13 +405,13 @@ fn sortable_list_removing_the_dragged_row_ends_the_drag() {
 fn sortable_list_removing_a_pressed_row_releases_the_press() {
     let fx = ReorderFixture::new(&["a", "b", "c"]);
     let mut list = ReorderHarness::list(&fx);
-    list.press_item(1, mouse(50.0, 60.0, MouseStep::Down));
+    list.press_item(1, TestPointer::down(1, Point::new(50.0, 60.0)));
     // "b" is removed before the drag threshold; its release is lost with it.
     fx.items.borrow_mut().retain(|item| *item != "b");
     list.rects[2].set(Rect::new(0.0, 40.0, 200.0, 40.0));
     list.rerender();
 
-    list.press_item(0, mouse(50.0, 20.0, MouseStep::Down));
+    list.press_item(0, TestPointer::down(1, Point::new(50.0, 20.0)));
     list.move_to(50.0, 70.0);
     list.release_at(50.0, 70.0);
     assert_eq!(fx.items(), ["c", "a"], "the next press must start a drag");
@@ -465,7 +421,7 @@ fn sortable_list_removing_a_pressed_row_releases_the_press() {
 fn sortable_list_without_item_key_ends_a_drag_when_rows_are_added_or_removed() {
     let fx = ReorderFixture::new(&["a", "b", "c"]).without_item_key();
     let mut list = ReorderHarness::list(&fx);
-    list.press_item(1, mouse(50.0, 60.0, MouseStep::Down));
+    list.press_item(1, TestPointer::down(1, Point::new(50.0, 60.0)));
     list.move_to(50.0, 110.0);
     // Without keys, removing "a" puts "c" at the dragged index.
     fx.items.borrow_mut().remove(0);
@@ -483,10 +439,9 @@ fn sortable_list_without_item_key_ends_a_drag_when_rows_are_added_or_removed() {
 fn sortable_grid_keeps_a_mouse_drag_when_a_finger_touches_another_tile() {
     let fx = ReorderFixture::new(&["a", "b", "c"]);
     let mut grid = ReorderHarness::grid(&fx);
-    grid.press_item(0, mouse(20.0, 20.0, MouseStep::Down));
+    grid.press_item(0, TestPointer::down(1, Point::new(20.0, 20.0)));
     grid.move_to(100.0, 20.0);
-    // The finger lands on tile "b" and drags across it (tiles drag on contact).
-    grid.press_item(1, finger(7, 60.0, 20.0));
+    grid.press_item(1, TestPointer::touch_down(7, Point::new(60.0, 20.0)));
     grid.move_finger(7, 60.0, 35.0);
     grid.move_to(101.0, 20.0);
     grid.release_at(101.0, 20.0);
@@ -501,9 +456,8 @@ fn sortable_grid_keeps_a_mouse_drag_when_a_finger_touches_another_tile() {
 fn sortable_grid_drag_follows_its_tile_when_a_tile_is_inserted_before_it() {
     let fx = ReorderFixture::new(&["a", "b", "c"]);
     let mut grid = ReorderHarness::grid(&fx);
-    grid.press_item(2, mouse(100.0, 20.0, MouseStep::Down));
+    grid.press_item(2, TestPointer::down(1, Point::new(100.0, 20.0)));
     grid.move_to(20.0, 20.0);
-    // "x" is added at the front elsewhere while "c" is in the user's hand.
     grid.ids.text_attributes.clear();
     fx.items.borrow_mut().insert(0, "x");
     grid.rerender();
@@ -531,15 +485,14 @@ fn sortable_grid_drag_follows_its_tile_when_a_tile_is_inserted_before_it() {
 fn sortable_grid_removing_the_dragged_tile_ends_the_drag() {
     let fx = ReorderFixture::new(&["a", "b", "c"]);
     let mut grid = ReorderHarness::grid(&fx);
-    grid.press_item(1, mouse(60.0, 20.0, MouseStep::Down));
+    grid.press_item(1, TestPointer::down(1, Point::new(60.0, 20.0)));
     grid.move_to(100.0, 20.0);
-    // "b" is removed mid-drag; its release may never reach the grid.
     fx.items.borrow_mut().retain(|item| *item != "b");
     grid.rects[2].set(Rect::new(40.0, 0.0, 40.0, 40.0));
     grid.rerender();
     assert_eq!(fx.items(), ["a", "c"], "no other tile moves in its place");
 
-    grid.press_item(0, mouse(20.0, 20.0, MouseStep::Down));
+    grid.press_item(0, TestPointer::down(1, Point::new(20.0, 20.0)));
     grid.move_to(60.0, 20.0);
     grid.release_at(60.0, 20.0);
     assert_eq!(fx.items(), ["c", "a"], "the next press must start a drag");
@@ -629,7 +582,7 @@ fn sortable_list_keyboard_drop_focuses_the_moved_row() {
 fn sortable_list_without_item_key_settles_the_overlay_as_the_dropped_row() {
     let fx = ReorderFixture::new(&["a", "b", "c"]).without_item_key();
     let mut list = ReorderHarness::list(&fx);
-    list.press_item(0, mouse(50.0, 20.0, MouseStep::Down));
+    list.press_item(0, TestPointer::down(1, Point::new(50.0, 20.0)));
     list.move_to(50.0, 110.0);
     list.release_at(50.0, 110.0);
     assert_eq!(fx.items(), ["b", "c", "a"]);
@@ -661,7 +614,7 @@ fn sortable_list_keyboard_escape_puts_the_row_back() {
 fn sortable_list_a_flick_released_before_the_next_frame_lands_where_released() {
     let fx = ReorderFixture::new(&["a", "b", "c"]);
     let mut list = ReorderHarness::list(&fx);
-    list.press_item(0, mouse(50.0, 20.0, MouseStep::Down));
+    list.press_item(0, TestPointer::down(1, Point::new(50.0, 20.0)));
     list.move_to(50.0, 110.0);
     list.release_at(50.0, 110.0);
     assert_eq!(fx.items(), ["b", "c", "a"]);
@@ -671,20 +624,19 @@ fn sortable_list_a_flick_released_before_the_next_frame_lands_where_released() {
     list.rects[1].set(Rect::new(0.0, 0.0, 200.0, 40.0));
     list.rects[2].set(Rect::new(0.0, 40.0, 200.0, 40.0));
 
-    // Flick "b" past the middle of "c" and let go, with no render between.
-    list.press_item(1, mouse(50.0, 20.0, MouseStep::Down));
+    list.press_item(1, TestPointer::down(1, Point::new(50.0, 20.0)));
     let b = list.items[1];
     dispatch_pointer(
         &mut list.dom,
         b,
         "pointermove",
-        mouse(50.0, 65.0, MouseStep::Move),
+        TestPointer::moved(1, Point::new(50.0, 65.0)),
     );
     dispatch_pointer(
         &mut list.dom,
         b,
         "pointerup",
-        mouse(50.0, 65.0, MouseStep::Up),
+        TestPointer::up(1, Point::new(50.0, 65.0)),
     );
     flush_dom(&mut list.dom, &mut list.ids);
     assert_eq!(fx.items(), ["c", "b", "a"], "\"b\" lands below \"c\"");
@@ -694,7 +646,7 @@ fn sortable_list_a_flick_released_before_the_next_frame_lands_where_released() {
 fn sortable_list_release_outside_the_rows_commits_nothing() {
     let fx = ReorderFixture::new(&["a", "b", "c"]);
     let mut list = ReorderHarness::list(&fx);
-    list.press_item(0, mouse(50.0, 20.0, MouseStep::Down));
+    list.press_item(0, TestPointer::down(1, Point::new(50.0, 20.0)));
     list.move_to(50.0, 110.0);
     assert!(
         dioxus_ssr::render(list.dom.vdom()).contains(r#"data-drop-target="true""#),
@@ -714,7 +666,7 @@ fn sortable_grid_in_swap_mode_exchanges_the_two_tiles() {
     let fx = ReorderFixture::new(&["a", "b", "c"]);
     let mut grid = ReorderHarness::swap_grid(&fx);
     assert!(dioxus_ssr::render(grid.dom.vdom()).contains(r#"data-mode="swap""#));
-    grid.press_item(0, mouse(20.0, 20.0, MouseStep::Down));
+    grid.press_item(0, TestPointer::down(1, Point::new(20.0, 20.0)));
     grid.move_to(100.0, 20.0);
     let previewing = dioxus_ssr::render(grid.dom.vdom());
     assert_eq!(
@@ -827,33 +779,31 @@ fn sortable_list_drag_after_an_idle_keyed_reorder_uses_the_rows_new_places() {
     );
     flush_dom(&mut dom, &mut ids);
 
-    // The app puts "b" first while idle; the keyed DOM nodes move with it.
     *order.borrow_mut() = vec!["b", "a"];
     rect_b.set(Rect::new(0.0, 0.0, 200.0, 40.0));
     rect_a.set(Rect::new(0.0, 40.0, 200.0, 40.0));
     dom.mark_dirty(ScopeId::APP);
     flush_dom(&mut dom, &mut ids);
 
-    // Drag "b" from the top row past the middle of "a" below it.
     dispatch_pointer(
         &mut dom,
         row_b_id,
         "pointerdown",
-        mouse(50.0, 20.0, MouseStep::Down),
+        TestPointer::down(1, Point::new(50.0, 20.0)),
     );
     flush_dom(&mut dom, &mut ids);
     dispatch_pointer(
         &mut dom,
         row_b_id,
         "pointermove",
-        mouse(50.0, 65.0, MouseStep::Move),
+        TestPointer::moved(1, Point::new(50.0, 65.0)),
     );
     flush_dom(&mut dom, &mut ids);
     dispatch_pointer(
         &mut dom,
         row_b_id,
         "pointerup",
-        mouse(50.0, 65.0, MouseStep::Up),
+        TestPointer::up(1, Point::new(50.0, 65.0)),
     );
     flush_dom(&mut dom, &mut ids);
     assert_eq!(
@@ -934,7 +884,7 @@ fn sortable_grid_pointer_moves_within_a_tile_change_nothing() {
         &mut dom,
         tiles[0],
         "pointerdown",
-        mouse(50.0, 50.0, MouseStep::Down),
+        TestPointer::down(1, Point::new(50.0, 50.0)),
     );
     // The first move picks the tile up; the second settles hover on the far tile.
     for _ in 0..2 {
@@ -942,7 +892,7 @@ fn sortable_grid_pointer_moves_within_a_tile_change_nothing() {
             &mut dom,
             tiles[0],
             "pointermove",
-            mouse(150.0, 150.0, MouseStep::Move),
+            TestPointer::moved(1, Point::new(150.0, 150.0)),
         );
     }
     flush_dom(&mut dom, &mut ids);
@@ -959,7 +909,7 @@ fn sortable_grid_pointer_moves_within_a_tile_change_nothing() {
             &mut dom,
             tiles[0],
             "pointermove",
-            mouse(140.0 + wiggle, 140.0 + wiggle, MouseStep::Move),
+            TestPointer::moved(1, Point::new(140.0 + wiggle, 140.0 + wiggle)),
         );
         dom.render_immediate(&mut ids);
     }
@@ -1043,44 +993,41 @@ fn sortable_list_a_grip_pressed_mid_drag_does_not_arm_its_row() {
     }
     flush_dom(&mut dom, &mut ids);
 
-    // Pick "a" up from the keyboard through its grip.
     dispatch_key(&mut dom, grips[0], Key::Character(" ".into()));
     flush_dom(&mut dom, &mut ids);
-    // Mid-drag, the mouse presses "b"'s grip; then the keyboard drag ends.
     dispatch_pointer(
         &mut dom,
         grips[1],
         "pointerdown",
-        mouse(10.0, 60.0, MouseStep::Down),
+        TestPointer::down(1, Point::new(10.0, 60.0)),
     );
     dispatch_pointer(
         &mut dom,
         grips[1],
         "pointerup",
-        mouse(10.0, 60.0, MouseStep::Up),
+        TestPointer::up(1, Point::new(10.0, 60.0)),
     );
     dispatch_key(&mut dom, grips[0], Key::Escape);
     flush_dom(&mut dom, &mut ids);
 
-    // Now the mouse presses "b"'s body, not its grip, and drags it down.
     dispatch_pointer(
         &mut dom,
         rows[1],
         "pointerdown",
-        mouse(100.0, 60.0, MouseStep::Down),
+        TestPointer::down(1, Point::new(100.0, 60.0)),
     );
     dispatch_pointer(
         &mut dom,
         rows[1],
         "pointermove",
-        mouse(100.0, 110.0, MouseStep::Move),
+        TestPointer::moved(1, Point::new(100.0, 110.0)),
     );
     flush_dom(&mut dom, &mut ids);
     dispatch_pointer(
         &mut dom,
         rows[1],
         "pointerup",
-        mouse(100.0, 110.0, MouseStep::Up),
+        TestPointer::up(1, Point::new(100.0, 110.0)),
     );
     flush_dom(&mut dom, &mut ids);
     assert_eq!(
@@ -1152,17 +1099,7 @@ fn sortable_grid_live_preview_and_swap_mode_render_transforms() {
             &mut dom,
             tile_ids[0],
             "pointerdown",
-            TestPointer {
-                pointer_id: 1,
-                client: Point::new(50.0, 50.0),
-                pointer_type: "mouse",
-                is_primary: true,
-                held: dioxus::html::input_data::MouseButtonSet::from(
-                    dioxus::html::input_data::MouseButton::Primary,
-                ),
-                trigger: Some(dioxus::html::input_data::MouseButton::Primary),
-                modifiers: Modifiers::empty(),
-            },
+            TestPointer::down(1, Point::new(50.0, 50.0)),
         );
         flush_dom(&mut dom, &mut ids);
 
@@ -1171,17 +1108,7 @@ fn sortable_grid_live_preview_and_swap_mode_render_transforms() {
             &mut dom,
             tile_ids[0],
             "pointermove",
-            TestPointer {
-                pointer_id: 1,
-                client: Point::new(150.0, 150.0),
-                pointer_type: "mouse",
-                is_primary: true,
-                held: dioxus::html::input_data::MouseButtonSet::from(
-                    dioxus::html::input_data::MouseButton::Primary,
-                ),
-                trigger: None,
-                modifiers: Modifiers::empty(),
-            },
+            TestPointer::moved(1, Point::new(150.0, 150.0)),
         );
         flush_dom(&mut dom, &mut ids);
         dioxus_ssr::render(dom.vdom())
@@ -1302,22 +1229,11 @@ fn sortable_list_in_rail_pointer_drag_translates_variable_width_items_and_sorts(
     }
     flush_dom(&mut dom, &mut ids);
 
-    let primary_held = dioxus::html::input_data::MouseButtonSet::from(
-        dioxus::html::input_data::MouseButton::Primary,
-    );
     dispatch_pointer(
         &mut dom,
         row_ids[0],
         "pointerdown",
-        TestPointer {
-            pointer_id: 1,
-            client: Point::new(30.0, 20.0),
-            pointer_type: "mouse",
-            is_primary: true,
-            held: primary_held,
-            trigger: Some(dioxus::html::input_data::MouseButton::Primary),
-            modifiers: Modifiers::empty(),
-        },
+        TestPointer::down(1, Point::new(30.0, 20.0)),
     );
     flush_dom(&mut dom, &mut ids);
 
@@ -1325,15 +1241,7 @@ fn sortable_list_in_rail_pointer_drag_translates_variable_width_items_and_sorts(
         &mut dom,
         row_ids[0],
         "pointermove",
-        TestPointer {
-            pointer_id: 1,
-            client: Point::new(150.0, 20.0),
-            pointer_type: "mouse",
-            is_primary: true,
-            held: primary_held,
-            trigger: None,
-            modifiers: Modifiers::empty(),
-        },
+        TestPointer::moved(1, Point::new(150.0, 20.0)),
     );
     flush_dom(&mut dom, &mut ids);
     let mid_html = dioxus_ssr::render(dom.vdom());
@@ -1370,15 +1278,7 @@ fn sortable_list_in_rail_pointer_drag_translates_variable_width_items_and_sorts(
         &mut dom,
         row_ids[0],
         "pointermove",
-        TestPointer {
-            pointer_id: 1,
-            client: Point::new(260.0, 20.0),
-            pointer_type: "mouse",
-            is_primary: true,
-            held: primary_held,
-            trigger: None,
-            modifiers: Modifiers::empty(),
-        },
+        TestPointer::moved(1, Point::new(260.0, 20.0)),
     );
     flush_dom(&mut dom, &mut ids);
     let clamped_html = dioxus_ssr::render(dom.vdom());
@@ -1399,15 +1299,7 @@ fn sortable_list_in_rail_pointer_drag_translates_variable_width_items_and_sorts(
         &mut dom,
         row_ids[0],
         "pointerup",
-        TestPointer {
-            pointer_id: 1,
-            client: Point::new(260.0, 20.0),
-            pointer_type: "mouse",
-            is_primary: true,
-            held: dioxus::html::input_data::MouseButtonSet::empty(),
-            trigger: Some(dioxus::html::input_data::MouseButton::Primary),
-            modifiers: Modifiers::empty(),
-        },
+        TestPointer::up(1, Point::new(260.0, 20.0)),
     );
     flush_dom(&mut dom, &mut ids);
     assert_eq!(sorts.borrow().as_slice(), &[SortEvent::new(0, 2)]);
