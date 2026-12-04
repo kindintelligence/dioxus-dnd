@@ -101,8 +101,9 @@ Zero-DOM host bridge rendered inside `DndProvider<T>` (no-op if unjoined). Prop:
   logical points and polls safe `objc2-app-kit` `NSEvent::pressedMouseButtons` and
   `NSEvent::modifierFlags_class` for foreign-window/dead-space releases and live modifiers.
   Windows/WebView2 uses a `WM_INPUT` raw-input leg (pointer, buttons, modifiers) that sets
-  `DeviceEventFilter::Never` process-globally on first use, plus a tripwire that warns once per
-  drag without acting if tao delivers `CursorMoved`/`MouseInput`.
+  `DeviceEventFilter::Never` process-globally only while a bridged drag is in flight (it also
+  delivers background input) and restores tao's default when the drag ends, plus a tripwire that
+  warns once per drag without acting if tao delivers `CursorMoved`/`MouseInput`.
 - **Shared tao events.** `ModifiersChanged` updates live world modifiers; `Resized` and
   `ScaleFactorChanged` refresh that window's zone rects (via `refresh_window_rects(joined.key)`).
 - **Diagnostics.** `tracing` at `debug` logs `"bridge leg engaged"` with `leg` set to

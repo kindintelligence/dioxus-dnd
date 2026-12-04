@@ -86,7 +86,8 @@ Full verification evidence lives in [PLATFORMS.md](../../PLATFORMS.md).
 - **Use `MultiWindowProvider` unless you own the host** (manual order: geometry above, bridge in).
 - **Create drop-target windows visible** (hidden-then-shown WebView2 windows fail, wry#1639).
 - **Touch is never bridged** (implicit browser capture already streams touch to the origin webview).
-- **Windows sets `DeviceEventFilter::Never` once** (process-global tao raw-input setting).
+- **Windows sets `DeviceEventFilter::Never` only during a bridged drag** (a process-global tao
+  raw-input setting that also delivers background input), restoring the default when it ends.
 - **Unit-test cross-window arcs headlessly** with `DragSim`; see [Testing](testing.md).
 
 ## Related
