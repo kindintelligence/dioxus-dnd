@@ -70,14 +70,12 @@ pub mod prelude {
         RangeSelectionOutcome, SelectableDraggable, Selection, SelectionCount, SelectionOrder,
     };
     pub use crate::sortable::{
-        apply_group_reorder, apply_group_reorder_by, apply_multi_group_reorder,
-        apply_multi_group_reorder_by, apply_multi_reorder, apply_multi_reorder_by, apply_reorder,
-        apply_reorder_by, apply_sort, apply_swap, displacement, project_layout,
-        try_use_sortable_dnd, use_sortable_dnd, DragHandleMode, DropPlacement, ItemTransform,
+        apply_group_reorder, apply_group_reorder_by, apply_reorder, apply_reorder_by, apply_sort,
+        apply_swap, try_use_sortable_dnd, use_sortable_dnd, DragHandleMode, DropPlacement,
         Placement, ReorderEvent, ReorderMode, ReorderOutcome, SortEvent, SortStrategy,
-        SortableCollection, SortableGroup, SortableGroupId, SortableHandle, SortableItem,
-        SortableKey, SortableList, SortableLiveRegion, SortableOverlay, SortablePayload,
-        SortableProvider,
+        SortTargeting, SortableCollection, SortableGroup, SortableGroupId, SortableHandle,
+        SortableItem, SortableKey, SortableList, SortableLiveRegion, SortableOverlay,
+        SortablePayload, SortableProvider, SourcePreview,
     };
     pub use crate::tree::{
         apply_tree_drop, intent_from_offset, target_depth_from_offset, would_create_cycle,

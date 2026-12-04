@@ -96,10 +96,24 @@ fn SortableBoard() -> Element {
   (and `apply_group_reorder_by` for `HashMap<SortableGroupId, Vec<T>, S>` with a key extractor)
   applies both same-group and cross-group moves atomically, leaving the map untouched on missing
   active or target IDs.
-- Multi-select batch helpers (requiring `K: Eq + Hash` for `O(N + S)` single-pass indexing):
-  `apply_multi_reorder`, `apply_multi_reorder_by`, `apply_multi_group_reorder`, and
-  `apply_multi_group_reorder_by` move `event.selected` as a contiguous batch (delegating to the
-  single-item helpers when `event.selected.len() <= 1`).
+- All four require `K: Eq + Hash` for `O(N + S)` single-pass indexing, and move the whole
+  multi-select batch in `event.selected` when it holds more than one item (contiguously, in batch
+  order; a batch dropped `On` an item lands just before it), otherwise the single `active` item.
+  They place items exactly where `live_preview` showed them.
+- **Slot targeting** (`targeting: SortTargeting::Slot`): the dragged item takes the slot under the
+  pointer, judged against the item positions measured at pickup, so the live preview never moves
+  the target out from under the pointer. Linear strategies adopt a slot once the pointer crosses
+  its midpoint in the direction of travel (turning back needs the midpoint crossed the other way);
+  grid strategies take the hovered cell. Neighbours shift by the dragged item's measured pitch, so
+  rows of different sizes keep their spacing. The item whose slot the drop takes carries
+  `data-drop-target="true"`, a release outside the slots commits nothing, and keyboard drags step
+  between items only (the group background is not a keyboard stop for its own items). Drags
+  entering from another group use `Edge` targeting.
+- **One gesture per provider:** while a drag is in flight, a press from another pointer on any other
+  item is ignored, so a palm on a touchscreen never takes over a mouse drag.
+- **Handles:** under a handle `activation` (`ActivationPolicy::handle(..)`), the `SortableHandle`
+  drags on first movement (touch included) and the item surface keeps no `touch-action` or
+  `user-select` restriction, so it stays scrollable and selectable; the item's `touch` is ignored.
 - Custom layouts use `SortableGroup<K>` (same `id`, `label`, `strategy`, `activation`, `accepts`,
   `priority` inherited by every nested `SortableItem`, `selection`, `live_preview`, `transition`,
   `easing`, `targeting`, `source_preview`, `as_tag`, `on_reorder`, plus forwarded attributes and

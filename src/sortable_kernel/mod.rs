@@ -18,9 +18,7 @@ pub use components::{
     SortableLiveRegion, SortableOverlay, SortableProvider,
 };
 pub use ops::{
-    apply_group_reorder, apply_group_reorder_by, apply_multi_group_reorder,
-    apply_multi_group_reorder_by, apply_multi_reorder, apply_multi_reorder_by, apply_reorder,
-    apply_reorder_by, project_layout,
+    apply_group_reorder, apply_group_reorder_by, apply_reorder, apply_reorder_by, project_layout,
 };
 pub use types::{
     DropPlacement, ItemTransform, Placement, ReorderEvent, ReorderOutcome, SortStrategy,

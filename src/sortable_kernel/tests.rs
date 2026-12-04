@@ -1713,14 +1713,14 @@ fn sortable_group_multi_select_emits_data_selected_batches_drag_rejects_self_and
 }
 
 #[test]
-fn apply_multi_reorder_and_multi_group_reorder_handle_batches_atomically() {
+fn apply_reorder_and_group_reorder_move_whole_batches_atomically() {
     let g1 = SortableGroupId::new(1);
     let g2 = SortableGroupId::new(2);
     let g3 = SortableGroupId::new(3);
 
     let mut single = vec![1u32, 2, 3];
     assert_eq!(
-        apply_multi_reorder(
+        apply_reorder(
             &mut single,
             &ReorderEvent::new(1, g1, g1, DropPlacement::On(3))
         ),
@@ -1730,7 +1730,7 @@ fn apply_multi_reorder_and_multi_group_reorder_handle_batches_atomically() {
 
     let mut list = vec![1u32, 2, 3, 4, 5];
     assert_eq!(
-        apply_multi_reorder(
+        apply_reorder(
             &mut list,
             &ReorderEvent::new(1, g1, g1, DropPlacement::Before(5)).with_selected(vec![1, 3, 1])
         ),
@@ -1739,7 +1739,7 @@ fn apply_multi_reorder_and_multi_group_reorder_handle_batches_atomically() {
     assert_eq!(list, vec![2, 4, 1, 3, 5]);
 
     assert_eq!(
-        apply_multi_reorder(
+        apply_reorder(
             &mut list,
             &ReorderEvent::new(1, g1, g1, DropPlacement::After(2)).with_selected(vec![1, 3])
         ),
@@ -1748,7 +1748,7 @@ fn apply_multi_reorder_and_multi_group_reorder_handle_batches_atomically() {
     assert_eq!(list, vec![2, 1, 3, 4, 5]);
 
     assert_eq!(
-        apply_multi_reorder(
+        apply_reorder(
             &mut list,
             &ReorderEvent::new(1, g1, g1, DropPlacement::On(5)).with_selected(vec![1, 3])
         ),
@@ -1757,7 +1757,7 @@ fn apply_multi_reorder_and_multi_group_reorder_handle_batches_atomically() {
     assert_eq!(list, vec![2, 4, 1, 3, 5]);
 
     assert_eq!(
-        apply_multi_reorder(
+        apply_reorder(
             &mut list,
             &ReorderEvent::new(1, g1, g1, DropPlacement::Before(5)).with_selected(vec![1, 3])
         ),
@@ -1766,7 +1766,7 @@ fn apply_multi_reorder_and_multi_group_reorder_handle_batches_atomically() {
 
     let snapshot = list.clone();
     assert_eq!(
-        apply_multi_reorder(
+        apply_reorder(
             &mut list,
             &ReorderEvent::new(1, g1, g1, DropPlacement::After(3)).with_selected(vec![1, 3])
         ),
@@ -1775,7 +1775,7 @@ fn apply_multi_reorder_and_multi_group_reorder_handle_batches_atomically() {
     assert_eq!(list, snapshot);
 
     assert_eq!(
-        apply_multi_reorder(
+        apply_reorder(
             &mut list,
             &ReorderEvent::new(1, g1, g1, DropPlacement::Before(99)).with_selected(vec![1, 3])
         ),
@@ -1784,7 +1784,7 @@ fn apply_multi_reorder_and_multi_group_reorder_handle_batches_atomically() {
     assert_eq!(list, snapshot);
 
     assert_eq!(
-        apply_multi_reorder(
+        apply_reorder(
             &mut list,
             &ReorderEvent::new(1, g1, g2, DropPlacement::Append).with_selected(vec![1, 3])
         ),
@@ -1796,7 +1796,7 @@ fn apply_multi_reorder_and_multi_group_reorder_handle_batches_atomically() {
     struct Item(u32);
     let mut owned = vec![Item(1), Item(2), Item(3), Item(4)];
     assert_eq!(
-        apply_multi_reorder_by(
+        apply_reorder_by(
             &mut owned,
             &ReorderEvent::new(1, g1, g1, DropPlacement::Append).with_selected(vec![1, 2]),
             |i| i.0,
@@ -1807,7 +1807,7 @@ fn apply_multi_reorder_and_multi_group_reorder_handle_batches_atomically() {
 
     let mut groups = HashMap::from([(g1, vec![1u32, 2, 3]), (g2, vec![4, 5])]);
     assert_eq!(
-        apply_multi_group_reorder(
+        apply_group_reorder(
             &mut groups,
             &ReorderEvent::new(1, g1, g2, DropPlacement::After(4)).with_selected(vec![1, 5])
         ),
@@ -1818,7 +1818,7 @@ fn apply_multi_reorder_and_multi_group_reorder_handle_batches_atomically() {
 
     let before_err = groups.clone();
     assert_eq!(
-        apply_multi_group_reorder(
+        apply_group_reorder(
             &mut groups,
             &ReorderEvent::new(2, g1, g2, DropPlacement::Before(999)).with_selected(vec![2, 3])
         ),
@@ -1827,7 +1827,7 @@ fn apply_multi_reorder_and_multi_group_reorder_handle_batches_atomically() {
     assert_eq!(groups, before_err);
 
     assert_eq!(
-        apply_multi_group_reorder(
+        apply_group_reorder(
             &mut groups,
             &ReorderEvent::new(1, g2, g2, DropPlacement::On(5)).with_selected(vec![1, 5])
         ),
@@ -1836,7 +1836,7 @@ fn apply_multi_reorder_and_multi_group_reorder_handle_batches_atomically() {
     assert_eq!(groups, before_err);
 
     assert_eq!(
-        apply_multi_group_reorder(
+        apply_group_reorder(
             &mut groups,
             &ReorderEvent::new(2, g1, g3, DropPlacement::Append).with_selected(vec![2, 1])
         ),
@@ -1851,7 +1851,7 @@ fn apply_multi_reorder_and_multi_group_reorder_handle_batches_atomically() {
         (g2, vec![Item(40), Item(50)]),
     ]);
     assert_eq!(
-        apply_multi_group_reorder_by(
+        apply_group_reorder_by(
             &mut struct_groups,
             &ReorderEvent::new(10, g1, g2, DropPlacement::Before(50)).with_selected(vec![10, 30]),
             |i| i.0,

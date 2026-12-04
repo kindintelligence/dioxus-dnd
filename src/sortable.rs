@@ -14,12 +14,11 @@ use crate::sortable_kernel::slots::linear_target;
 
 pub use crate::core::Axis;
 pub use crate::sortable_kernel::{
-    apply_group_reorder, apply_group_reorder_by, apply_multi_group_reorder,
-    apply_multi_group_reorder_by, apply_multi_reorder, apply_multi_reorder_by, apply_reorder,
-    apply_reorder_by, project_layout, try_use_sortable_dnd, use_sortable_dnd, DropPlacement,
-    ItemTransform, Placement, ReorderEvent, ReorderOutcome, SortStrategy, SortableCollection,
-    SortableGroup, SortableGroupId, SortableHandle, SortableItem, SortableKey, SortableLiveRegion,
-    SortableOverlay, SortablePayload, SortableProvider,
+    apply_group_reorder, apply_group_reorder_by, apply_reorder, apply_reorder_by, project_layout,
+    try_use_sortable_dnd, use_sortable_dnd, DropPlacement, ItemTransform, Placement, ReorderEvent,
+    ReorderOutcome, SortStrategy, SortTargeting, SortableCollection, SortableGroup,
+    SortableGroupId, SortableHandle, SortableItem, SortableKey, SortableLiveRegion,
+    SortableOverlay, SortablePayload, SortableProvider, SourcePreview,
 };
 
 static NEXT_SORT_SIM_ID: AtomicU64 = AtomicU64::new(1);

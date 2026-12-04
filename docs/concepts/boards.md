@@ -95,8 +95,8 @@ fn Board() -> Element {
   accurately.
 - **Enable `live_region: true` on `SortableProvider<K>`** (or mount `SortableLiveRegion::<K> {}`)
   for screen-reader announcements, and use `use_sortable_dnd::<K>()` instead of `use_dnd::<K>()`.
-- **Use `apply_group_reorder` / `apply_group_reorder_by`** (or `apply_multi_group_reorder*` when
-  passing `selection`) for multi-column boards; all leave the map untouched on missing IDs.
+- **Use `apply_group_reorder` / `apply_group_reorder_by`** for multi-column boards, with or
+  without `selection`; both leave the map untouched on missing IDs.
 
 ## Related
 

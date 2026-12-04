@@ -96,15 +96,15 @@ marker; write `SelectionCount::<K> {}`).
 Pass `selection: Some(sel)` (or `selection: sel`) to `SortableGroup::<K>` or
 `SortableCollection::<K>` inside `SortableProvider::<K>` to enable click/Ctrl/Cmd/Shift range
 selection, `data-selected`, multi-item batch dragging, and `SelectionCount::<K>` inside
-`SortableOverlay::<K>`. Apply resulting `ReorderEvent<K>` batches (all four helpers require
-`K: Eq + Hash` for `O(N + S)` single-pass indexing) with:
+`SortableOverlay::<K>`. The same helpers that apply single-item moves apply the resulting
+`ReorderEvent<K>` batches (all four require `K: Eq + Hash` for `O(N + S)` single-pass indexing),
+so adding `selection` needs no handler change:
 
-- `apply_multi_reorder(&mut Vec<K>, &ReorderEvent<K>) -> ReorderOutcome` and
-  `apply_multi_reorder_by(&mut Vec<T>, &ReorderEvent<K>, key) -> ReorderOutcome` for single lists.
-- `apply_multi_group_reorder(&mut HashMap<SortableGroupId, Vec<K>, S>, &ReorderEvent<K>)` and
-  `apply_multi_group_reorder_by(&mut HashMap<SortableGroupId, Vec<T>, S>, &ReorderEvent<K>, key)`
-  for multi-column boards (both returning `ReorderOutcome` and delegating to single-item helpers
-  when `event.selected.len() <= 1`). See [docs/api/sortable-lists.md](sortable-lists.md).
+- `apply_reorder(&mut Vec<K>, &ReorderEvent<K>) -> ReorderOutcome` and
+  `apply_reorder_by(&mut Vec<T>, &ReorderEvent<K>, key) -> ReorderOutcome` for single lists.
+- `apply_group_reorder(&mut HashMap<SortableGroupId, Vec<K>, S>, &ReorderEvent<K>)` and
+  `apply_group_reorder_by(&mut HashMap<SortableGroupId, Vec<T>, S>, &ReorderEvent<K>, key)`
+  for multi-column boards. See [docs/api/sortable-lists.md](sortable-lists.md).
 
 ## `Selection`, `SelectionOrder`, and selection hooks
 
