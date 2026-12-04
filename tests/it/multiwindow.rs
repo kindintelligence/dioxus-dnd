@@ -21,8 +21,8 @@ use std::rc::Rc;
 use dioxus::dioxus_core::NoOpMutations;
 use dioxus::prelude::*;
 use dioxus_dnd::core::{
-    use_joined_window, Collision, CollisionRequest, GlobalDrop, GlobalPoint, JoinedWindow,
-    ScaleFactor, WindowGeometry, ZoneLocation,
+    use_joined_window, Collision, CollisionRequest, GlobalDrop, GlobalPoint, ScaleFactor,
+    WindowGeometry, ZoneLocation,
 };
 use dioxus_dnd::prelude::*;
 use dioxus_dnd::test::{drag_sim, DragSim, DragSimProbe};
@@ -1771,12 +1771,7 @@ fn receiver_reads_the_host_pointer_in_its_own_coordinate_space() {
     // of B's (50..150) rect, so this distinguishes the coordinate spaces.
     tw.dom_a
         .in_runtime(|| tw.world.track_global(GlobalPoint::new(1200.0, 102.0)));
-    let rec_b = tw.world.record(tw.key_b).unwrap();
-    let joined_b = JoinedWindow {
-        world: tw.world,
-        key: tw.key_b,
-        geometry: rec_b.geometry,
-    };
+    let joined_b = tw.world.joined(tw.key_b).expect("window B joined");
     assert_eq!(
         tw.dom_b.in_runtime(|| joined_b.local_pointer()),
         Some(Point::new(100.0, 51.0))
@@ -2340,12 +2335,7 @@ fn clear_hover_and_leave_clear_over_location_before_monitor_notification() {
 fn world_metadata_readers_intersect_with_live_drag_state() {
     let tw = two_windows(window_b_settling);
     let mut sim = tw.sim;
-    let rec_b = tw.world.record(tw.key_b).unwrap();
-    let joined_b = JoinedWindow {
-        world: tw.world,
-        key: tw.key_b,
-        geometry: rec_b.geometry,
-    };
+    let joined_b = tw.world.joined(tw.key_b).expect("window B joined");
 
     sim.pick_up_from(tw.dom_a.vdom(), "card".to_string(), Some(ZONE_A1));
     tw.dom_a.in_runtime(|| {

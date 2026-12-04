@@ -24,6 +24,7 @@ impl<T: Clone + 'static> Clone for WorldMembership<T> {
 }
 
 /// Handle to the [`DndWorld`] joined by the enclosing `DndProvider`.
+#[non_exhaustive]
 pub struct JoinedWindow<T: Clone + 'static> {
     pub world: DndWorld<T>,
     pub key: WindowKey,

@@ -193,7 +193,8 @@ Drag metadata, settle routing, and bridging kill switch:
 `fn use_joined_window<T: Clone + 'static>() -> Option<JoinedWindow<T>>`
 
 Returns the enclosing `DndProvider`'s membership (`None` if isolated; shadows with nested
-providers). `JoinedWindow<T>` (`Copy`) exposes fields `world: DndWorld<T>`, `key: WindowKey`, and
+providers); `world.joined(key)` returns any joined window's. `JoinedWindow<T>` (`Copy`,
+`#[non_exhaustive]`) exposes fields `world: DndWorld<T>`, `key: WindowKey`, and
 `geometry: WindowGeometry`:
 
 | Method | Behavior |

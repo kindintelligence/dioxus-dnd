@@ -24,6 +24,7 @@ use crate::core::types::{GlobalPoint, Point, ZoneId};
 
 use super::drag::{WorldAnchor, WorldPhase};
 use super::geometry::{WindowGeometry, WindowKey};
+use super::joined::JoinedWindow;
 use super::settle::SettleClaim;
 
 /// One holder's share of a world's storage; the world is freed when the last
@@ -491,6 +492,17 @@ impl<T: Clone + 'static> DndWorld<T> {
             .iter()
             .find(|w| w.key == key)
             .copied()
+    }
+
+    /// The membership of window `key`, if it joined this world.
+    #[must_use]
+    pub fn joined(&self, key: WindowKey) -> Option<JoinedWindow<T>> {
+        let record = self.record(key)?;
+        Some(JoinedWindow {
+            world: *self,
+            key,
+            geometry: record.geometry,
+        })
     }
 
     /// Every joined window in join order (subscribing read).
