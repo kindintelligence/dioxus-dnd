@@ -76,7 +76,7 @@ impl WorldAnchor {
                 Some(WorldPhase::Dragging(self))
             }
             PhaseState::Settling {
-                drag_generation: Some(generation),
+                drag_generation: generation,
                 ..
             } if owns(generation) => Some(WorldPhase::Settling(self)),
             _ => None,

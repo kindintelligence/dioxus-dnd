@@ -49,7 +49,7 @@ Core, platform-dependency-free lifetime primitives re-exported in the prelude (w
 ## `DndContext<T>`
 
 `Copy` handle to shared drag state, provided by `use_dnd_provider` or `DndProvider` and consumed
-via `use_dnd`. Backed by `Store<DragState<T>>` with per-field lenses so render-time reads subscribe
+via `use_dnd`. Backed by a reactive store with per-field lenses so render-time reads subscribe
 only to the field touched.
 
 Read accessors:
@@ -85,26 +85,9 @@ Drive and helper methods:
 | `request_refocus(payload)` / `claim_refocus(&payload)` | Schedules or consumes (`T: PartialEq`, first claimant wins) post-keyboard-drop focus restoration. |
 | `announce(msg)` | Pushes text to `LiveRegion`. |
 | `snapshot()` | Returns `DragSnapshot<T>` with identity, session, target, geometry, and input metadata. |
-| `from_parts(state, announcement)` | Wraps a caller-owned store and announcement signal. Handles over one store share its drag phase; a store already holding a `payload` (or `settle`) starts dragging (or settling). Transition through these methods: writing `payload`/`settle` directly is not a transition. Prefer `use_dnd_provider`. |
 
 `Draggable` drags are session-tracked (`DragSessionId`) so `on_drag_end` fires once even if the
 source unmounts mid-drop.
-
-## `DragState<T>`
-
-`#[non_exhaustive]` `Store` record (`DragState::default()` is idle: all `None`, zero points):
-
-| Fields | Type | Meaning |
-|---|---|---|
-| `payload` | `Option<T>` | Active or settling payload. |
-| `source` / `over` | `Option<ZoneId>` | Origin zone / currently hovered zone. |
-| `pointer` / `grab` | `Point` | Client pointer position / grab offset inside dragged element. |
-| `effect` / `mode` | `DropEffect` / `DragMode` | Requested effect / `Pointer(PointerKind)` or `Keyboard`. |
-| `source_rect` / `settle` | `Option<Rect>` | Pickup rect for size-matched ghosts / settle destination (`dragging()` false, `payload` readable). |
-| `refocus` | `Option<T>` | Payload awaiting post-keyboard-drop focus restoration. |
-
-Stable identity, tracked session, live modifier-adjusted effect, and terminal phase are read via
-`DndContext` accessors rather than `DragState` fields.
 
 ## Hooks and native event helpers
 

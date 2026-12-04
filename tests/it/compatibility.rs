@@ -10,9 +10,9 @@ use dioxus_dnd::canvas::{CanvasDrop, CanvasPlacement};
 use dioxus_dnd::core::{
     apply_clone_or_move, apply_list_clone_or_move, apply_modifiers, use_dnd_monitor,
     CollisionDetector, CollisionStrategy, DndEvent, DndProvider, DragId, DragMode, DragModifier,
-    DragSnapshot, DragState, DraggableOptions, DropEffect, DropOutcome, DropQuery, DropReceipt,
-    DropZone, DropZoneOptions, ElementTag, ModifierCtx, Point, PointerKind, Rect, ReleasePolicy,
-    Size, ZoneCandidate, ZoneId, ZoneRecord,
+    DragSnapshot, DraggableOptions, DropEffect, DropOutcome, DropQuery, DropReceipt, DropZone,
+    DropZoneOptions, ElementTag, ModifierCtx, Point, PointerKind, Rect, ReleasePolicy, Size,
+    ZoneCandidate, ZoneId, ZoneRecord,
 };
 use dioxus_dnd::external::{ExternalDrop, ExternalPayload};
 use dioxus_dnd::files::{FileDrop, FileDropOrigin};
@@ -38,9 +38,7 @@ fn outcome(payload: u32) -> DropOutcome<u32> {
         .with_edge(None)
 }
 
-fn construct_version_four_public_records(
-    on_drop: Callback<DropOutcome<u32>>,
-) -> (ZoneRecord<u32>, DragState<u32>) {
+fn construct_version_four_public_records(on_drop: Callback<DropOutcome<u32>>) -> ZoneRecord<u32> {
     let mut zone = ZoneRecord::<u32>::new(ZoneId::new(1), on_drop);
     zone.parent = None;
     zone.label = Some("target".to_string());
@@ -48,25 +46,12 @@ fn construct_version_four_public_records(
     zone.priority = 3;
     zone.mounted = None;
     zone.rect = Some(Rect::new(0.0, 0.0, 10.0, 10.0));
-
-    let mut drag = DragState::<u32>::default();
-    drag.payload = Some(1);
-    drag.source = Some(ZoneId::new(1));
-    drag.over = None;
-    drag.pointer = Point::default();
-    drag.grab = Point::default();
-    drag.effect = DropEffect::Move;
-    drag.mode = DragMode::Pointer(PointerKind::Mouse);
-    drag.source_rect = None;
-    drag.refocus = None;
-    drag.settle = None;
-
-    (zone, drag)
+    zone
 }
 
 #[test]
 fn version_four_public_records_are_constructible_via_builders_and_defaults() {
-    type RecordBuilder = fn(Callback<DropOutcome<u32>>) -> (ZoneRecord<u32>, DragState<u32>);
+    type RecordBuilder = fn(Callback<DropOutcome<u32>>) -> ZoneRecord<u32>;
     let _contract: RecordBuilder = construct_version_four_public_records;
 }
 

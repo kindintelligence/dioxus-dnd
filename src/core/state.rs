@@ -1,12 +1,6 @@
 //! Shared drag state held in a Dioxus [`struct@Store`] for per-field
 //! reactive subscriptions. Payloads stay in Rust memory (zero serialization);
 //! browser `DataTransfer` interop lives in [`crate::external`].
-//!
-//! State machine: the drag phase (`Idle` / `Dragging` / `Settling`, with the
-//! identity tokens minted for it) is one private field of [`DragState`], so it
-//! lives in the store beside the data it describes. Every [`DndContext`] over
-//! that store, and the multi-window world built on one, reads that field; none
-//! keeps its own copy. Transition only through `DndContext` methods.
 
 use std::fmt;
 
@@ -30,7 +24,7 @@ const SYNTHETIC_ORIGIN_JUMP: f64 = 256.0;
 /// Reactive state of an in-flight drag, backed by per-field [`macro@Store`] lenses.
 #[derive(Store, Debug, Clone, PartialEq)]
 #[non_exhaustive]
-pub struct DragState<T: 'static> {
+pub(crate) struct DragState<T: 'static> {
     /// The payload currently being dragged, if any.
     pub payload: Option<T>,
     /// Zone the drag started from.
@@ -159,16 +153,14 @@ pub(crate) enum DragPhase {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ActiveDragIdentity {
-    Unassigned,
     Generated(DragId),
     Explicit(DragId),
 }
 
 impl ActiveDragIdentity {
-    const fn id(self) -> Option<DragId> {
+    const fn id(self) -> DragId {
         match self {
-            Self::Unassigned => None,
-            Self::Generated(id) | Self::Explicit(id) => Some(id),
+            Self::Generated(id) | Self::Explicit(id) => id,
         }
     }
 
@@ -181,7 +173,7 @@ impl ActiveDragIdentity {
 /// or replacement across async boundaries and reentrant user callbacks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DragToken {
-    id: Option<DragId>,
+    id: DragId,
     session: Option<DragSessionId>,
     generation: DragGeneration,
 }
@@ -199,9 +191,8 @@ pub(crate) enum PhaseState {
     },
     Settling {
         generation: SettleGeneration,
-        /// The drag whose drop is settling (`None` when a store was handed to
-        /// [`DndContext::from_parts`] already settling).
-        drag_generation: Option<DragGeneration>,
+        /// The drag whose drop is settling.
+        drag_generation: DragGeneration,
     },
 }
 
@@ -216,7 +207,7 @@ impl PhaseState {
 
     const fn drag_id(self) -> Option<DragId> {
         match self {
-            Self::Dragging { identity, .. } => identity.id(),
+            Self::Dragging { identity, .. } => Some(identity.id()),
             Self::Idle | Self::Settling { .. } => None,
         }
     }
@@ -262,7 +253,7 @@ impl PhaseState {
             Self::Dragging { generation, .. } => Some(generation),
             Self::Settling {
                 drag_generation, ..
-            } => drag_generation,
+            } => Some(drag_generation),
             Self::Idle => None,
         }
     }
@@ -271,25 +262,6 @@ impl PhaseState {
         match self {
             Self::Settling { generation, .. } => Some(generation),
             Self::Idle | Self::Dragging { .. } => None,
-        }
-    }
-
-    /// The phase a store already holding `payload`/`settle` data is in when it
-    /// has no recorded phase (a store built by hand for [`DndContext::from_parts`]).
-    fn implied_by<T>(state: &DragState<T>) -> Self {
-        if state.settle.is_some() {
-            Self::Settling {
-                generation: SettleGeneration::next(),
-                drag_generation: None,
-            }
-        } else if state.payload.is_some() {
-            Self::Dragging {
-                identity: ActiveDragIdentity::Unassigned,
-                session: None,
-                generation: DragGeneration::next(),
-            }
-        } else {
-            Self::Idle
         }
     }
 }
@@ -382,40 +354,11 @@ impl<T: Clone + 'static> fmt::Debug for DndContext<T> {
 }
 
 impl<T: Clone + 'static> DndContext<T> {
-    /// Wrap existing state. Prefer [`crate::core::hooks::use_dnd_provider`].
-    ///
-    /// Handles built over the same store share its data and drag phase. A
-    /// store that already holds a `payload` (or `settle` rect) starts out
-    /// dragging (or settling); after that only `DndContext` methods move the
-    /// phase, so writing `payload` or `settle` on the store directly does not
-    /// start, settle or end a drag (replacing the whole value does replace the
-    /// phase: `DragState::default()` is idle). Source completion, monitors,
-    /// the proposed effect and the settle snapshot stay with the handle that
-    /// started the drag, so drive one drag through one handle.
-    #[must_use]
-    pub fn from_parts(state: Store<DragState<T>>, announcement: Signal<String>) -> Self {
-        let (recorded, effect) = {
-            let current = state.peek();
-            (current.phase, current.effect)
-        };
-        let phase = match recorded {
-            PhaseState::Idle => {
-                let implied = PhaseState::implied_by(&state.peek());
-                if implied != PhaseState::Idle {
-                    state.phase().set(implied);
-                }
-                implied
-            }
-            recorded => recorded,
-        };
-        let initial_effect = match phase.phase() {
-            DragPhase::Dragging => effect,
-            DragPhase::Idle | DragPhase::Settling => DropEffect::default(),
-        };
+    pub(crate) fn from_parts(state: Store<DragState<T>>, announcement: Signal<String>) -> Self {
         Self {
             state,
             announcement,
-            runtime: DragRuntime::new(initial_effect),
+            runtime: DragRuntime::new(DropEffect::default()),
         }
     }
 
@@ -491,8 +434,7 @@ impl<T: Clone + 'static> DndContext<T> {
         self.state.mode().set(DragMode::Pointer(kind));
     }
 
-    /// Mark `payload` for focus restoration after a keyboard drop (see
-    /// [`DragState::refocus`]).
+    /// Mark `payload` for focus restoration after a keyboard drop.
     pub fn request_refocus(&mut self, payload: T) {
         self.state.refocus().set(Some(payload));
     }
@@ -572,7 +514,7 @@ impl<T: Clone + 'static> DndContext<T> {
     }
 
     /// Record the dragged element's client rect for custom drag sources (see
-    /// [`DragState::source_rect`]).
+    /// [`Self::source_rect`]).
     pub fn set_source_rect(&mut self, rect: Option<Rect>) {
         self.state.source_rect().set(rect);
     }
@@ -771,7 +713,7 @@ impl<T: Clone + 'static> DndContext<T> {
         s.settle = Some(to);
         s.phase = PhaseState::Settling {
             generation: SettleGeneration::next(),
-            drag_generation: s.phase.drag_generation(),
+            drag_generation: s.phase.drag_generation()?,
         };
         drop(s);
         if let Some(mut slot) = self.runtime.settle_snapshot.try_write().while_alive() {

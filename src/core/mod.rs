@@ -47,7 +47,7 @@ pub use modifiers::{apply_modifiers, DragModifier, ModifierCtx};
 pub use monitor::{use_dnd_monitor, CancelReason, DndEvent, DragSnapshot, DropReceipt};
 pub use registry::{RectRefresh, ZoneRecord, ZoneRegistration, ZoneRegistry};
 pub use session::DragCompletion;
-pub use state::{DndContext, DragStart, DragState};
+pub use state::{DndContext, DragStart};
 pub use strings::{use_dnd_strings, DndStrings};
 pub use types::{
     edge_of, effective_effect, Axis, Direction, DndPayload, DragId, DragMode, DragSessionId,

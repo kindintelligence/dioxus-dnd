@@ -45,7 +45,7 @@ pub mod prelude {
         Axis, BridgeDropZone, BridgeWorld, CancelReason, CanvasViewport, CollisionDetector,
         CollisionStrategy, Direction, DndContext, DndEvent, DndPayload, DndProvider, DndScope,
         DndStrings, DndWorld, DragCompletion, DragHandle, DragId, DragMode, DragModifier,
-        DragOverlay, DragSessionId, DragSnapshot, DragStart, DragState, Draggable, DraggableAttrs,
+        DragOverlay, DragSessionId, DragSnapshot, DragStart, Draggable, DraggableAttrs,
         DraggableOptions, DropEffect, DropEffects, DropOutcome, DropQuery, DropReceipt, DropZone,
         DropZoneAttrs, DropZoneOptions, Easing, Edge, EdgeSet, ElementTag, GlobalDrop,
         HoverRetention, ModifierCtx, NoDrag, ParentZone, Point, PointerKind, Rect, RectRefresh,

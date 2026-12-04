@@ -8,7 +8,7 @@ Live demo: [Reading list](https://kindintelligence.github.io/dioxus-dnd/reading-
 
 ## Mental model
 
-`DndProvider<T>` creates a drag world backed by `Store<DragState<T>>` in Dioxus context for any
+`DndProvider<T>` creates a drag world backed by a reactive store in Dioxus context for any
 `T: Clone + PartialEq` - no serialization or `DataTransfer`. `Draggable<T>` pushes its `payload` on
 pickup; `DropZone<T>` receives `DropOutcome<T>` in `on_drop`. The compiler ensures `Draggable<Card>`
 only lands on `DropZone<Card>`. Need multiple types? See
