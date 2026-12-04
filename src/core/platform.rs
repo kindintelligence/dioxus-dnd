@@ -96,7 +96,7 @@ pub(crate) fn flip_step(
 }
 
 /// Explicitly release pointer capture on web (symmetric with [`capture_pointer`]).
-pub(crate) fn release_pointer(node: &MountedData, pointer_id: PointerId) {
+pub(crate) fn release_pointer_capture(node: &MountedData, pointer_id: PointerId) {
     #[cfg(feature = "web")]
     if let Some(el) = node.downcast::<web_sys::Element>() {
         // Fails if capture is already gone or this element never had it.

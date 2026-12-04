@@ -103,7 +103,7 @@ fn step_gesture<T: DndPayload>(rt: &mut DraggableRuntime<T>, event: GestureEvent
         if let Some(pointer_id) = active_pointer_id(previous) {
             let mounted = rt.node.read().clone();
             if let Some(n) = mounted {
-                platform::release_pointer(&n, pointer_id);
+                platform::release_pointer_capture(&n, pointer_id);
             }
             if *rt.captured.peek() {
                 rt.captured.set(false);
@@ -130,7 +130,7 @@ fn handle_source_completion<T: DndPayload>(mut rt: DraggableRuntime<T>, result: 
     if let Some(pointer_id) = pointer_id {
         let mounted = rt.node.try_read().while_alive().and_then(|n| n.clone());
         if let Some(n) = mounted {
-            platform::release_pointer(&n, pointer_id);
+            platform::release_pointer_capture(&n, pointer_id);
         }
     }
     if rt.captured.try_peek().while_alive().is_some_and(|c| *c) {
@@ -165,7 +165,7 @@ fn handle_abort_pointer<T: DndPayload>(mut rt: DraggableRuntime<T>, reason: Canc
     };
     let mounted = rt.node.read().clone();
     if let Some(n) = mounted {
-        platform::release_pointer(&n, pointer_id);
+        platform::release_pointer_capture(&n, pointer_id);
     }
     if step_gesture(&mut rt, GestureEvent::Cancel) == GestureEffect::Abort {
         // Snapshot before finishing so the read guard drops before `source_completion` writes `session`.
