@@ -200,7 +200,7 @@ fn id_space_safety_boundaries_and_disjoint_auto_ids() {
         Some(SortableGroupId::new(u32::MAX))
     );
     assert_eq!(SortableGroupId::try_new(AUTO_BASE), None);
-    assert!(SortableGroupId::auto().get() >= AUTO_BASE);
+    assert!(SortableGroupId::auto().as_u64() >= AUTO_BASE);
 
     assert_eq!(NodeId::new(0).as_u64(), 0);
     assert_eq!(NodeId::new(AUTO_BASE).as_u64(), AUTO_BASE);

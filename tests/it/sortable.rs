@@ -994,12 +994,11 @@ fn sortable_group_id_exposes_as_u64_and_is_auto() {
     let explicit = SortableGroupId::new(42);
     assert_eq!(explicit.as_u64(), 42);
     assert!(!explicit.is_auto());
-    assert_eq!(explicit.get(), 42);
+    assert_eq!(explicit.as_u64(), 42);
 
     let auto = SortableGroupId::auto();
     assert!(auto.is_auto());
     assert!(auto.as_u64() >= (1u64 << 32));
-    assert_eq!(auto.as_u64(), auto.get());
 }
 
 // --- Sortable Unification ---------------------------------------------------

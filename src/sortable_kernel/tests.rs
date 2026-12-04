@@ -111,7 +111,6 @@ fn automatic_and_explicit_group_ids_are_disjoint() {
     assert_eq!(explicit.as_u64(), 1);
     assert!(automatic.is_auto());
     assert!(automatic.as_u64() >= AUTO_ID_BASE);
-    assert_eq!(automatic.get(), automatic.as_u64());
     assert_eq!(SortableGroupId::try_new(1), Some(explicit));
     assert_eq!(SortableGroupId::try_new(AUTO_ID_BASE), None);
     assert_eq!(SortableGroupId::from(1u32), explicit);

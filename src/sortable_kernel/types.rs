@@ -36,13 +36,6 @@ define_auto_id! {
     }
 }
 
-impl SortableGroupId {
-    #[must_use]
-    pub const fn get(self) -> u64 {
-        self.as_u64()
-    }
-}
-
 /// Equal when both name the same item in the same group.
 #[derive(Debug, Clone)]
 #[non_exhaustive]

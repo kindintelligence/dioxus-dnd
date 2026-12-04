@@ -80,14 +80,14 @@ impl ActivationConstraint {
 
     /// Smallest configured distance threshold, when one exists.
     #[must_use]
-    pub fn distance(&self) -> Option<f64> {
+    pub fn min_distance(&self) -> Option<f64> {
         match self {
             Self::Distance(distance) => distance
                 .is_finite()
                 .then(|| sanitize_non_negative(*distance)),
             Self::Either(items) => items
                 .iter()
-                .filter_map(Self::distance)
+                .filter_map(Self::min_distance)
                 .min_by(f64::total_cmp),
             Self::Delay { .. } => None,
         }
@@ -95,7 +95,7 @@ impl ActivationConstraint {
 
     /// Shortest configured delay and its movement tolerance.
     #[must_use]
-    pub fn delay(&self) -> Option<(Duration, f64)> {
+    pub fn min_delay(&self) -> Option<(Duration, f64)> {
         match self {
             Self::Delay {
                 duration,
@@ -103,7 +103,7 @@ impl ActivationConstraint {
             } => Some((*duration, sanitize_non_negative(*tolerance))),
             Self::Either(items) => items
                 .iter()
-                .filter_map(Self::delay)
+                .filter_map(Self::min_delay)
                 .min_by_key(|(duration, _)| *duration),
             Self::Distance(_) => None,
         }
@@ -248,8 +248,8 @@ mod tests {
             },
         ]);
 
-        assert_eq!(policy.distance(), Some(7.0));
-        assert_eq!(policy.delay(), Some((Duration::from_millis(180), 3.0)));
+        assert_eq!(policy.min_distance(), Some(7.0));
+        assert_eq!(policy.min_delay(), Some((Duration::from_millis(180), 3.0)));
         assert!(!policy.exceeded_delay_tolerance(4.0, 0.0));
         assert!(policy.exceeded_delay_tolerance(6.0, 0.0));
         assert_eq!(
@@ -277,9 +277,9 @@ mod tests {
 
     #[test]
     fn nan_distance_and_tolerance_are_sanitized() {
-        assert_eq!(ActivationConstraint::Distance(f64::NAN).distance(), None);
+        assert_eq!(ActivationConstraint::Distance(f64::NAN).min_distance(), None);
         assert_eq!(
-            ActivationConstraint::Distance(f64::INFINITY).distance(),
+            ActivationConstraint::Distance(f64::INFINITY).min_distance(),
             None
         );
         for bad_tolerance in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -4.0] {
@@ -287,7 +287,7 @@ mod tests {
                 duration: Duration::from_millis(200),
                 tolerance: bad_tolerance,
             };
-            assert_eq!(delay.delay(), Some((Duration::from_millis(200), 0.0)));
+            assert_eq!(delay.min_delay(), Some((Duration::from_millis(200), 0.0)));
             assert_eq!(
                 delay.delay_tolerance_status(0.0),
                 DelayTolerance::WithinTolerance

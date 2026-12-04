@@ -536,7 +536,7 @@ fn handle_pointer_move<T: DndPayload>(
         if let Some(constraint) = activation_constraint {
             if constraint.delay_tolerance_status(max_travel) == DelayTolerance::Exceeded {
                 rt.hold_pid.set(None);
-                if constraint.distance().is_none() {
+                if constraint.min_distance().is_none() {
                     let _ = step_gesture(&mut rt, GestureEvent::Cancel);
                     return;
                 }

@@ -155,7 +155,7 @@ pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> Dragg
     let activation_constraint = activation.constraint().cloned();
     let activation_threshold = activation_constraint
         .as_ref()
-        .and_then(|c| c.distance())
+        .and_then(crate::core::ActivationConstraint::min_distance)
         .unwrap_or(f64::INFINITY);
     let activation_delays = activation_constraint
         .as_ref()
