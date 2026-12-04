@@ -157,11 +157,11 @@ Lookups (non-subscribing peeks except `records()`), spatial keyboard navigation 
 |---|---|
 | `get(id)` / `cached_rect(id)` / `mounted_handle(id)` / `contains(id)` | Single-zone queries; check `contains` before ascending across mixed-type `parent` ids. |
 | `records()` | All records in registration order (subscribing read for renderers/devtools). |
-| `acceptable_query(&query)` | Filters and negotiates `accepts`, `accepts_query`, and `allowed_effects` (`DropQuery::new(payload)` for payload-only). |
+| `acceptable(&query)` | Filters and negotiates `accepts` and `allowed_effects` (`DropQuery::new(payload)` for payload-only). |
 | `direction()` / `set_direction(dir)` | Spatial ordering direction (`DndProvider::dir` syncs it). |
-| `step_zone_query(current, &query, step)` | Cyclic `Step::Next` / `Step::Prev` acceptable zone in spatial order. |
+| `step_zone(current, &query, step)` | Cyclic `Step::Next` / `Step::Prev` acceptable zone in spatial order. |
 | `parent_of(id)` / `ascend(current)` | Raw parent vs parent present in this registry. |
-| `children_of_query(parent, &query)` / `first_child_query(id, &query)` / `step_sibling_query(current, &query, step)` | Spatially ordered hierarchical queries (`parent: None` = root level; `step` is `Step::Next` / `Step::Prev`). |
+| `children_of(parent, &query)` / `first_child(id, &query)` / `step_sibling(current, &query, step)` | Spatially ordered hierarchical queries (`parent: None` = root level; `step` is `Step::Next` / `Step::Prev`). |
 | `hit_test(point)` | Last record in registry order containing `point` (CSS `z-index`, stacking contexts, and portals are not inspected). |
 | `resolve(&query, point, active_rect, max_distance)` | Full target policy + collision detector + effect negotiation. Default `PointerWithin` prefers later containing zone, then nearest edge within `max_distance` (48px default). |
 | `resolve_hover(&query, point, active_rect, current)` | Policy resolution with optional `HoverRetention::Sticky` retention of `current`. |

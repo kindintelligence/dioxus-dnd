@@ -25,7 +25,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
 
     /// All zones accepting a complete drop query.
     #[must_use]
-    pub fn acceptable_query(&self, query: &DropQuery<T>) -> Vec<ZoneRecord<T>> {
+    pub fn acceptable(&self, query: &DropQuery<T>) -> Vec<ZoneRecord<T>> {
         self.snapshot()
             .into_iter()
             .filter(|zone| zone.negotiate(query).is_some())
@@ -37,13 +37,13 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
     /// row bands then reading order; unmeasured zones last in registration
     /// order). Call [`Self::refresh_rects`] first for fresh geometry.
     #[must_use]
-    pub fn step_zone_query(
+    pub fn step_zone(
         &self,
         current: Option<ZoneId>,
         query: &DropQuery<T>,
         step: Step,
     ) -> Option<ZoneId> {
-        let mut zones = self.acceptable_query(query);
+        let mut zones = self.acceptable(query);
         spatial_sort(&mut zones, self.direction());
         let current_ix = current.and_then(|candidate| zones.iter().position(|z| z.id == candidate));
         cycle(zones.len(), current_ix, step).map(|index| zones[index].id)
@@ -63,11 +63,7 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
     /// Zones directly inside `parent` (`None` = root level) accepting `query`,
     /// in spatial order (1 px row bands then reading order; unmeasured last).
     #[must_use]
-    pub fn children_of_query(
-        &self,
-        parent: Option<ZoneId>,
-        query: &DropQuery<T>,
-    ) -> Vec<ZoneRecord<T>> {
+    pub fn children_of(&self, parent: Option<ZoneId>, query: &DropQuery<T>) -> Vec<ZoneRecord<T>> {
         let mut zones: Vec<_> = self
             .snapshot()
             .into_iter()
@@ -81,14 +77,14 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
     /// Next/previous zone (cyclic) among siblings of `current` (or root zones
     /// when `current` is `None`) accepting `query`.
     #[must_use]
-    pub fn step_sibling_query(
+    pub fn step_sibling(
         &self,
         current: Option<ZoneId>,
         query: &DropQuery<T>,
         step: Step,
     ) -> Option<ZoneId> {
         let parent = current.and_then(|candidate| self.parent_of(candidate));
-        let siblings = self.children_of_query(parent, query);
+        let siblings = self.children_of(parent, query);
         let current_ix =
             current.and_then(|candidate| siblings.iter().position(|zone| zone.id == candidate));
         cycle(siblings.len(), current_ix, step).map(|index| siblings[index].id)
@@ -96,8 +92,8 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
 
     /// First (spatially) accepting zone nested directly inside `id`.
     #[must_use]
-    pub fn first_child_query(&self, id: ZoneId, query: &DropQuery<T>) -> Option<ZoneId> {
-        self.children_of_query(Some(id), query)
+    pub fn first_child(&self, id: ZoneId, query: &DropQuery<T>) -> Option<ZoneId> {
+        self.children_of(Some(id), query)
             .first()
             .map(|zone| zone.id)
     }

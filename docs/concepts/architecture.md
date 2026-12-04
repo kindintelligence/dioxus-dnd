@@ -20,7 +20,7 @@ over 10,000 virtualized rows) and [Standup](https://kindintelligence.github.io/d
   per pointer move (for overlays).
 - **Zone registry (`ZoneRegistry<T>` via `use_zone_registry`):** Tracks mounted drop zones only,
   unmounting them on drop so virtualized lists stay small. Powers pointer hit-testing
-  (`resolve_hover`, `resolve`, raw `hit_test`) and spatial keyboard navigation (`step_zone_query`,
+  (`resolve_hover`, `resolve`, raw `hit_test`) and spatial keyboard navigation (`step_zone`,
   top-to-bottom then reading order, mirrored under `Direction::Rtl`). Cached rects measure fresh at
   pickup and re-measure on `RectRefresh` (`use_rect_refresh`, pinged by `AutoScroll`), re-resolving
   hover once measurement settles.

@@ -106,7 +106,7 @@ fn reentrant_acceptance_probe() -> Element {
     }));
     registry.register(record);
 
-    let acceptable = registry.acceptable_query(&DropQuery::new(7));
+    let acceptable = registry.acceptable(&DropQuery::new(7));
     assert_eq!(acceptable.len(), 1);
     assert!(
         registry.contains(ZoneId::new(2)),
@@ -141,11 +141,11 @@ fn query_policy_pipeline_probe() -> Element {
     let ids = |zones: Vec<ZoneRecord<u8>>| zones.into_iter().map(|z| z.id).collect::<Vec<_>>();
 
     assert_eq!(
-        ids(registry.acceptable_query(&DropQuery::new(1))),
+        ids(registry.acceptable(&DropQuery::new(1))),
         [ZoneId::new(1)]
     );
     assert_eq!(
-        ids(registry.acceptable_query(&DropQuery::new(9))),
+        ids(registry.acceptable(&DropQuery::new(9))),
         [ZoneId::new(1), ZoneId::new(3)]
     );
     assert_eq!(

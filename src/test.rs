@@ -485,14 +485,14 @@ impl<T: DndPayload> DragSim<T> {
             let over = dnd.over_peek();
             let query = drop_query(&dnd, payload, active_effect);
             let next = match nav {
-                KeyboardNav::Next => registry.step_sibling_query(over, &query, Step::Next),
-                KeyboardNav::Prev => registry.step_sibling_query(over, &query, Step::Prev),
+                KeyboardNav::Next => registry.step_sibling(over, &query, Step::Next),
+                KeyboardNav::Prev => registry.step_sibling(over, &query, Step::Prev),
                 KeyboardNav::Descend => over
-                    .and_then(|z| registry.first_child_query(z, &query))
-                    .or_else(|| registry.step_sibling_query(over, &query, Step::Next)),
+                    .and_then(|z| registry.first_child(z, &query))
+                    .or_else(|| registry.step_sibling(over, &query, Step::Next)),
                 KeyboardNav::Ascend => over
                     .and_then(|z| registry.ascend(z))
-                    .or_else(|| registry.step_sibling_query(over, &query, Step::Prev)),
+                    .or_else(|| registry.step_sibling(over, &query, Step::Prev)),
             };
             let strings = self.strings();
             if let Some(next) = next {
@@ -565,7 +565,7 @@ impl<T: DndPayload> DragSim<T> {
                 .or_else(|| {
                     dnd.payload_peek().and_then(|payload| {
                         let query = drop_query(&dnd, payload, active_effect);
-                        registry.step_zone_query(None, &query, Step::Next)
+                        registry.step_zone(None, &query, Step::Next)
                     })
                 });
             let Some(target) = target else {

@@ -368,7 +368,7 @@ fn sortable_item_accepts_same_item_id_from_another_group_and_protects_attrs() {
     let mut query = DropQuery::new(SortablePayload::new(SortableGroupId::new(101), 1, 0));
     query.mode = DragMode::Keyboard;
     query.proposed_effect = DropEffect::Move;
-    let targets = dom.in_runtime(|| reg.acceptable_query(&query));
+    let targets = dom.in_runtime(|| reg.acceptable(&query));
     // 2 group append targets + item 1 in group 102 (only group 101 item 1 is self-excluded).
     assert_eq!(targets.len(), 3);
 }
@@ -622,12 +622,12 @@ fn sortable_group_accepts_gates_both_group_and_items() {
 
     let mut from_g1 = DropQuery::new(SortablePayload::new(SortableGroupId::new(201), 1, 0));
     from_g1.proposed_effect = DropEffect::Move;
-    let targets_from_g1 = dom.in_runtime(|| reg.acceptable_query(&from_g1));
+    let targets_from_g1 = dom.in_runtime(|| reg.acceptable(&from_g1));
     assert_eq!(targets_from_g1.len(), 2);
 
     let mut from_g2 = DropQuery::new(SortablePayload::new(SortableGroupId::new(202), 2, 0));
     from_g2.proposed_effect = DropEffect::Move;
-    let targets_from_g2 = dom.in_runtime(|| reg.acceptable_query(&from_g2));
+    let targets_from_g2 = dom.in_runtime(|| reg.acceptable(&from_g2));
     assert_eq!(targets_from_g2.len(), 4);
 }
 
@@ -1624,12 +1624,8 @@ fn sortable_group_multi_select_emits_data_selected_batches_drag_rejects_self_and
         let mut query = DropQuery::new(batch_payload.clone());
         query.mode = mode;
         query.proposed_effect = DropEffect::Move;
-        let acceptable: Vec<ZoneId> = dom.in_runtime(|| {
-            reg.acceptable_query(&query)
-                .into_iter()
-                .map(|r| r.id)
-                .collect()
-        });
+        let acceptable: Vec<ZoneId> =
+            dom.in_runtime(|| reg.acceptable(&query).into_iter().map(|r| r.id).collect());
         assert!(
             !acceptable.contains(&i1_zone) && !acceptable.contains(&i3_zone),
             "batch drop onto any item in payload.selected must be rejected ({mode:?})"

@@ -141,14 +141,14 @@ fn keyboard_navigate<T: DndPayload>(
     let over = rt.dnd.over_peek();
     let query = drop_query(&rt.dnd, payload, active_effect);
     let next = match nav {
-        NavKey::Next => rt.registry.step_sibling_query(over, &query, Step::Next),
-        NavKey::Prev => rt.registry.step_sibling_query(over, &query, Step::Prev),
+        NavKey::Next => rt.registry.step_sibling(over, &query, Step::Next),
+        NavKey::Prev => rt.registry.step_sibling(over, &query, Step::Prev),
         NavKey::Descend => over
-            .and_then(|z| rt.registry.first_child_query(z, &query))
-            .or_else(|| rt.registry.step_sibling_query(over, &query, Step::Next)),
+            .and_then(|z| rt.registry.first_child(z, &query))
+            .or_else(|| rt.registry.step_sibling(over, &query, Step::Next)),
         NavKey::Ascend => over
             .and_then(|z| rt.registry.ascend(z))
-            .or_else(|| rt.registry.step_sibling_query(over, &query, Step::Prev)),
+            .or_else(|| rt.registry.step_sibling(over, &query, Step::Prev)),
     };
     if let Some(next) = next {
         match rt.membership {
@@ -187,7 +187,7 @@ fn keyboard_drop<T: DndPayload>(
         .or_else(|| {
             rt.dnd.payload_peek().and_then(|payload| {
                 let query = drop_query(&rt.dnd, payload, active_effect);
-                rt.registry.step_zone_query(None, &query, Step::Next)
+                rt.registry.step_zone(None, &query, Step::Next)
             })
         });
     let Some(target) = target else {
