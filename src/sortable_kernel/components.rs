@@ -28,6 +28,7 @@ use crate::core::{
 };
 use crate::multiselect::Selection;
 
+use super::keys::{report_duplicate_item_ids, unique_render_keys, KeySource};
 use super::preview::{
     compute_selected_batch_from_items, pointer_over_selected_peer, use_projected_offsets,
     GroupContext, LastDropTargetGroup, LivePreviewOffset, PreviewInputs, SelectedBatch,
@@ -39,27 +40,21 @@ use super::types::{
     SortablePayload,
 };
 
-pub(super) fn checked_render_keys<K, F>(items: &[K], mut render_key: F) -> Vec<String>
+/// Dioxus keys for `items`, one per item. Duplicate ids or render keys panic
+/// in debug builds; release builds warn once and dedupe the keys.
+pub(super) fn checked_render_keys<K, F>(items: &[K], render_key: F) -> Vec<String>
 where
     K: Clone + Eq + Hash,
     F: FnMut(K) -> String,
 {
     let mut ids = HashSet::with_capacity(items.len());
-    for item in items {
-        assert!(
-            ids.insert(item),
-            "SortableCollection item ids must be unique"
-        );
+    if !items.iter().all(|item| ids.insert(item)) {
+        report_duplicate_item_ids();
     }
-    let rendered: Vec<String> = items.iter().cloned().map(&mut render_key).collect();
-    let mut keys = HashSet::with_capacity(rendered.len());
-    for key in &rendered {
-        assert!(
-            keys.insert(key.as_str()),
-            "SortableCollection render keys must be unique"
-        );
-    }
-    rendered
+    unique_render_keys(
+        items.iter().cloned().map(render_key).collect(),
+        KeySource::Collection,
+    )
 }
 
 /// Grab the nearest `DndContext<SortablePayload<K>>` provided by an ancestor

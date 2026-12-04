@@ -60,7 +60,7 @@ fn SortableBoard() -> Element {
 | Prop | Type | Default | Purpose |
 |---|---|---|---|
 | `items` | `Vec<K>` | required | Stable item ids in visual order. |
-| `item_key` | `Callback<K, String>` | required | Unique Dioxus render key; panics on duplicate ids or keys. |
+| `item_key` | `Callback<K, String>` | required | Unique Dioxus render key. Duplicate ids or keys panic in debug builds; release builds log one warning and rename later duplicate keys (`key~2`, `key~3`). |
 | `render` | `Callback<K, Element>` | required | Renders one item by id. |
 | `on_reorder` | `EventHandler<ReorderEvent<K>>` | required | Reports reorder/cross-group intent. |
 | `id` | `Option<SortableGroupId>` | auto (`>= 2^32`) | Group identity; explicit `SortableGroupId::new(u32)` stays `< 2^32` (`try_new(u64)`, `as_u64() -> u64`, `get() -> u64`, `is_auto() -> bool`). |

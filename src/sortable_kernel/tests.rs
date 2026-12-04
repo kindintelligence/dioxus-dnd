@@ -44,12 +44,15 @@ fn render_keys_come_directly_from_item_identity() {
 }
 
 #[test]
+// Release builds warn and rename instead (`keys.rs` tests that path).
+#[cfg(debug_assertions)]
 #[should_panic(expected = "SortableCollection item ids must be unique")]
 fn duplicate_item_identity_is_rejected() {
     let _ = checked_render_keys(&["same", "same"], str::to_owned);
 }
 
 #[test]
+#[cfg(debug_assertions)]
 #[should_panic(expected = "SortableCollection render keys must be unique")]
 fn duplicate_render_key_is_rejected() {
     let _ = checked_render_keys(&["a", "b"], |_| "same".to_string());

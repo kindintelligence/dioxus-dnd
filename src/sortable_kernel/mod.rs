@@ -1,6 +1,7 @@
 //! Stable-ID sortable primitives built on the shared drag-and-drop core.
 
 mod components;
+pub(crate) mod keys;
 mod ops;
 mod preview;
 mod types;
