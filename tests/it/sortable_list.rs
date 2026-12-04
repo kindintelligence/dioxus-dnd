@@ -380,6 +380,27 @@ fn sortable_list_drag_follows_its_item_when_a_row_above_is_removed() {
 }
 
 #[test]
+fn sortable_list_with_item_key_rebaselines_slots_when_a_row_above_is_removed() {
+    let fx = ReorderFixture::new(&["a", "b", "c"]);
+    let mut list = ReorderHarness::list(&fx);
+    // Pick up "c" (80..120) and drag over "b" (40..80), displacing "b".
+    list.press_item(2, mouse(50.0, 100.0, MouseStep::Down));
+    list.move_to(50.0, 50.0);
+    // Remove "a" mid-drag so "b" shifts to 0..40 and "c" shifts to 40..80.
+    fx.items.borrow_mut().remove(0);
+    list.rects[1].set(Rect::new(0.0, 0.0, 200.0, 40.0));
+    list.rects[2].set(Rect::new(0.0, 40.0, 200.0, 40.0));
+    list.rerender();
+    // Drop "c" on "b"'s new position (above its new midpoint 20, outside stale 40..120).
+    list.release_at(50.0, 15.0);
+    assert_eq!(
+        fx.items(),
+        ["c", "b"],
+        "dropping \"c\" on shifted \"b\" must commit after re-baselining slots"
+    );
+}
+
+#[test]
 fn sortable_list_overlay_never_shows_another_item_when_a_row_is_inserted_above() {
     let fx = ReorderFixture::new(&["a", "b", "c"]);
     let mut list = ReorderHarness::list(&fx);
@@ -546,6 +567,43 @@ fn sortable_list_reorders_from_the_keyboard_and_announces_each_step() {
         "dropping on the last row moves \"a\" below it"
     );
     assert_eq!(list.announcement(), "Dropped in item 3.");
+}
+
+#[test]
+fn sortable_grid_reorders_from_the_keyboard_in_insert_and_swap_modes() {
+    let insert_fx = ReorderFixture::new(&["a", "b", "c"]);
+    let mut insert_grid = ReorderHarness::grid(&insert_fx);
+    insert_grid.focus_item(0);
+    insert_grid.key_on(0, Key::Character(" ".into()));
+    assert!(
+        insert_grid.announcement().starts_with("Picked up item 1."),
+        "insert pickup: {:?}",
+        insert_grid.announcement()
+    );
+    insert_grid.key_on(0, Key::ArrowRight);
+    assert_eq!(insert_grid.announcement(), "Over item 2.");
+    insert_grid.key_on(0, Key::ArrowRight);
+    assert_eq!(insert_grid.announcement(), "Over item 3.");
+    insert_grid.key_on(0, Key::Enter);
+    assert_eq!(insert_fx.items(), ["b", "c", "a"]);
+    assert_eq!(insert_grid.announcement(), "Dropped in item 3.");
+
+    let swap_fx = ReorderFixture::new(&["a", "b", "c"]);
+    let mut swap_grid = ReorderHarness::swap_grid(&swap_fx);
+    swap_grid.focus_item(0);
+    swap_grid.key_on(0, Key::Character(" ".into()));
+    assert!(
+        swap_grid.announcement().starts_with("Picked up item 1."),
+        "swap pickup: {:?}",
+        swap_grid.announcement()
+    );
+    swap_grid.key_on(0, Key::ArrowRight);
+    assert_eq!(swap_grid.announcement(), "Over item 2.");
+    swap_grid.key_on(0, Key::ArrowRight);
+    assert_eq!(swap_grid.announcement(), "Over item 3.");
+    swap_grid.key_on(0, Key::Enter);
+    assert_eq!(swap_fx.items(), ["c", "b", "a"]);
+    assert_eq!(swap_grid.announcement(), "Dropped in item 3.");
 }
 
 #[test]

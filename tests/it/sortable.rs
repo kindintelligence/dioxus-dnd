@@ -1691,3 +1691,599 @@ fn sortable_group_multi_select_and_apply_group_reorder_by_moves_batch_across_kan
     assert_eq!(final_board[&TODO], vec![2]);
     assert_eq!(final_board[&DOING], vec![5, 1, 3, 4]);
 }
+
+#[test]
+fn a_live_preview_edge_drop_commits_where_released_without_a_render_between() {
+    const GROUP: SortableGroupId = SortableGroupId::new(1);
+
+    #[derive(Clone, Props)]
+    struct SceneProps {
+        order: Rc<RefCell<Vec<u32>>>,
+        reorders: Rc<RefCell<Vec<ReorderEvent<u32>>>>,
+    }
+    impl PartialEq for SceneProps {
+        fn eq(&self, other: &Self) -> bool {
+            Rc::ptr_eq(&self.order, &other.order) && Rc::ptr_eq(&self.reorders, &other.reorders)
+        }
+    }
+
+    fn app(props: SceneProps) -> Element {
+        let mut sel = use_selection::<u32>();
+        use_hook(move || {
+            sel.toggle(1);
+            sel.toggle(2);
+        });
+        let order = props.order.clone();
+        let reorders = props.reorders.clone();
+        rsx! {
+            SortableProvider::<u32> {
+                DragSimProbe::<SortablePayload<u32>> {}
+                SortableGroup::<u32> {
+                    id: GROUP,
+                    label: "edge-group",
+                    live_preview: true,
+                    selection: Some(sel),
+                    on_reorder: move |ev: ReorderEvent<u32>| {
+                        reorders.borrow_mut().push(ev.clone());
+                        apply_reorder(&mut order.borrow_mut(), &ev);
+                    },
+                    for (pos, id) in [1u32, 2, 3].into_iter().enumerate() {
+                        SortableItem::<u32> {
+                            key: "{id}",
+                            id,
+                            position: pos,
+                            label: format!("edge-item-{id}"),
+                            "item-{id}"
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let order = Rc::new(RefCell::new(vec![1u32, 2, 3]));
+    let reorders = Rc::new(RefCell::new(Vec::new()));
+    let mut dom = TestDom::new_with_props(
+        app,
+        SceneProps {
+            order: order.clone(),
+            reorders: reorders.clone(),
+        },
+    );
+    dom.rebuild_in_place();
+
+    let mut sim = drag_sim::<SortablePayload<u32>>();
+    sim.place_by_label(dom.vdom(), "edge-group", Rect::new(0.0, 0.0, 200.0, 150.0));
+    sim.place_by_label(dom.vdom(), "edge-item-1", Rect::new(0.0, 0.0, 200.0, 40.0));
+    sim.place_by_label(dom.vdom(), "edge-item-2", Rect::new(0.0, 48.0, 200.0, 40.0));
+    sim.place_by_label(dom.vdom(), "edge-item-3", Rect::new(0.0, 96.0, 200.0, 40.0));
+
+    // Render with hover on item 2, then jump to item 3 and release with no render between.
+    sim.pick_up(dom.vdom(), SortablePayload::new(GROUP, 1, 0));
+    sim.move_to(dom.vdom(), Point::new(100.0, 80.0));
+    dom.rerender();
+    sim.move_to(dom.vdom(), Point::new(100.0, 130.0));
+    sim.release(dom.vdom());
+    assert_eq!(
+        *order.borrow(),
+        vec![2, 3, 1],
+        "release must commit After(3), not stale After(2)"
+    );
+
+    // Jump back onto the dragged item itself and release with no render between.
+    *order.borrow_mut() = vec![1, 2, 3];
+    reorders.borrow_mut().clear();
+    sim.pick_up(dom.vdom(), SortablePayload::new(GROUP, 1, 0));
+    sim.move_to(dom.vdom(), Point::new(100.0, 80.0));
+    dom.rerender();
+    sim.move_to(dom.vdom(), Point::new(100.0, 20.0));
+    sim.release(dom.vdom());
+    assert!(
+        reorders.borrow().is_empty(),
+        "dropping back on the dragged item with no render between must commit nothing: {:?}",
+        reorders.borrow()
+    );
+
+    // Jump onto a selected peer and release with no render between.
+    sim.pick_up(
+        dom.vdom(),
+        SortablePayload::new(GROUP, 1, 0).with_selected(vec![1, 2]),
+    );
+    sim.move_to(dom.vdom(), Point::new(100.0, 130.0));
+    dom.rerender();
+    sim.move_to(dom.vdom(), Point::new(100.0, 68.0));
+    sim.release(dom.vdom());
+    assert!(
+        reorders.borrow().is_empty(),
+        "dropping on a selected peer with no render between must commit nothing: {:?}",
+        reorders.borrow()
+    );
+}
+
+#[test]
+fn slot_targeting_horizontal_follows_provider_direction_ltr_and_rtl() {
+    const GROUP: SortableGroupId = SortableGroupId::new(2);
+
+    #[derive(Clone, Props)]
+    struct DirProps {
+        dir: Direction,
+        order: Rc<RefCell<Vec<u32>>>,
+    }
+    impl PartialEq for DirProps {
+        fn eq(&self, other: &Self) -> bool {
+            self.dir == other.dir && Rc::ptr_eq(&self.order, &other.order)
+        }
+    }
+
+    fn app(props: DirProps) -> Element {
+        let order = props.order.clone();
+        rsx! {
+            SortableProvider::<u32> {
+                dir: props.dir,
+                DragSimProbe::<SortablePayload<u32>> {}
+                SortableGroup::<u32> {
+                    id: GROUP,
+                    label: "rail",
+                    strategy: SortStrategy::LinearHorizontal,
+                    targeting: SortTargeting::Slot,
+                    live_preview: true,
+                    on_reorder: move |ev: ReorderEvent<u32>| {
+                        apply_reorder(&mut order.borrow_mut(), &ev);
+                    },
+                    for (pos, id) in [1u32, 2, 3].into_iter().enumerate() {
+                        SortableItem::<u32> {
+                            key: "{id}",
+                            id,
+                            position: pos,
+                            label: format!("tab-{id}"),
+                            "data-test-id": format!("tab-{id}"),
+                            "tab-{id}"
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Tabs 60, 120, 80 wide with 10px gaps.
+    let cases = [
+        (
+            Direction::Ltr,
+            [
+                Rect::new(0.0, 0.0, 60.0, 40.0),
+                Rect::new(70.0, 0.0, 120.0, 40.0),
+                Rect::new(200.0, 0.0, 80.0, 40.0),
+            ],
+            // before mid(130), past mid, into tab 3, turning back before mid, turning back past mid
+            (90.0, 150.0, 250.0, 170.0, 110.0),
+            -70.0,
+        ),
+        (
+            Direction::Rtl,
+            [
+                Rect::new(220.0, 0.0, 60.0, 40.0),
+                Rect::new(90.0, 0.0, 120.0, 40.0),
+                Rect::new(0.0, 0.0, 80.0, 40.0),
+            ],
+            // before mid(150), past mid, into tab 3, turning back before mid, turning back past mid
+            (190.0, 140.0, 20.0, 110.0, 160.0),
+            70.0,
+        ),
+    ];
+
+    for (dir, rects, (before_mid, past_mid, in_third, back_before, back_past), shift_x) in cases {
+        let order = Rc::new(RefCell::new(vec![1u32, 2, 3]));
+        let mut dom = TestDom::new_with_props(
+            app,
+            DirProps {
+                dir,
+                order: order.clone(),
+            },
+        );
+        dom.rebuild_in_place();
+
+        let mut sim = drag_sim::<SortablePayload<u32>>();
+        sim.place_by_label(dom.vdom(), "rail", Rect::new(0.0, 0.0, 280.0, 40.0));
+        for (ix, rect) in rects.into_iter().enumerate() {
+            sim.place_by_label(dom.vdom(), &format!("tab-{}", ix + 1), rect);
+        }
+
+        sim.pick_up(dom.vdom(), SortablePayload::new(GROUP, 1, 0));
+
+        // Entering tab 2 without crossing its midpoint adopts nothing.
+        sim.move_to(dom.vdom(), Point::new(before_mid, 20.0));
+        dom.rerender();
+        let html = dioxus_ssr::render(dom.vdom());
+        assert!(
+            !opening_tag_for(&html, r#"data-test-id="tab-2""#).contains("data-drop-target"),
+            "{dir:?}: tab 2 must not adopt before midpoint: {html}"
+        );
+
+        // Crossing tab 2's midpoint adopts it and shifts it by tab 1's signed pitch.
+        sim.move_to(dom.vdom(), Point::new(past_mid, 20.0));
+        dom.rerender();
+        let html = dioxus_ssr::render(dom.vdom());
+        let tab2 = opening_tag_for(&html, r#"data-test-id="tab-2""#);
+        assert!(
+            tab2.contains(r#"data-drop-target="true""#),
+            "{dir:?}: {tab2}"
+        );
+        assert_eq!(
+            inline_translation(tab2),
+            Some(Point::new(shift_x, 0.0)),
+            "{dir:?}: tab 2 must shift by {shift_x}: {tab2}"
+        );
+
+        // Moving into tab 3 adopts tab 3; turning back keeps tab 3 until crossing tab 2's midpoint.
+        sim.move_to(dom.vdom(), Point::new(in_third, 20.0));
+        dom.rerender();
+        sim.move_to(dom.vdom(), Point::new(back_before, 20.0));
+        dom.rerender();
+        let html = dioxus_ssr::render(dom.vdom());
+        assert!(
+            opening_tag_for(&html, r#"data-test-id="tab-3""#)
+                .contains(r#"data-drop-target="true""#),
+            "{dir:?}: turning back before midpoint must keep tab 3: {html}"
+        );
+
+        sim.move_to(dom.vdom(), Point::new(back_past, 20.0));
+        dom.rerender();
+        let html = dioxus_ssr::render(dom.vdom());
+        assert!(
+            opening_tag_for(&html, r#"data-test-id="tab-2""#)
+                .contains(r#"data-drop-target="true""#),
+            "{dir:?}: crossing midpoint on return must adopt tab 2: {html}"
+        );
+
+        sim.release(dom.vdom());
+        assert_eq!(*order.borrow(), vec![2, 1, 3], "{dir:?}");
+    }
+}
+
+#[test]
+fn cross_group_keyboard_drop_focuses_the_moved_card() {
+    const TODO: SortableGroupId = SortableGroupId::new(10);
+    const DONE: SortableGroupId = SortableGroupId::new(20);
+
+    #[derive(Clone, Props)]
+    struct BoardProps {
+        snapshot: Rc<RefCell<HashMap<SortableGroupId, Vec<u32>>>>,
+    }
+    impl PartialEq for BoardProps {
+        fn eq(&self, other: &Self) -> bool {
+            Rc::ptr_eq(&self.snapshot, &other.snapshot)
+        }
+    }
+
+    fn app(props: BoardProps) -> Element {
+        let mut board = use_signal(|| HashMap::from([(TODO, vec![1u32]), (DONE, vec![2u32])]));
+        let snapshot = props.snapshot.clone();
+        let on_reorder = use_callback(move |ev: ReorderEvent<u32>| {
+            apply_group_reorder(&mut board.write(), &ev);
+            *snapshot.borrow_mut() = board.peek().clone();
+        });
+        let todo_cards = board.read()[&TODO].clone();
+        let done_cards = board.read()[&DONE].clone();
+        rsx! {
+            SortableProvider::<u32> {
+                SortableGroup::<u32> {
+                    id: TODO,
+                    label: "Todo",
+                    "data-test-id": "todo-group",
+                    on_reorder,
+                    for (pos, id) in todo_cards.into_iter().enumerate() {
+                        SortableItem::<u32> {
+                            key: "{id}",
+                            id,
+                            position: pos,
+                            label: format!("Card {id}"),
+                            "data-test-id": format!("todo-card-{id}"),
+                            "Card {id}"
+                        }
+                    }
+                }
+                SortableGroup::<u32> {
+                    id: DONE,
+                    label: "Done",
+                    "data-test-id": "done-group",
+                    on_reorder,
+                    for (pos, id) in done_cards.into_iter().enumerate() {
+                        SortableItem::<u32> {
+                            key: "{id}",
+                            id,
+                            position: pos,
+                            label: format!("Card {id}"),
+                            "data-test-id": format!("done-card-{id}"),
+                            "Card {id}"
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let snapshot = Rc::new(RefCell::new(HashMap::new()));
+    let mut dom = TestDom::new_with_props(
+        app,
+        BoardProps {
+            snapshot: snapshot.clone(),
+        },
+    );
+    let mut ids = ElementIdTracker::default();
+    dom.rebuild(&mut ids);
+
+    let mount_rect = |dom: &mut TestDom, id: dioxus::core::ElementId, rect: Rect| {
+        let mounted = TestMounted::tracking(Rc::new(Cell::new(rect)), Rc::default());
+        let focused = mounted.focused.clone();
+        dispatch_mounted(dom, id, mounted);
+        focused
+    };
+    let todo_card = ids.id("todo-card-1");
+    mount_rect(
+        &mut dom,
+        ids.id("todo-group"),
+        Rect::new(0.0, 0.0, 120.0, 120.0),
+    );
+    mount_rect(&mut dom, todo_card, Rect::new(0.0, 0.0, 120.0, 40.0));
+    mount_rect(
+        &mut dom,
+        ids.id("done-group"),
+        Rect::new(200.0, 0.0, 120.0, 120.0),
+    );
+    mount_rect(
+        &mut dom,
+        ids.id("done-card-2"),
+        Rect::new(200.0, 0.0, 120.0, 40.0),
+    );
+    flush_dom(&mut dom, &mut ids);
+
+    // Space picks up Card 1 in Todo, ArrowDown steps Todo -> Done, Space drops it there.
+    dispatch_focus(&mut dom, todo_card);
+    dispatch_key(&mut dom, todo_card, Key::Character(" ".into()));
+    flush_dom(&mut dom, &mut ids);
+    dispatch_key(&mut dom, todo_card, Key::ArrowDown);
+    flush_dom(&mut dom, &mut ids);
+    dispatch_key(&mut dom, todo_card, Key::ArrowDown);
+    flush_dom(&mut dom, &mut ids);
+    dispatch_key(&mut dom, todo_card, Key::Character(" ".into()));
+    flush_dom(&mut dom, &mut ids);
+
+    assert!(snapshot.borrow()[&TODO].is_empty(), "Todo must be empty");
+    assert!(
+        snapshot.borrow()[&DONE].contains(&1),
+        "Card 1 must move into Done: {:?}",
+        snapshot.borrow()
+    );
+
+    let moved_card = ids.id("done-card-1");
+    let moved_focus = mount_rect(&mut dom, moved_card, Rect::new(200.0, 40.0, 120.0, 40.0));
+    flush_dom(&mut dom, &mut ids);
+
+    assert!(
+        moved_focus.get(),
+        "cross-group keyboard drop must restore focus to the moved card in Done"
+    );
+}
+
+#[test]
+fn sortable_live_region_forwards_as_tag() {
+    fn app() -> Element {
+        rsx! {
+            SortableProvider::<u32> {
+                SortableLiveRegion::<u32> { as_tag: ElementTag::Span }
+            }
+        }
+    }
+    let mut dom = TestDom::new(app);
+    dom.rebuild_in_place();
+    let html = dioxus_ssr::render(dom.vdom());
+    assert!(
+        html.contains("<span") && html.contains(r#"role="status""#) && !html.contains("<div"),
+        "SortableLiveRegion must forward as_tag: {html}"
+    );
+}
+
+#[test]
+fn slot_targeting_falls_back_to_edge_for_cross_group_drag() {
+    const SRC: SortableGroupId = SortableGroupId::new(1);
+    const DST: SortableGroupId = SortableGroupId::new(2);
+
+    #[derive(Clone, Props)]
+    struct BoardProps {
+        board: Rc<RefCell<HashMap<SortableGroupId, Vec<u32>>>>,
+    }
+    impl PartialEq for BoardProps {
+        fn eq(&self, other: &Self) -> bool {
+            Rc::ptr_eq(&self.board, &other.board)
+        }
+    }
+
+    fn app(props: BoardProps) -> Element {
+        let board = props.board.clone();
+        let src = board.borrow()[&SRC].clone();
+        let dst = board.borrow()[&DST].clone();
+        let on_reorder = use_callback(move |ev: ReorderEvent<u32>| {
+            apply_group_reorder(&mut board.borrow_mut(), &ev);
+        });
+        rsx! {
+            SortableProvider::<u32> {
+                DragSimProbe::<SortablePayload<u32>> {}
+                SortableGroup::<u32> {
+                    id: SRC,
+                    label: "src",
+                    on_reorder,
+                    for (pos, id) in src.into_iter().enumerate() {
+                        SortableItem::<u32> {
+                            key: "{id}",
+                            id,
+                            position: pos,
+                            label: format!("src-{id}"),
+                            "src-{id}"
+                        }
+                    }
+                }
+                SortableGroup::<u32> {
+                    id: DST,
+                    label: "dst",
+                    targeting: SortTargeting::Slot,
+                    on_reorder,
+                    for (pos, id) in dst.into_iter().enumerate() {
+                        SortableItem::<u32> {
+                            key: "{id}",
+                            id,
+                            position: pos,
+                            label: format!("dst-{id}"),
+                            "data-test-id": format!("dst-{id}"),
+                            "dst-{id}"
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let board = Rc::new(RefCell::new(HashMap::from([
+        (SRC, vec![10u32, 11]),
+        (DST, vec![1u32, 2]),
+    ])));
+    let mut dom = TestDom::new_with_props(
+        app,
+        BoardProps {
+            board: board.clone(),
+        },
+    );
+    dom.rebuild_in_place();
+
+    let mut sim = drag_sim::<SortablePayload<u32>>();
+    sim.place_by_label(dom.vdom(), "src", Rect::new(0.0, 0.0, 120.0, 120.0));
+    sim.place_by_label(dom.vdom(), "src-10", Rect::new(0.0, 0.0, 120.0, 40.0));
+    sim.place_by_label(dom.vdom(), "src-11", Rect::new(0.0, 40.0, 120.0, 40.0));
+    sim.place_by_label(dom.vdom(), "dst", Rect::new(200.0, 0.0, 120.0, 120.0));
+    sim.place_by_label(dom.vdom(), "dst-1", Rect::new(200.0, 0.0, 120.0, 40.0));
+    sim.place_by_label(dom.vdom(), "dst-2", Rect::new(200.0, 40.0, 120.0, 40.0));
+
+    // Top edge of dst-2 -> data-edge="top", lands Before(2).
+    sim.pick_up(dom.vdom(), SortablePayload::new(SRC, 10, 0));
+    sim.move_to(dom.vdom(), Point::new(260.0, 48.0));
+    dom.rerender();
+    let html = dioxus_ssr::render(dom.vdom());
+    let dst2 = opening_tag_for(&html, r#"data-test-id="dst-2""#);
+    assert!(dst2.contains(r#"data-edge="top""#), "{dst2}");
+    assert!(!dst2.contains("data-drop-target"), "{dst2}");
+    sim.release(dom.vdom());
+    assert_eq!(board.borrow()[&DST], vec![1, 10, 2]);
+
+    // Bottom edge of dst-2 -> data-edge="bottom", lands After(2).
+    sim.pick_up(dom.vdom(), SortablePayload::new(SRC, 11, 0));
+    sim.move_to(dom.vdom(), Point::new(260.0, 75.0));
+    dom.rerender();
+    let html = dioxus_ssr::render(dom.vdom());
+    let dst2 = opening_tag_for(&html, r#"data-test-id="dst-2""#);
+    assert!(dst2.contains(r#"data-edge="bottom""#), "{dst2}");
+    sim.release(dom.vdom());
+    assert_eq!(board.borrow()[&DST], vec![1, 10, 2, 11]);
+}
+
+#[test]
+fn sortable_item_handle_mode_omits_surface_touch_styles_and_drags_on_touch() {
+    fn app() -> Element {
+        rsx! {
+            SortableProvider::<u32> {
+                SortableGroup::<u32> {
+                    activation: Some(ActivationPolicy::handle(ActivationConstraint::default())),
+                    on_reorder: move |_| {},
+                    SortableItem::<u32> {
+                        id: 1u32,
+                        position: 0,
+                        touch: TouchSense::Auto,
+                        "data-test-id": "handle-item",
+                        SortableHandle { "data-test-id": "item-handle", "grip" }
+                        span { "body" }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut dom = TestDom::new(app);
+    let mut ids = ElementIdTracker::default();
+    dom.rebuild(&mut ids);
+    flush_dom(&mut dom, &mut ids);
+
+    let html = dioxus_ssr::render(dom.vdom());
+    let item_tag = opening_tag_for(&html, r#"data-test-id="handle-item""#);
+    assert!(
+        !item_tag.contains("touch-action") && !item_tag.contains("user-select"),
+        "handle-mode item surface must not emit touch-action or user-select: {item_tag}"
+    );
+
+    // Touching the handle and dragging vertically starts immediately with no hold timer.
+    let handle_id = ids.id("item-handle");
+    let item_id = ids.id("handle-item");
+    let touch = |y: f64| TestPointer {
+        pointer_id: 7,
+        client: Point::new(10.0, y),
+        pointer_type: "touch",
+        is_primary: true,
+        modifiers: Modifiers::empty(),
+        held: dioxus::html::input_data::MouseButtonSet::from(
+            dioxus::html::input_data::MouseButton::Primary,
+        ),
+        trigger: None,
+    };
+    dispatch_pointer(&mut dom, handle_id, "pointerdown", touch(20.0));
+    flush_dom(&mut dom, &mut ids);
+    dispatch_pointer(&mut dom, item_id, "pointermove", touch(36.0));
+    flush_dom(&mut dom, &mut ids);
+
+    let active_html = dioxus_ssr::render(dom.vdom());
+    let active_tag = opening_tag_for(&active_html, r#"data-test-id="handle-item""#);
+    assert!(
+        active_tag.contains(r#"data-dragging="true""#),
+        "touch on handle must start dragging immediately: {active_tag}"
+    );
+}
+
+#[test]
+fn sortable_collection_forwards_non_default_easing_to_item_transition() {
+    const GROUP: SortableGroupId = SortableGroupId::new(40);
+
+    fn app() -> Element {
+        rsx! {
+            SortableProvider::<u32> {
+                DragSimProbe::<SortablePayload<u32>> {}
+                SortableCollection::<u32> {
+                    id: GROUP,
+                    label: "col",
+                    items: vec![1u32, 2, 3],
+                    item_key: move |id: u32| id.to_string(),
+                    item_label: move |id: u32| format!("col-{id}"),
+                    live_preview: true,
+                    transition: Duration::from_millis(150),
+                    easing: Easing::CubicBezier(0.2, 0.0, 0.0, 1.0),
+                    render: move |id: u32| rsx! { span { "item-{id}" } },
+                    on_reorder: move |_| {},
+                }
+            }
+        }
+    }
+
+    let mut dom = TestDom::new(app);
+    dom.rebuild_in_place();
+
+    let mut sim = drag_sim::<SortablePayload<u32>>();
+    sim.place_by_label(dom.vdom(), "col", Rect::new(0.0, 0.0, 200.0, 140.0));
+    sim.place_by_label(dom.vdom(), "col-1", Rect::new(0.0, 0.0, 200.0, 40.0));
+    sim.place_by_label(dom.vdom(), "col-2", Rect::new(0.0, 44.0, 200.0, 40.0));
+    sim.place_by_label(dom.vdom(), "col-3", Rect::new(0.0, 88.0, 200.0, 40.0));
+
+    sim.pick_up(dom.vdom(), SortablePayload::new(GROUP, 1, 0));
+    sim.move_to(dom.vdom(), Point::new(100.0, 76.0));
+    dom.rerender();
+
+    let html = dioxus_ssr::render(dom.vdom());
+    assert!(
+        html.contains("transition: transform 150ms cubic-bezier(0.2, 0, 0, 1);"),
+        "SortableCollection must forward non-default easing to item transitions: {html}"
+    );
+}

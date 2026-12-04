@@ -340,3 +340,121 @@ fn selection_count_works_inside_sortable_provider_and_sortable_overlay() {
         sim.cancel(dom.vdom());
     }
 }
+
+#[test]
+fn slot_targeting_ignores_selected_peers_and_commits_nothing() {
+    const GROUP: SortableGroupId = SortableGroupId::new(1);
+
+    #[derive(Clone, Props)]
+    struct SceneProps {
+        reorders: Rc<RefCell<Vec<ReorderEvent<u32>>>>,
+        items: Rc<RefCell<Vec<u32>>>,
+    }
+    impl PartialEq for SceneProps {
+        fn eq(&self, other: &Self) -> bool {
+            Rc::ptr_eq(&self.reorders, &other.reorders) && Rc::ptr_eq(&self.items, &other.items)
+        }
+    }
+
+    fn app(props: SceneProps) -> Element {
+        let mut sel = use_selection::<u32>();
+        use_hook(move || {
+            sel.toggle(1);
+            sel.toggle(2);
+        });
+        let reorders = props.reorders.clone();
+        let items = props.items.clone();
+        rsx! {
+            SortableProvider::<u32> {
+                DragSimProbe::<SortablePayload<u32>> {}
+                SortableGroup::<u32> {
+                    id: GROUP,
+                    label: "slot-ms-group",
+                    targeting: SortTargeting::Slot,
+                    live_preview: true,
+                    selection: Some(sel),
+                    on_reorder: move |ev: ReorderEvent<u32>| {
+                        reorders.borrow_mut().push(ev.clone());
+                        apply_reorder(&mut items.borrow_mut(), &ev);
+                    },
+                    for (pos, id) in [1u32, 2, 3].into_iter().enumerate() {
+                        SortableItem::<u32> {
+                            key: "{id}",
+                            id,
+                            position: pos,
+                            label: format!("slot-ms-{id}"),
+                            "data-test-id": format!("slot-ms-{id}"),
+                            "item-{id}"
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let reorders = Rc::new(RefCell::new(Vec::new()));
+    let items = Rc::new(RefCell::new(vec![1u32, 2, 3]));
+    let mut dom = TestDom::new_with_props(
+        app,
+        SceneProps {
+            reorders: reorders.clone(),
+            items: items.clone(),
+        },
+    );
+    dom.rebuild_in_place();
+
+    let mut sim = drag_sim::<SortablePayload<u32>>();
+    sim.place_by_label(
+        dom.vdom(),
+        "slot-ms-group",
+        Rect::new(0.0, 0.0, 200.0, 150.0),
+    );
+    sim.place_by_label(dom.vdom(), "slot-ms-1", Rect::new(0.0, 0.0, 200.0, 40.0));
+    sim.place_by_label(dom.vdom(), "slot-ms-2", Rect::new(0.0, 50.0, 200.0, 40.0));
+    sim.place_by_label(dom.vdom(), "slot-ms-3", Rect::new(0.0, 100.0, 200.0, 40.0));
+
+    // Dragging 1 past selected peer 2's midpoint must neither mark 2 nor emit a reorder.
+    sim.pick_up(
+        dom.vdom(),
+        SortablePayload::new(GROUP, 1, 0).with_selected(vec![1, 2]),
+    );
+    sim.move_to(dom.vdom(), Point::new(100.0, 80.0));
+    dom.rerender();
+    let html = dioxus_ssr::render(dom.vdom());
+    assert!(
+        !opening_tag_for(&html, r#"data-test-id="slot-ms-2""#).contains("data-drop-target"),
+        "selected peer 2 must not carry data-drop-target: {html}"
+    );
+    // Entering 3 before its midpoint must not fall back to selected peer 2 either.
+    sim.move_to(dom.vdom(), Point::new(100.0, 110.0));
+    dom.rerender();
+    let html = dioxus_ssr::render(dom.vdom());
+    assert!(
+        !opening_tag_for(&html, r#"data-test-id="slot-ms-2""#).contains("data-drop-target"),
+        "pre-midpoint hover on 3 must not mark selected peer 2: {html}"
+    );
+    sim.move_to(dom.vdom(), Point::new(100.0, 80.0));
+    sim.release(dom.vdom());
+    assert!(
+        reorders.borrow().is_empty(),
+        "releasing on selected peer 2 must commit nothing: {:?}",
+        reorders.borrow()
+    );
+    assert_eq!(*items.borrow(), vec![1, 2, 3]);
+
+    // Dragging past unselected 3's midpoint marks 3 and moves the whole [1, 2] batch after it.
+    sim.pick_up(
+        dom.vdom(),
+        SortablePayload::new(GROUP, 1, 0).with_selected(vec![1, 2]),
+    );
+    sim.move_to(dom.vdom(), Point::new(100.0, 130.0));
+    dom.rerender();
+    let html = dioxus_ssr::render(dom.vdom());
+    assert!(
+        opening_tag_for(&html, r#"data-test-id="slot-ms-3""#)
+            .contains(r#"data-drop-target="true""#),
+        "unselected item 3 must carry data-drop-target: {html}"
+    );
+    sim.release(dom.vdom());
+    assert_eq!(*items.borrow(), vec![3, 1, 2]);
+}

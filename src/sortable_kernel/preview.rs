@@ -11,12 +11,12 @@ use dioxus::prelude::*;
 use crate::core::access::TryAccess;
 use crate::core::types::DragGeneration;
 use crate::core::{
-    ActivationPolicy, Axis, Direction, DndContext, DropQuery, Easing, JoinedWindow, Point, Rect,
-    SettleGeneration, ZoneId, ZoneRegistry,
+    ActivationPolicy, Axis, Direction, DndContext, DragMode, DropQuery, Easing, JoinedWindow,
+    Point, Rect, SettleGeneration, ZoneId, ZoneRegistry,
 };
 use crate::multiselect::Selection;
 
-use super::ops::project_offsets_fast;
+use super::ops::{batch, project_offsets_fast};
 use super::slots::{follow_offset, linear_offsets, slots_bounds, target_slot, SlotLayout};
 use super::types::{
     item_drop_placement, DropPlacement, DropTargetRecord, MountedItem, OrderedItem, Placement,
@@ -153,9 +153,20 @@ impl<K: SortableKey> LastDropTargetGroup<K> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum RemeasureState {
+    #[default]
+    Idle,
+    /// Clearing displaced preview offsets before measuring the new layout.
+    Resetting,
+    /// Waiting for `registry.refresh_rects_then` to finish.
+    Measuring,
+}
+
 struct LivePreviewCache<K> {
     drag_gen: Option<DragGeneration>,
     synced: bool,
+    remeasure: RemeasureState,
     mounted_rev: Revision,
     base_rects_rev: Revision,
     has_missing_base_rects: bool,
@@ -176,6 +187,7 @@ impl<K> LivePreviewCache<K> {
         Self {
             drag_gen: None,
             synced: false,
+            remeasure: RemeasureState::Idle,
             mounted_rev: Revision::default(),
             base_rects_rev: Revision::default(),
             has_missing_base_rects: false,
@@ -193,6 +205,7 @@ impl<K> LivePreviewCache<K> {
     fn clear(&mut self) {
         self.drag_gen = None;
         self.synced = false;
+        self.remeasure = RemeasureState::Idle;
         self.mounted_rev = Revision::default();
         self.base_rects_rev = Revision::default();
         self.has_missing_base_rects = false;
@@ -216,6 +229,7 @@ impl<K: SortableKey> LivePreviewCache<K> {
         current_group_origin: Option<Point>,
         current_mounted_rev: Revision,
         mounted_items: &CopyValue<HashMap<K, MountedItem>>,
+        applied_offsets: &CopyValue<HashMap<K, Point>>,
         registry: &ZoneRegistry<SortablePayload<K>>,
     ) -> Point {
         if self.drag_gen != current_gen {
@@ -232,27 +246,69 @@ impl<K: SortableKey> LivePreviewCache<K> {
         };
 
         if !self.synced || self.mounted_rev != current_mounted_rev {
-            self.ordered = ordered_items_from(mounted_items);
-            self.ordered_ids.clear();
-            self.ordered_ids.reserve(self.ordered.len());
-            self.zone_to_index.clear();
-            self.zone_to_index.reserve(self.ordered.len());
-            for (idx, item) in self.ordered.iter().enumerate() {
-                self.ordered_ids.push(item.key.clone());
-                self.zone_to_index.insert(item.zone, idx);
-            }
-            self.mounted_rev = current_mounted_rev;
-            self.synced = true;
-            self.last_placement = None;
-            self.slot_target = None;
-            self.has_missing_base_rects = self.fill_missing_base_rects(delta, registry);
-            self.rebuild_slots();
+            self.rebaseline(
+                delta,
+                current_mounted_rev,
+                mounted_items,
+                applied_offsets,
+                registry,
+            );
         } else if self.has_missing_base_rects {
-            self.has_missing_base_rects = self.fill_missing_base_rects(delta, registry);
+            self.has_missing_base_rects =
+                self.fill_missing_base_rects(delta, applied_offsets, registry);
             self.rebuild_slots();
         }
 
         delta
+    }
+
+    /// Rebuild `ordered` and re-baseline at-rest rects for all mounted rows,
+    /// dropping removed keys and stripping any preview offset each row carries.
+    fn rebaseline(
+        &mut self,
+        delta: Point,
+        current_mounted_rev: Revision,
+        mounted_items: &CopyValue<HashMap<K, MountedItem>>,
+        applied_offsets: &CopyValue<HashMap<K, Point>>,
+        registry: &ZoneRegistry<SortablePayload<K>>,
+    ) {
+        self.ordered = ordered_items_from(mounted_items);
+        self.ordered_ids.clear();
+        self.ordered_ids.reserve(self.ordered.len());
+        self.zone_to_index.clear();
+        self.zone_to_index.reserve(self.ordered.len());
+        for (idx, item) in self.ordered.iter().enumerate() {
+            self.ordered_ids.push(item.key.clone());
+            self.zone_to_index.insert(item.zone, idx);
+        }
+        self.mounted_rev = current_mounted_rev;
+        self.synced = true;
+        self.last_placement = None;
+        self.slot_target = None;
+
+        let offsets = applied_offsets.try_read().while_alive();
+        let mut next_rects = HashMap::with_capacity(self.ordered.len());
+        let mut still_missing = false;
+        for item in &self.ordered {
+            match registry.cached_rect(item.zone) {
+                Some(rect) if rect.is_finite() => {
+                    let applied = offsets
+                        .as_deref()
+                        .and_then(|map| map.get(&item.key).copied())
+                        .filter(|p| p.is_finite())
+                        .unwrap_or_default();
+                    let shift = Point::new(-(delta.x + applied.x), -(delta.y + applied.y));
+                    next_rects.insert(item.key.clone(), rect.translate(shift));
+                }
+                _ => {
+                    still_missing = true;
+                }
+            }
+        }
+        self.base_rects = next_rects;
+        self.base_rects_rev.bump();
+        self.has_missing_base_rects = still_missing;
+        self.rebuild_slots();
     }
 
     fn rebuild_slots(&mut self) {
@@ -273,17 +329,24 @@ impl<K: SortableKey> LivePreviewCache<K> {
     fn fill_missing_base_rects(
         &mut self,
         delta: Point,
+        applied_offsets: &CopyValue<HashMap<K, Point>>,
         registry: &ZoneRegistry<SortablePayload<K>>,
     ) -> bool {
-        let neg_delta = Point::new(-delta.x, -delta.y);
+        let offsets = applied_offsets.try_read().while_alive();
         let mut inserted = false;
         let mut still_missing = false;
         for item in &self.ordered {
             if !self.base_rects.contains_key(&item.key) {
                 match registry.cached_rect(item.zone) {
                     Some(rect) if rect.is_finite() => {
+                        let applied = offsets
+                            .as_deref()
+                            .and_then(|map| map.get(&item.key).copied())
+                            .filter(|p| p.is_finite())
+                            .unwrap_or_default();
+                        let shift = Point::new(-(delta.x + applied.x), -(delta.y + applied.y));
                         self.base_rects
-                            .insert(item.key.clone(), rect.translate(neg_delta));
+                            .insert(item.key.clone(), rect.translate(shift));
                         inserted = true;
                     }
                     _ => {
@@ -318,24 +381,20 @@ fn is_pointer_past_last_item(
     pointer: Point,
     last_rect: Rect,
     strategy: SortStrategy,
-    rtl: bool,
+    dir: Direction,
 ) -> bool {
     match strategy {
         SortStrategy::LinearVertical => pointer.y >= last_rect.y + last_rect.height,
-        SortStrategy::LinearHorizontal => {
-            if rtl {
-                pointer.x <= last_rect.x
-            } else {
-                pointer.x >= last_rect.x + last_rect.width
-            }
-        }
+        SortStrategy::LinearHorizontal => match dir {
+            Direction::Rtl => pointer.x <= last_rect.x,
+            Direction::Ltr => pointer.x >= last_rect.x + last_rect.width,
+        },
         SortStrategy::GridInsert | SortStrategy::GridSwap => {
             pointer.y >= last_rect.y + last_rect.height
                 || (pointer.y >= last_rect.y
-                    && if rtl {
-                        pointer.x <= last_rect.x
-                    } else {
-                        pointer.x >= last_rect.x + last_rect.width
+                    && match dir {
+                        Direction::Rtl => pointer.x <= last_rect.x,
+                        Direction::Ltr => pointer.x >= last_rect.x + last_rect.width,
                     })
         }
     }
@@ -353,12 +412,14 @@ pub(super) struct PreviewInputs<K: SortableKey> {
     pub(super) live_preview: Signal<bool>,
     pub(super) mounted_items: CopyValue<HashMap<K, MountedItem>>,
     pub(super) mounted_rev: CopyValue<Revision>,
+    pub(super) applied_offsets: CopyValue<HashMap<K, Point>>,
+    pub(super) rebaseline_rev: Signal<Revision>,
 }
 
-const fn slot_layout(strategy: SortStrategy) -> SlotLayout {
+const fn slot_layout(strategy: SortStrategy, dir: Direction) -> SlotLayout {
     match strategy {
-        SortStrategy::LinearVertical => SlotLayout::Linear(Axis::Vertical),
-        SortStrategy::LinearHorizontal => SlotLayout::Linear(Axis::Horizontal),
+        SortStrategy::LinearVertical => SlotLayout::Linear(Axis::Vertical, dir),
+        SortStrategy::LinearHorizontal => SlotLayout::Linear(Axis::Horizontal, dir),
         SortStrategy::GridInsert | SortStrategy::GridSwap => SlotLayout::Grid,
     }
 }
@@ -378,12 +439,14 @@ const fn slot_placement(strategy: SortStrategy, from: usize, to: usize) -> Place
 /// at pickup, read by both the preview memos and the drop. `Copy` handle.
 pub(super) struct PreviewTracker<K: SortableKey> {
     cache: CopyValue<LivePreviewCache<K>>,
+    group_id: SortableGroupId,
     zone: ZoneId,
     dnd: DndContext<SortablePayload<K>>,
     registry: ZoneRegistry<SortablePayload<K>>,
     strategy: Signal<SortStrategy>,
     mounted_items: CopyValue<HashMap<K, MountedItem>>,
     mounted_rev: CopyValue<Revision>,
+    applied_offsets: CopyValue<HashMap<K, Point>>,
 }
 
 impl<K: SortableKey> Copy for PreviewTracker<K> {}
@@ -407,8 +470,84 @@ impl<K: SortableKey> PreviewTracker<K> {
             current_group_origin,
             current_mounted_rev,
             &self.mounted_items,
+            &self.applied_offsets,
             &self.registry,
         ))
+    }
+
+    /// Pause preview offsets so displaced rows return to rest before re-measuring.
+    pub(super) fn begin_remeasure(&self) {
+        let mut cache = self.cache;
+        let Some(mut cache) = cache.try_write().while_alive() else {
+            return;
+        };
+        if !cache.synced {
+            return;
+        }
+        cache.remeasure = RemeasureState::Resetting;
+        cache.last_placement = None;
+        cache.slot_target = None;
+    }
+
+    /// Advance from `Resetting` to `Measuring` once the reset render has committed.
+    pub(super) fn start_measuring(&self) -> bool {
+        let mut cache = self.cache;
+        let Some(mut cache) = cache.try_write().while_alive() else {
+            return false;
+        };
+        if cache.remeasure == RemeasureState::Resetting {
+            cache.remeasure = RemeasureState::Measuring;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Re-baseline frozen slots from fresh measurements when rows change mid-drag.
+    pub(super) fn finish_remeasure(&self) {
+        let current_gen = self.dnd.drag_generation_peek();
+        let Some(current_mounted_rev) = self.mounted_rev.try_peek().while_alive().map(|r| *r)
+        else {
+            return;
+        };
+        let mut cache = self.cache;
+        let Some(mut cache) = cache.try_write().while_alive() else {
+            return;
+        };
+        if !cache.synced || cache.drag_gen != current_gen {
+            return;
+        }
+        cache.remeasure = RemeasureState::Idle;
+        let delta = self.scroll_since_pickup(&cache);
+        cache.rebaseline(
+            delta,
+            current_mounted_rev,
+            &self.mounted_items,
+            &self.applied_offsets,
+            &self.registry,
+        );
+    }
+
+    /// Re-baseline `cache` at drop time only when rows changed after its last sync.
+    fn sync_mounted_for_drop(&self, cache: &mut LivePreviewCache<K>) {
+        if !cache.synced {
+            return;
+        }
+        let Some(current_mounted_rev) = self.mounted_rev.try_peek().while_alive().map(|r| *r)
+        else {
+            return;
+        };
+        if cache.remeasure != RemeasureState::Idle || cache.mounted_rev != current_mounted_rev {
+            cache.remeasure = RemeasureState::Idle;
+            let delta = self.scroll_since_pickup(cache);
+            cache.rebaseline(
+                delta,
+                current_mounted_rev,
+                &self.mounted_items,
+                &self.applied_offsets,
+                &self.registry,
+            );
+        }
     }
 
     /// How far the group has moved since pickup, without re-syncing.
@@ -431,9 +570,14 @@ impl<K: SortableKey> PreviewTracker<K> {
 
     /// The slot the item dragged out of `from` takes for a pointer at
     /// `pointer` (client coordinates), remembered for the next move.
-    fn track_slot(&self, from: usize, pointer: Point) -> Option<Option<usize>> {
+    fn track_slot(
+        &self,
+        from: usize,
+        payload: &SortablePayload<K>,
+        pointer: Point,
+    ) -> Option<Option<usize>> {
         let delta = self.sync()?;
-        let layout = slot_layout(*self.strategy.peek());
+        let layout = slot_layout(*self.strategy.peek(), self.registry.direction());
         let mut cache = self.cache;
         let mut cache = cache.try_write().while_alive()?;
         let target = target_slot(
@@ -442,6 +586,13 @@ impl<K: SortableKey> PreviewTracker<K> {
             cache.slot_target,
             pointer - delta,
             layout,
+            |index| {
+                index == from
+                    || cache
+                        .ordered_ids
+                        .get(index)
+                        .is_some_and(|key| payload.carries(key))
+            },
         );
         cache.slot_target = target;
         Some(target)
@@ -453,28 +604,38 @@ impl<K: SortableKey> PreviewTracker<K> {
         let _ = self.sync();
     }
 
-    /// Where a pointer release at `client` puts `active` under slot
-    /// targeting; `None` commits nothing (released on its own slot or
-    /// outside the slots). Never re-syncs: the drag state is gone by drop
-    /// time, so that would lose the target the user saw.
-    pub(super) fn slot_drop(&self, active: &K, client: Point) -> Option<DropPlacement<K>> {
-        let delta = {
-            let cache = self.cache.try_read().while_alive()?;
-            self.scroll_since_pickup(&cache)
-        };
+    /// Where a pointer release at `client` puts `payload` under slot
+    /// targeting; `None` commits nothing (released on its own/selected slot
+    /// or outside the slots). Never re-syncs drag generation: the drag state
+    /// is gone by drop time, so that would lose the target the user saw.
+    pub(super) fn slot_drop(
+        &self,
+        payload: &SortablePayload<K>,
+        client: Point,
+    ) -> Option<DropPlacement<K>> {
         let strategy = *self.strategy.peek();
-        let cache = self.cache.try_read().while_alive()?;
+        let mut cache_handle = self.cache;
+        let mut cache = cache_handle.try_write().while_alive()?;
+        self.sync_mounted_for_drop(&mut cache);
+        let delta = self.scroll_since_pickup(&cache);
         let at = client - delta;
         if !slots_bounds(&cache.slots)?.contains(at) {
             return None;
         }
-        let from = cache.index_of(active)?;
+        let from = cache.index_of(&payload.item)?;
         let to = target_slot(
             &cache.slots,
             from,
             cache.slot_target,
             at,
-            slot_layout(strategy),
+            slot_layout(strategy, self.registry.direction()),
+            |index| {
+                index == from
+                    || cache
+                        .ordered_ids
+                        .get(index)
+                        .is_some_and(|key| payload.carries(key))
+            },
         )?;
         let target = cache.ordered_ids.get(to)?.clone();
         Some(DropPlacement::from_item(
@@ -483,22 +644,59 @@ impl<K: SortableKey> PreviewTracker<K> {
         ))
     }
 
-    /// The placement the preview last showed for this group's own drag.
-    pub(super) fn shown_drop(&self) -> Shown<K> {
-        let Some(cache) = self.cache.try_read().while_alive() else {
+    /// Where a pointer release at `client` puts `payload` under edge targeting,
+    /// judged against the group's frozen at-rest rects.
+    pub(super) fn edge_drop(
+        &self,
+        payload: &SortablePayload<K>,
+        client: Point,
+        mode: DragMode,
+    ) -> Shown<K> {
+        let mut cache_handle = self.cache;
+        let Some(mut cache) = cache_handle.try_write().while_alive() else {
             return Shown::Nothing;
         };
-        match cache.last_placement {
-            None => Shown::Nothing,
-            Some(CachedPlacement::Origin) => Shown::Origin,
-            Some(CachedPlacement::Append) => Shown::Move(DropPlacement::Append),
-            Some(CachedPlacement::Slot { index, placement }) => cache
-                .ordered_ids
-                .get(index)
-                .map_or(Shown::Nothing, |target| {
-                    Shown::Move(DropPlacement::from_item(target.clone(), placement))
-                }),
+        if !cache.synced {
+            return Shown::Nothing;
         }
+        self.sync_mounted_for_drop(&mut cache);
+        if cache.ordered.is_empty() {
+            return Shown::Nothing;
+        }
+        let delta = self.scroll_since_pickup(&cache);
+        let at = client - delta;
+        let strategy = *self.strategy.peek();
+        if let Some((item, rect)) = cache.ordered.iter().find_map(|item| {
+            let rect = cache.base_rects.get(&item.key).copied()?;
+            rect.contains(at).then_some((item, rect))
+        }) {
+            if item.key == payload.item || payload.carries(&item.key) {
+                return Shown::Origin;
+            }
+            let edge = strategy
+                .edges()
+                .map(|edges| crate::core::edge_of(at, rect, edges));
+            let placement = item_drop_placement(
+                strategy,
+                mode,
+                payload.group,
+                self.group_id,
+                payload.position,
+                item.position,
+                edge,
+            );
+            return Shown::Move(DropPlacement::from_item(item.key.clone(), placement));
+        }
+        if let Some(last_rect) = cache
+            .ordered
+            .last()
+            .and_then(|item| cache.base_rects.get(&item.key).copied())
+        {
+            if is_pointer_past_last_item(at, last_rect, strategy, self.registry.direction()) {
+                return Shown::Move(DropPlacement::Append);
+            }
+        }
+        Shown::Nothing
     }
 
     /// Translation that keeps the dragged `key` under the pointer, within the
@@ -563,17 +761,21 @@ pub(super) fn use_group_preview<K: SortableKey>(inputs: PreviewInputs<K>) -> Gro
         live_preview: live_preview_state,
         mounted_items,
         mounted_rev,
+        applied_offsets,
+        rebaseline_rev,
     } = inputs;
 
     let mut preview_cache = use_hook(|| CopyValue::new(LivePreviewCache::<K>::new()));
     let tracker = PreviewTracker {
         cache: preview_cache,
+        group_id,
         zone,
         dnd,
         registry,
         strategy: strategy_state,
         mounted_items,
         mounted_rev,
+        applied_offsets,
     };
 
     // Stage 1: resolve the hovered `CachedPlacement` in `O(1)` with zero clones.
@@ -587,6 +789,14 @@ pub(super) fn use_group_preview<K: SortableKey>(inputs: PreviewInputs<K>) -> Gro
             if let Some(mut cache) = preview_cache.try_write().while_alive() {
                 cache.clear();
             }
+            return None;
+        }
+        let _ = rebaseline_rev.read();
+        let remeasuring = preview_cache
+            .try_read()
+            .while_alive()
+            .is_some_and(|cache| cache.remeasure != RemeasureState::Idle);
+        if remeasuring {
             return None;
         }
         let active_meta = dnd.with_payload(|p| p.map(|p| (p.group, p.position)));
@@ -625,9 +835,16 @@ pub(super) fn use_group_preview<K: SortableKey>(inputs: PreviewInputs<K>) -> Gro
             };
             let target = if dnd.mode().is_pointer() {
                 let pointer = crate::core::hooks::zone_pointer(&dnd, joined);
-                tracker.track_slot(from, pointer)?
+                dnd.with_payload_peek(|p| p.and_then(|p| tracker.track_slot(from, p, pointer)))?
             } else {
-                over_index.filter(|&index| index != from)
+                over_index.filter(|&index| {
+                    index != from
+                        && preview_cache.try_read().while_alive().is_some_and(|cache| {
+                            cache.ordered_ids.get(index).is_some_and(|key| {
+                                dnd.with_payload_peek(|p| p.is_none_or(|p| !p.carries(key)))
+                            })
+                        })
+                })
             };
             match target {
                 Some(index) => CachedPlacement::Slot {
@@ -663,12 +880,9 @@ pub(super) fn use_group_preview<K: SortableKey>(inputs: PreviewInputs<K>) -> Gro
                     };
                     let is_tail = match last_rect {
                         None => true,
-                        Some(r) => is_pointer_past_last_item(
-                            pointer,
-                            r,
-                            strategy,
-                            registry.direction() == Direction::Rtl,
-                        ),
+                        Some(r) => {
+                            is_pointer_past_last_item(pointer, r, strategy, registry.direction())
+                        }
                     };
                     if is_tail {
                         CachedPlacement::Append
@@ -682,10 +896,7 @@ pub(super) fn use_group_preview<K: SortableKey>(inputs: PreviewInputs<K>) -> Gro
                     cache.zone_to_index.get(&over_zone).copied().map(|idx| {
                         let item = &cache.ordered[idx];
                         let is_dragged_or_selected = dnd.with_payload_peek(|p| {
-                            p.is_some_and(|p| {
-                                p.item == item.key
-                                    || (p.selected.len() > 1 && p.selected.contains(&item.key))
-                            })
+                            p.is_some_and(|p| p.item == item.key || p.carries(&item.key))
                         });
                         (idx, item.position, item.zone, is_dragged_or_selected)
                     })
@@ -780,12 +991,14 @@ pub(super) fn use_group_preview<K: SortableKey>(inputs: PreviewInputs<K>) -> Gro
                 return HashMap::new();
             }
             // Linear slot targeting shifts by measured pitch, not a uniform step.
-            if let (true, SlotLayout::Linear(axis), CachedPlacement::Slot { index, .. }) =
-                (linear_slots, slot_layout(strategy), key.placement)
-            {
-                if active.selected.len() <= 1 {
+            if let (true, SlotLayout::Linear(axis, dir), CachedPlacement::Slot { index, .. }) = (
+                linear_slots,
+                slot_layout(strategy, registry.direction()),
+                key.placement,
+            ) {
+                if !active.is_batch() {
                     if let Some(from) = cache.index_of(&active.item) {
-                        return linear_offsets(&cache.slots, from, index, axis)
+                        return linear_offsets(&cache.slots, from, index, axis, dir)
                             .into_iter()
                             .filter_map(|(slot, offset)| {
                                 Some((cache.ordered_ids.get(slot)?.clone(), offset))
@@ -877,16 +1090,17 @@ pub(super) fn compute_selected_batch_from_items<K: SortableKey>(
 pub(super) fn pointer_over_selected_peer<K: SortableKey>(
     mounted_items: &CopyValue<HashMap<K, MountedItem>>,
     registry: &ZoneRegistry<SortablePayload<K>>,
-    selected: &[K],
+    payload: &SortablePayload<K>,
     point: Point,
 ) -> bool {
-    if selected.len() <= 1 {
+    let carried = batch(&payload.item, &payload.selected);
+    if carried.len() <= 1 {
         return false;
     }
     let Some(map) = mounted_items.try_read().while_alive() else {
         return false;
     };
-    selected.iter().any(|key| {
+    carried.iter().any(|key| {
         map.get(key)
             .and_then(|item| registry.cached_rect(item.zone))
             .is_some_and(|rect| rect.contains(point))
@@ -912,6 +1126,7 @@ pub(super) struct GroupContext<K: SortableKey> {
     pub(super) preview: GroupPreview<K>,
     pub(super) mounted_items: CopyValue<HashMap<K, MountedItem>>,
     pub(super) mounted_rev: CopyValue<Revision>,
+    pub(super) applied_offsets: CopyValue<HashMap<K, Point>>,
     pub(super) batch_mounted_rev: CopyValue<Revision>,
     pub(super) positions_rev: Signal<Revision>,
 }

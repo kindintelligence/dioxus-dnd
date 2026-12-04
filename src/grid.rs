@@ -83,9 +83,8 @@ pub fn SortableGrid(
     /// `data-dragging` / `data-drop-target`.
     #[props(default)]
     item_class: Option<String>,
-    /// Stable render identity for each tile. Supply this whenever tiles own
-    /// hook state or focus and the backing collection can reorder; without
-    /// it, adding or removing tiles mid-drag ends the drag.
+    /// Stable render identity for each tile; without it, rows assume
+    /// `on_sort` applies the move and adding or removing tiles mid-drag ends it.
     #[props(default)]
     item_key: Option<Callback<usize, String>>,
     /// Semantic HTML tag for the grid container (defaults to [`ElementTag::Div`],

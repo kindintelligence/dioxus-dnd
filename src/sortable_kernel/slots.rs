@@ -1,21 +1,25 @@
 //! Slot geometry for [`SortTargeting::Slot`](super::SortTargeting::Slot):
 //! pure functions over the slots measured at pickup, not the displaced layout.
 
-use crate::core::{Axis, Point, Rect};
+use crate::core::{Axis, Direction, Point, Rect};
 
 /// How a group's slots are laid out, which decides how the pointer picks one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SlotLayout {
     /// One row or column: the pointer adopts a slot once it crosses the
     /// slot's midpoint in the direction it is travelling.
-    Linear(Axis),
+    Linear(Axis, Direction),
     /// Cells: the slot under the pointer.
     Grid,
 }
 
+const fn is_rtl_horizontal(axis: Axis, dir: Direction) -> bool {
+    matches!((axis, dir), (Axis::Horizontal, Direction::Rtl))
+}
+
 /// The slot the item dragged out of `from` takes with the pointer at `at`.
-/// `None` means back to `from`; a pointer outside every measured slot keeps
-/// `current`.
+/// `None` means back to `from` (or any slot matched by `is_own_slot`); a
+/// pointer outside every measured slot keeps `current`.
 #[must_use]
 pub(crate) fn target_slot(
     slots: &[Option<Rect>],
@@ -23,6 +27,7 @@ pub(crate) fn target_slot(
     current: Option<usize>,
     at: Point,
     layout: SlotLayout,
+    is_own_slot: impl Fn(usize) -> bool,
 ) -> Option<usize> {
     let Some((hit, rect)) = slots
         .iter()
@@ -32,8 +37,10 @@ pub(crate) fn target_slot(
         return current;
     };
     match layout {
-        SlotLayout::Grid => (hit != from).then_some(hit),
-        SlotLayout::Linear(axis) => linear_target(hit, rect, from, current, at, axis),
+        SlotLayout::Grid => (!is_own_slot(hit)).then_some(hit),
+        SlotLayout::Linear(axis, dir) => {
+            linear_target_with((hit, rect), from, current, at, axis, dir, is_own_slot)
+        }
     }
 }
 
@@ -47,16 +54,32 @@ pub(crate) fn linear_target(
     current: Option<usize>,
     at: Point,
     axis: Axis,
+    dir: Direction,
 ) -> Option<usize> {
-    if hit == from {
+    linear_target_with((hit, rect), from, current, at, axis, dir, |slot| {
+        slot == from
+    })
+}
+
+fn linear_target_with(
+    (hit, rect): (usize, Rect),
+    from: usize,
+    current: Option<usize>,
+    at: Point,
+    axis: Axis,
+    dir: Direction,
+    is_own_slot: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    if is_own_slot(hit) {
         return None;
     }
     if Some(hit) == current {
         return current;
     }
-    let (depth, size) = match axis {
-        Axis::Vertical => (at.y - rect.y, rect.height),
-        Axis::Horizontal => (at.x - rect.x, rect.width),
+    let (depth, size) = match (axis, dir) {
+        (Axis::Vertical, _) => (at.y - rect.y, rect.height),
+        (Axis::Horizontal, Direction::Ltr) => (at.x - rect.x, rect.width),
+        (Axis::Horizontal, Direction::Rtl) => ((rect.x + rect.width) - at.x, rect.width),
     };
     let origin = current.unwrap_or(from);
     let (past_midpoint, short) = if origin < hit {
@@ -67,7 +90,7 @@ pub(crate) fn linear_target(
     if past_midpoint {
         Some(hit)
     } else {
-        (short != from).then_some(short)
+        (!is_own_slot(short)).then_some(short)
     }
 }
 
@@ -104,9 +127,26 @@ const fn on_axis(axis: Axis, distance: f64) -> Point {
 /// Distance from slot `index` to the next slot along `axis`: its size plus
 /// the gap after it (the gap before it for the last slot).
 #[must_use]
-pub(crate) fn slot_pitch(slots: &[Option<Rect>], index: usize, axis: Axis) -> Option<f64> {
+pub(crate) fn slot_pitch(
+    slots: &[Option<Rect>],
+    index: usize,
+    axis: Axis,
+    dir: Direction,
+) -> Option<f64> {
     let at = |i: usize| slots.get(i).copied().flatten();
     let (start, size) = along(axis, at(index)?);
+    if is_rtl_horizontal(axis, dir) {
+        let leading = start + size;
+        if let Some(next) = at(index + 1) {
+            let (next_start, next_size) = along(axis, next);
+            return Some(leading - (next_start + next_size));
+        }
+        if let Some(prev) = index.checked_sub(1).and_then(at) {
+            let (prev_start, _) = along(axis, prev);
+            return Some(size + (prev_start - leading).max(0.0));
+        }
+        return Some(size);
+    }
     if let Some(next) = at(index + 1) {
         return Some(along(axis, next).0 - start);
     }
@@ -125,10 +165,11 @@ pub(crate) fn linear_offsets(
     from: usize,
     to: usize,
     axis: Axis,
+    dir: Direction,
 ) -> Vec<(usize, Point)> {
     let at = |i: usize| slots.get(i).copied().flatten();
     let (Some(source), Some(target), Some(pitch)) =
-        (at(from), at(to), slot_pitch(slots, from, axis))
+        (at(from), at(to), slot_pitch(slots, from, axis, dir))
     else {
         return Vec::new();
     };
@@ -137,14 +178,20 @@ pub(crate) fn linear_offsets(
     }
     let (source_start, source_size) = along(axis, source);
     let (target_start, target_size) = along(axis, target);
-    let (between, shift, landing) = if from < to {
-        (
+    let rtl = is_rtl_horizontal(axis, dir);
+    let (between, shift, landing) = match (from < to, rtl) {
+        (true, false) => (
             from + 1..=to,
             -pitch,
             target_start + target_size - source_size,
-        )
-    } else {
-        (to..=from - 1, pitch, target_start)
+        ),
+        (true, true) => (from + 1..=to, pitch, target_start),
+        (false, false) => (to..=from - 1, pitch, target_start),
+        (false, true) => (
+            to..=from - 1,
+            -pitch,
+            target_start + target_size - source_size,
+        ),
     };
     let mut offsets: Vec<(usize, Point)> = between
         .filter(|&index| at(index).is_some())
@@ -214,7 +261,8 @@ mod tests {
             from,
             current,
             Point::new(50.0, y),
-            SlotLayout::Linear(Axis::Vertical),
+            SlotLayout::Linear(Axis::Vertical, Direction::Ltr),
+            |slot| slot == from,
         )
     }
 
@@ -246,7 +294,8 @@ mod tests {
                 0,
                 Some(2),
                 Point::new(500.0, 500.0),
-                SlotLayout::Grid
+                SlotLayout::Grid,
+                |slot| slot == 0,
             ),
             Some(2)
         );
@@ -255,7 +304,16 @@ mod tests {
     #[test]
     fn a_grid_takes_the_cell_under_the_pointer_whichever_half() {
         let cells = [0.0, 50.0, 100.0].map(|x| Some(Rect::new(x, 0.0, 50.0, 50.0)));
-        let at = |x: f64| target_slot(&cells, 0, None, Point::new(x, 25.0), SlotLayout::Grid);
+        let at = |x: f64| {
+            target_slot(
+                &cells,
+                0,
+                None,
+                Point::new(x, 25.0),
+                SlotLayout::Grid,
+                |slot| slot == 0,
+            )
+        };
         assert_eq!(at(105.0), Some(2));
         assert_eq!(at(145.0), Some(2));
         assert_eq!(at(10.0), None, "the home cell clears the target");
@@ -265,7 +323,14 @@ mod tests {
     fn unmeasured_slots_are_never_hit() {
         let slots = [Some(Rect::new(0.0, 0.0, 10.0, 10.0)), None];
         assert_eq!(
-            target_slot(&slots, 0, Some(1), Point::new(5.0, 20.0), SlotLayout::Grid),
+            target_slot(
+                &slots,
+                0,
+                Some(1),
+                Point::new(5.0, 20.0),
+                SlotLayout::Grid,
+                |slot| slot == 0,
+            ),
             Some(1)
         );
     }
@@ -284,11 +349,20 @@ mod tests {
         let rows: Vec<_> = (0..3)
             .map(|i| Some(Rect::new(0.0, f64::from(i) * 46.0, 200.0, 42.0)))
             .collect();
-        assert_eq!(slot_pitch(&rows, 0, Axis::Vertical), Some(46.0));
-        assert_eq!(slot_pitch(&rows, 2, Axis::Vertical), Some(46.0));
+        assert_eq!(
+            slot_pitch(&rows, 0, Axis::Vertical, Direction::Ltr),
+            Some(46.0)
+        );
+        assert_eq!(
+            slot_pitch(&rows, 2, Axis::Vertical, Direction::Ltr),
+            Some(46.0)
+        );
         let single = [Some(Rect::new(0.0, 0.0, 200.0, 42.0))];
-        assert_eq!(slot_pitch(&single, 0, Axis::Vertical), Some(42.0));
-        assert_eq!(slot_pitch(&single, 9, Axis::Vertical), None);
+        assert_eq!(
+            slot_pitch(&single, 0, Axis::Vertical, Direction::Ltr),
+            Some(42.0)
+        );
+        assert_eq!(slot_pitch(&single, 9, Axis::Vertical, Direction::Ltr), None);
     }
 
     #[test]
@@ -299,7 +373,7 @@ mod tests {
             Some(Rect::new(70.0, 0.0, 120.0, 40.0)),
             Some(Rect::new(200.0, 0.0, 80.0, 40.0)),
         ];
-        let offsets = linear_offsets(&tabs, 0, 2, Axis::Horizontal);
+        let offsets = linear_offsets(&tabs, 0, 2, Axis::Horizontal, Direction::Ltr);
         // After the move the order is 1, 2, 0: tab 1 starts at 0, tab 2 at
         // 130 and tab 0 ends where tab 2 ended (280).
         assert_eq!(
@@ -310,7 +384,7 @@ mod tests {
                 (0, Point::new(220.0, 0.0)),
             ]
         );
-        let back = linear_offsets(&tabs, 2, 0, Axis::Horizontal);
+        let back = linear_offsets(&tabs, 2, 0, Axis::Horizontal, Direction::Ltr);
         assert_eq!(
             back,
             vec![
@@ -319,7 +393,63 @@ mod tests {
                 (2, Point::new(-200.0, 0.0)),
             ]
         );
-        assert!(linear_offsets(&tabs, 1, 1, Axis::Horizontal).is_empty());
+        assert!(linear_offsets(&tabs, 1, 1, Axis::Horizontal, Direction::Ltr).is_empty());
+    }
+
+    #[test]
+    fn rtl_horizontal_slots_mirror_midpoint_pitch_and_offsets() {
+        // Tabs 60, 120 and 80 wide flowing right-to-left with 10px gaps.
+        let tabs = [
+            Some(Rect::new(220.0, 0.0, 60.0, 40.0)),
+            Some(Rect::new(90.0, 0.0, 120.0, 40.0)),
+            Some(Rect::new(0.0, 0.0, 80.0, 40.0)),
+        ];
+        let at = |from, current, x| {
+            target_slot(
+                &tabs,
+                from,
+                current,
+                Point::new(x, 20.0),
+                SlotLayout::Linear(Axis::Horizontal, Direction::Rtl),
+                |slot| slot == from,
+            )
+        };
+        // Tab 1 spans 90..210 (midpoint 150). Moving 0 -> 1 goes leftward.
+        assert_eq!(at(0, None, 190.0), None);
+        assert_eq!(at(0, None, 140.0), Some(1));
+        // Turning back from 2 -> 1 goes rightward past 150.
+        assert_eq!(at(0, Some(2), 110.0), Some(2));
+        assert_eq!(at(0, Some(2), 160.0), Some(1));
+
+        assert_eq!(
+            slot_pitch(&tabs, 0, Axis::Horizontal, Direction::Rtl),
+            Some(70.0)
+        );
+        assert_eq!(
+            slot_pitch(&tabs, 1, Axis::Horizontal, Direction::Rtl),
+            Some(130.0)
+        );
+        assert_eq!(
+            slot_pitch(&tabs, 2, Axis::Horizontal, Direction::Rtl),
+            Some(90.0)
+        );
+
+        assert_eq!(
+            linear_offsets(&tabs, 0, 2, Axis::Horizontal, Direction::Rtl),
+            vec![
+                (1, Point::new(70.0, 0.0)),
+                (2, Point::new(70.0, 0.0)),
+                (0, Point::new(-220.0, 0.0)),
+            ]
+        );
+        assert_eq!(
+            linear_offsets(&tabs, 2, 0, Axis::Horizontal, Direction::Rtl),
+            vec![
+                (0, Point::new(-90.0, 0.0)),
+                (1, Point::new(-90.0, 0.0)),
+                (2, Point::new(200.0, 0.0)),
+            ]
+        );
     }
 
     #[test]

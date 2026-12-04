@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use dioxus::prelude::*;
 
-use crate::core::{ElementTag, Point, Rect, TouchSense};
+use crate::core::{Direction, ElementTag, Point, Rect, TouchSense};
 use crate::indexed::{use_indexed_sortable, GapPreview, IndexedSortableProps};
 use crate::sortable_kernel::slots::linear_target;
 
@@ -266,7 +266,7 @@ pub fn pointer_target(
     else {
         return current;
     };
-    linear_target(ix, rect, from, current, at, axis)
+    linear_target(ix, rect, from, current, at, axis, Direction::Ltr)
 }
 
 /// Apply a [`SortEvent`] to a slice in place.
@@ -313,9 +313,8 @@ pub fn SortableList(
     /// (default), or a dedicated `[data-sort-handle]` grip.
     #[props(default)]
     handle: DragHandleMode,
-    /// Stable render identity for each item. Supply this whenever rows own
-    /// hook state or focus and the backing collection can reorder; without
-    /// it, adding or removing rows mid-drag ends the drag.
+    /// Stable render identity for each item; without it, rows assume
+    /// `on_sort` applies the move and adding or removing rows mid-drag ends it.
     #[props(default)]
     item_key: Option<Callback<usize, String>>,
     /// Semantic HTML tag for the list container (defaults to [`ElementTag::Div`],

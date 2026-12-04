@@ -32,7 +32,7 @@ define_auto_id! {
     }
 }
 
-/// Equal when both name the same item in the same group.
+/// Equal when both name the same item, regardless of group or position.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct SortablePayload<K> {
@@ -46,7 +46,7 @@ pub struct SortablePayload<K> {
 
 impl<K: PartialEq> PartialEq for SortablePayload<K> {
     fn eq(&self, other: &Self) -> bool {
-        self.group == other.group && self.item == other.item
+        self.item == other.item
     }
 }
 
@@ -90,6 +90,22 @@ impl<K> SortablePayload<K> {
             .into_iter()
             .cloned()
             .collect()
+    }
+
+    #[must_use]
+    pub(super) fn is_batch(&self) -> bool
+    where
+        K: PartialEq,
+    {
+        batch(&self.item, &self.selected).len() > 1
+    }
+
+    #[must_use]
+    pub(super) fn carries(&self, key: &K) -> bool
+    where
+        K: PartialEq,
+    {
+        batch(&self.item, &self.selected).contains(&key)
     }
 }
 
