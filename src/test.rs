@@ -1828,10 +1828,8 @@ mod tests {
         assert!(message.contains("failed to render"), "{message}");
         // The failure quotes the assertion's own text and where it fired,
         // not just Dioxus's "Encountered panic: Any { .. }".
-        assert!(
-            message.contains("panic: an assertion in a component body (at src/test.rs:"),
-            "{message}"
-        );
+        let quoted = format!("panic: an assertion in a component body (at {}:", file!());
+        assert!(message.contains(&quoted), "{message}");
     }
 
     #[test]
