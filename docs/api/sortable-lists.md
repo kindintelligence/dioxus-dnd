@@ -76,7 +76,7 @@ fn SortableBoard() -> Element {
 | `transition` | `Duration` | `Duration::from_millis(200)` | Transition duration for `live_preview` item shifts. |
 | `easing` | `Easing` (`into`) | `Easing::Ease` | Easing for `live_preview` item shifts. |
 | `targeting` | `SortTargeting` | `Edge` | How the pointer picks where a drag lands: `Edge` (before/after the hovered item by its nearer edge) or `Slot` (the slot under the pointer; see below). |
-| `source_preview` | `SourcePreview` | `Stay` | What the dragged item shows during a pointer drag in its own group: `Stay`, `Hide` (`opacity: 0` under a `SortableOverlay`), `Follow` (rides the pointer, raised, within the group), or `Slot` (glides into its landing slot; needs `live_preview`). |
+| `source_preview` | `SourcePreview` | `Stay` | What the dragged item shows during a pointer drag in its own group: `Stay`, `Hide` (`opacity: 0` under a `SortableOverlay`), `Follow` (rides the pointer, raised, within the group), or `Slot` (glides into its landing slot; turns on `live_preview`). |
 | `as_tag` | `ElementTag` | `Div` | Semantic HTML tag rendered for the group container (e.g. `ElementTag::Ul`, `ElementTag::Tbody`). |
 | `item_tag` | `ElementTag` | `Div` | Semantic HTML tag rendered for each item (`SortableCollection`; `SortableItem` uses `as_tag`). |
 

@@ -354,6 +354,52 @@ fn a_live_preview_drop_commits_the_order_the_preview_showed() {
     assert_eq!(ORDER.with_borrow(Clone::clone), [2, 1, 3]);
 }
 
+#[test]
+fn a_slot_source_preview_opens_its_slot_without_live_preview() {
+    const GROUP: SortableGroupId = SortableGroupId::new(1);
+
+    fn app() -> Element {
+        rsx! {
+            SortableProvider::<u32> {
+                DragSimProbe::<SortablePayload<u32>> {}
+                SortableGroup::<u32> {
+                    id: GROUP,
+                    label: "slot-group",
+                    source_preview: SourcePreview::Slot,
+                    on_reorder: move |_| {},
+                    for (pos, id) in [1u32, 2, 3].into_iter().enumerate() {
+                        SortableItem::<u32> {
+                            key: "{id}",
+                            id,
+                            position: pos,
+                            label: format!("slot-item-{id}"),
+                            "data-test-id": format!("slot-item-{id}"),
+                            "item-{id}"
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut dom = TestDom::new(app);
+    dom.rebuild_in_place();
+    let mut sim = drag_sim::<SortablePayload<u32>>();
+    sim.place_by_label(dom.vdom(), "slot-group", Rect::new(0.0, 0.0, 200.0, 140.0));
+    sim.place_by_label(dom.vdom(), "slot-item-1", Rect::new(0.0, 0.0, 200.0, 40.0));
+    sim.place_by_label(dom.vdom(), "slot-item-2", Rect::new(0.0, 48.0, 200.0, 40.0));
+    sim.place_by_label(dom.vdom(), "slot-item-3", Rect::new(0.0, 96.0, 200.0, 40.0));
+
+    sim.pick_up(dom.vdom(), SortablePayload::new(GROUP, 1, 0));
+    sim.move_to(dom.vdom(), Point::new(100.0, 80.0));
+    dom.rerender();
+    let html = dioxus_ssr::render(dom.vdom());
+    let source = opening_tag_for(&html, r#"data-test-id="slot-item-1""#);
+    let neighbour = opening_tag_for(&html, r#"data-test-id="slot-item-2""#);
+    assert_eq!(css_translate3d_y(source), Some(48.0), "{source}");
+    assert_eq!(css_translate3d_y(neighbour), Some(-48.0), "{neighbour}");
+}
+
 // --- SortableGroup live_preview survives mid-drag RectRefresh -------------
 
 #[test]

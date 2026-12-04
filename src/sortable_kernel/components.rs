@@ -489,7 +489,8 @@ fn SortableGroupInstance<K: SortableKey>(
     let accepts_state = use_synced_signal(accepts);
     let priority_state = use_synced_signal(priority);
     let selection_state = use_synced_signal(selection);
-    let live_preview_state = use_synced_signal(live_preview);
+    let live_preview_state =
+        use_synced_signal(live_preview || source_preview == SourcePreview::Slot);
     let transition_state = use_synced_signal(transition);
     let easing_state = use_synced_signal(easing);
     let targeting_state = use_synced_signal(targeting);
@@ -1166,9 +1167,6 @@ pub fn SortableItem<K: SortableKey>(
                     .map_or(SourceMotion::Stay, |offset| SourceMotion::Follow { offset })
             }
             SourcePreview::Slot => {
-                if !*group.live_preview.read() {
-                    return SourceMotion::Stay;
-                }
                 let offset = group
                     .preview
                     .offsets

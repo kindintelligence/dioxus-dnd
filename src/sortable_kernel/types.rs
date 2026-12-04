@@ -184,7 +184,7 @@ pub enum SourcePreview {
     /// for grids.
     Follow,
     /// Glides into the slot it would land in, raised above its siblings.
-    /// Needs `live_preview`, which projects that slot.
+    /// Turns on `live_preview`, which opens that slot.
     Slot,
 }
 
