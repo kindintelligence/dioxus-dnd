@@ -23,7 +23,6 @@ enum FlipPhase {
     Invert(Point),
 }
 
-/// Tracks the last observed `epoch` and whether any reorder bump has occurred.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EpochState {
     Initial(usize),
@@ -309,10 +308,9 @@ pub fn FlipItem(
                     {
                         return;
                     }
-                    // Subtract any active fallback Invert transform to recover
-                    // the un-transformed layout rect on rapid epoch bumps, while
-                    // passing the transformed visual rect so the active offset
-                    // is folded into the redirected delta.
+                    // The measured rect includes any active Invert transform: strip it
+                    // for the layout rect, but pass the raw rect as `visual` so the
+                    // redirect keeps the in-flight offset.
                     let active_invert = match phase.try_peek().while_alive().map(|p| *p) {
                         Some(FlipPhase::Invert(d)) => Some(d),
                         Some(FlipPhase::Rest) | None => None,

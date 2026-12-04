@@ -82,10 +82,8 @@ impl SnapGrid {
     }
 }
 
-/// Where a keyboard-driven canvas drop should place its pointer.
-///
-/// Pointer drops use their event geometry. This policy is only applied when
-/// the completed drop came from keyboard interaction.
+/// Where a keyboard-driven canvas drop places its pointer; pointer drops
+/// ignore it and use their event geometry.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub enum CanvasKeyboardPlacement {
@@ -467,7 +465,7 @@ mod tests {
 
         let mut dom = TestDom::new(app);
         dom.rebuild_in_place();
-        // Re-render to verify CanvasDropZoneInstance does not self-parent from its own ParentZone.
+        // Self-parenting would only show once a re-render reads the canvas's own `ParentZone`.
         dom.mark_dirty(ScopeId::APP);
         for _ in 0..3 {
             dom.process_events();

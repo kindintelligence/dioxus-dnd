@@ -603,8 +603,7 @@ fn outcome_query<T: Clone>(outcome: &DropOutcome<T>) -> DropQuery<T> {
     }
 }
 
-/// Renderer-neutral spring-loaded folder timer using a zero-size CSS animation
-/// sentinel; unmounting cancels any pending `animationend` automatically.
+/// Spring-loaded folder timer; unmounting it cancels a pending fire.
 #[component]
 fn ExpandTimer(delay: Duration, as_tag: ElementTag, on_fire: EventHandler<()>) -> Element {
     rsx! {
@@ -631,9 +630,8 @@ fn ExpandTimer(delay: Duration, as_tag: ElementTag, on_fire: EventHandler<()>) -
 pub fn TreeNodeTarget<T: DndPayload>(
     /// The node this row represents.
     node: NodeId,
-    /// Fallback row height in pixels, used for the before/into/after bands
-    /// before the row's DOM rect has been measured. Once mounted and measured,
-    /// the element's actual height is used automatically.
+    /// Row height in pixels for the before/into/after bands until the row's
+    /// DOM rect is measured.
     #[props(default = 28.0)]
     row_height: f64,
     /// Current nesting depth of this row (`0` for root rows). Paired with
@@ -798,8 +796,8 @@ pub fn TreeNodeTarget<T: DndPayload>(
             target_depth,
         })
     });
-    // Gate rejected check so idle, accepted, or unconditionally-accepting rows
-    // never subscribe to `rejected_over`, and isolate `false == false` via `Memo`.
+    // Only rows that can reject subscribe to `rejected_over`; the memo stops an
+    // unchanged `false` from re-rendering the row.
     let is_rejected = use_memo(move || {
         if !dnd.dragging() || is_over() {
             return false;
@@ -1200,7 +1198,6 @@ mod tests {
             "rejected band drop must leave the drag uncommitted"
         );
 
-        // Pointer outside the row rect (e.g. sticky recovery_radius) falls back to coarse acceptance.
         let outside_accepted = dom.in_runtime(|| {
             ctx.update_pointer(Point::new(50.0, 310.0));
             let query = crate::core::components::drop_query(&ctx, "card", DropEffect::Move);

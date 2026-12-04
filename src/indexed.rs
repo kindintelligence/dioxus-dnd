@@ -23,7 +23,6 @@ use crate::sortable_kernel::{
     SortableProvider, SourcePreview,
 };
 
-/// Easing of the row and tile slides.
 const SLIDE_EASING: Easing = Easing::CubicBezier(0.2, 0.0, 0.0, 1.0);
 /// Easing of the overlay's glide into its landing slot.
 const SETTLE_EASING: Easing = Easing::CubicBezier(0.22, 1.0, 0.36, 1.0);

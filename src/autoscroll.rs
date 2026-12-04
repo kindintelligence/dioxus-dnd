@@ -280,7 +280,8 @@ pub fn edge_delta(pos: Point, rect: Rect, threshold: f64, speed: f64, axis: Scro
     Point::new(dx, dy)
 }
 
-/// Convert a pixels-per-second velocity into one frame's movement.
+/// Convert a pixels-per-second velocity into one frame's movement, capping
+/// `elapsed` at 100 ms.
 #[must_use]
 pub fn frame_delta(velocity: Point, elapsed: Duration) -> Point {
     let elapsed = elapsed.as_secs_f64().clamp(0.0, 0.1);
@@ -513,8 +514,8 @@ pub fn AutoScroll(
         refresh.refresh_all();
     };
     let last_offset = use_signal(Point::default);
-    // Coalesce async scroll-offset reads to one in-flight round-trip (re-arming
-    // once if another ping arrives mid-read; mirrors sortable's reanchor_rects).
+    // Coalesce async scroll-offset reads to one in-flight round-trip, re-arming
+    // once if another ping arrives mid-read.
     let sample_busy = use_signal(|| false);
     let sample_pending = use_signal(|| false);
 

@@ -136,7 +136,7 @@ pub struct SortEvent {
 }
 
 impl SortEvent {
-    /// "Move the item at `from` so it ends up at index `to`."
+    /// Move the item at `from` so it ends up at index `to`.
     #[must_use]
     pub const fn new(from: usize, to: usize) -> Self {
         Self { from, to }
@@ -613,7 +613,6 @@ mod tests {
         });
         assert_eq!(*events.borrow(), vec![SortEvent::new(0, 2)]);
 
-        // Updating `len` updates the registered CopyValue synchronously on re-render.
         len.set(5);
         dom.mark_dirty(ScopeId::APP);
         dom.process_events();
@@ -628,7 +627,6 @@ mod tests {
             vec![SortEvent::new(0, 2), SortEvent::new(4, 1)]
         );
 
-        // Unmounting SortableList unregisters it from SortSimRegistry.
         mounted.set(false);
         dom.mark_dirty(ScopeId::APP);
         dom.process_events();

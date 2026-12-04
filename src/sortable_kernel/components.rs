@@ -385,7 +385,7 @@ pub fn SortableProvider<K: SortableKey>(
     #[props(default)]
     on_event: Option<EventHandler<DndEvent<SortablePayload<K>>>>,
     /// Mount a screen-reader [`SortableLiveRegion`] automatically inside this provider.
-    /// Defaults to `false` so existing apps with an explicit live region do not duplicate it.
+    /// Off by default so an app's own live region is not duplicated.
     #[props(default)]
     live_region: bool,
     children: Element,
@@ -1198,8 +1198,8 @@ pub fn SortableItem<K: SortableKey>(
     // must spend a handle's activation token the same way the draggable does.
     let activator = try_use_context::<ActivatorContext>();
 
-    // Isolate per-item displacement so crossing one slot boundary only re-renders
-    // the 1-2 items whose offset actually changed.
+    // Isolate per-item displacement so a target change re-renders only the
+    // items whose offset changed.
     let item_offset = use_memo(move || -> Option<Point> {
         if !*group.live_preview.read() || !dnd.dragging() {
             return None;

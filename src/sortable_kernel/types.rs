@@ -32,7 +32,7 @@ define_auto_id! {
     }
 }
 
-/// Equal when both name the same item in the same group.
+/// A sortable drag's payload; equal when both name the same item in the same group.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct SortablePayload<K> {

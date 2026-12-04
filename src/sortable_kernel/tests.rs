@@ -726,7 +726,7 @@ fn sortable_item_renders_single_element_carrying_all_state_attrs_and_preserves_p
     dom.rebuild_in_place();
     let html = dioxus_ssr::render(dom.vdom());
 
-    // 1 group div + 1 single div for item 1 + 1 nested DropZone div + 1 single div for item 2 = 4 divs total.
+    // The group, item 1, its nested DropZone and item 2.
     assert_eq!(
         html.matches("<div").count(),
         4,
@@ -1217,7 +1217,6 @@ fn sortable_overlay_live_region_provider_props_and_hooks_hide_payload_wrapper() 
     flush_effects(&mut dom);
 
     let html = dioxus_ssr::render(dom.vdom());
-    // Both `live_region: true` and explicit `SortableLiveRegion` mount `role="status"`.
     assert_eq!(
         html.matches(r#"role="status""#).count(),
         2,

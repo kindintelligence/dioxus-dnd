@@ -1,7 +1,5 @@
-//! 2D tile reorder: [`SortableGrid`] displays a flat `Vec` in `cols` columns
-//! and emits [`SortEvent`]s applied with [`crate::sortable::apply_sort`]
-//! (insert-and-reflow) or [`crate::sortable::apply_swap`] (swap). See
-//! [`crate::sortable`] for full sortable documentation.
+//! 2D tile reorder: [`SortableGrid`] shows a flat `Vec` in `cols` columns and emits
+//! [`SortEvent`]s for [`crate::sortable::apply_sort`] or [`crate::sortable::apply_swap`].
 
 use std::time::Duration;
 
@@ -309,7 +307,6 @@ mod tests {
         });
         assert_eq!(*events.borrow(), vec![SortEvent::new(1, 3)]);
 
-        // Updating `len` updates the registered CopyValue synchronously on re-render.
         len.set(6);
         dom.mark_dirty(ScopeId::APP);
         dom.process_events();
@@ -324,7 +321,6 @@ mod tests {
             vec![SortEvent::new(1, 3), SortEvent::new(5, 0)]
         );
 
-        // Unmounting SortableGrid unregisters it from SortSimRegistry.
         mounted.set(false);
         dom.mark_dirty(ScopeId::APP);
         dom.process_events();

@@ -775,8 +775,8 @@ pub(super) fn use_group_preview<K: SortableKey>(inputs: PreviewInputs<K>) -> Gro
         applied_offsets,
     };
 
-    // Stage 1: resolve the hovered `CachedPlacement` in `O(1)` with zero clones.
-    // Intra-slot pointer moves return the identical `Copy` key so Stage 2 never runs.
+    // Stage 1: resolve the hovered `CachedPlacement`. Pointer moves within one
+    // slot return an identical `Copy` key, so Stage 2 does not rerun.
     let projected_placement = use_memo(move || -> Option<ProjectedPlacementKey> {
         let targeting = *targeting_state.read();
         let tracks = *live_preview_state.read()

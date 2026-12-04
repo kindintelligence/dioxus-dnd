@@ -250,7 +250,6 @@ pub fn ExternalDragSource(
 /// [`crate::external::TypedDropZone`] or external apps.
 ///
 /// For same-app multi-window drags, prefer [`crate::core::DndWorld`].
-/// Serialization and `DataTransfer` write errors notify `on_error`.
 #[cfg(feature = "serde")]
 #[component]
 pub fn TypedDragSource<T: serde::Serialize + DndPayload>(

@@ -300,7 +300,7 @@ impl<K: DndPayload> Selection<K> {
     }
 
     /// Move a keyboard focus index and optionally extend selection from the
-    /// anchor. Returns the new index, clamped to the collection.
+    /// anchor. Returns the new index clamped to `ordered`, or `None` when it is empty.
     pub fn keyboard_range(
         &mut self,
         ordered: &[K],
@@ -562,9 +562,11 @@ pub fn SelectableDraggable<K: DndPayload>(
     })
 }
 
-/// A "N items" badge for the drag ghost. Render inside
-/// `DragOverlay::<Vec<K>>` or `SortableOverlay::<K>`; shows the number of
-/// items carried by the active drag.
+/// A "N items" badge for the drag ghost: the number of items the active drag
+/// carries. Render it inside `DragOverlay::<Vec<K>>` or `SortableOverlay::<K>`.
+///
+/// # Panics
+/// Outside a `DndProvider::<Vec<K>>` or `SortableProvider::<K>`.
 #[component]
 pub fn SelectionCount<K: DndPayload>(
     /// Internal marker; never set this.
