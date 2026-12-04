@@ -256,26 +256,38 @@ pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> Dragg
         }
     }));
 
-    let on_mounted_cb = use_callback(move |m: Rc<MountedData>| {
-        node.set(Some(m.clone()));
-        if !disabled && dnd.has_refocus_peek() {
-            let claimed = match payload_resolver {
-                Some(resolver) => {
-                    let resolved = resolver.call(());
-                    dnd.claim_refocus(&resolved)
-                }
-                None => dnd.claim_refocus(&mount_payload),
-            };
-            if claimed {
-                if uses_handle {
-                    activator_ctx.focus_or_defer();
-                } else {
-                    spawn(async move {
-                        let _ = m.set_focus(true).await;
-                    });
-                }
-            }
+    // A keyboard drop asks the dropped item to take focus back, wherever it
+    // rendered: a row that moved is not remounted.
+    let claim_refocus = use_callback(move |()| {
+        if disabled || !dnd.has_refocus_peek() {
+            return;
         }
+        let Some(mounted) = node.peek().clone() else {
+            return;
+        };
+        let claimed = match payload_resolver {
+            Some(resolver) => dnd.claim_refocus(&resolver.call(())),
+            None => dnd.claim_refocus(&mount_payload),
+        };
+        if !claimed {
+            return;
+        }
+        if uses_handle {
+            activator_ctx.focus_or_defer();
+        } else {
+            spawn(async move {
+                let _ = mounted.set_focus(true).await;
+            });
+        }
+    });
+    use_effect(move || {
+        if dnd.has_refocus() {
+            claim_refocus.call(());
+        }
+    });
+    let on_mounted_cb = use_callback(move |m: Rc<MountedData>| {
+        node.set(Some(m));
+        claim_refocus.call(());
     });
 
     let pointer = use_pointer_handlers(

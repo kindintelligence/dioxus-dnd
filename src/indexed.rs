@@ -19,6 +19,7 @@ use std::time::Duration;
 use dioxus::prelude::*;
 
 use crate::a11y::{use_reduced_motion_css, LiveRegion};
+use crate::core::access::TryAccess;
 use crate::core::components::TagContentModel;
 use crate::core::use_dnd_strings;
 use crate::core::{
@@ -53,27 +54,61 @@ const GRIP_STYLE: &str = "display: grid; place-items: center; appearance: none; 
 /// What a row's key says about it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum RowKey {
-    /// From `item_key`: names the item, so a drag follows it when rows are
-    /// added or removed.
+    /// From `item_key`.
     Item(Rc<str>),
-    /// No `item_key`: names a position among `len` rows. Any change in
-    /// length invalidates every key, which ends a drag in flight rather than
-    /// risk moving a different item.
-    Position { index: usize, len: usize },
+    /// No `item_key`: a row that follows the moves `on_sort` reports, until
+    /// the row count changes and every row gets a new id.
+    Row(u64),
 }
 
 impl RowKey {
-    /// The Dioxus key: the item key, or the position for positional rows.
-    fn render_key(&self) -> String {
+    /// The Dioxus key: the item key, or the index for rows without one.
+    fn render_key(&self, index: usize) -> String {
         match self {
             Self::Item(key) => key.to_string(),
-            Self::Position { index, .. } => index.to_string(),
+            Self::Row(_) => index.to_string(),
+        }
+    }
+}
+
+/// Ids for rows without `item_key`.
+#[derive(Default)]
+struct RowIds {
+    ids: Vec<u64>,
+    next: u64,
+}
+
+impl RowIds {
+    fn sync(&mut self, len: usize) -> &[u64] {
+        if self.ids.len() != len {
+            let first = self.next;
+            self.next += len as u64;
+            self.ids = (first..self.next).collect();
+        }
+        &self.ids
+    }
+
+    /// Follow a move the list reported.
+    fn apply(&mut self, sort: SortEvent, strategy: SortStrategy) {
+        let (from, to) = (sort.from, sort.to);
+        if from.max(to) >= self.ids.len() {
+            return;
+        }
+        if strategy == SortStrategy::GridSwap {
+            self.ids.swap(from, to);
+        } else {
+            let id = self.ids.remove(from);
+            self.ids.insert(to, id);
         }
     }
 }
 
 /// One key per row, unique (see [`unique_render_keys`]).
-pub(crate) fn row_keys(len: usize, item_key: Option<Callback<usize, String>>) -> Vec<RowKey> {
+fn row_keys(
+    len: usize,
+    item_key: Option<Callback<usize, String>>,
+    ids: &mut RowIds,
+) -> Vec<RowKey> {
     match item_key {
         Some(item_key) => unique_render_keys(
             (0..len).map(|ix| item_key.call(ix)).collect(),
@@ -82,9 +117,7 @@ pub(crate) fn row_keys(len: usize, item_key: Option<Callback<usize, String>>) ->
         .into_iter()
         .map(|key| RowKey::Item(key.into()))
         .collect(),
-        None => (0..len)
-            .map(|index| RowKey::Position { index, len })
-            .collect(),
+        None => ids.sync(len).iter().copied().map(RowKey::Row).collect(),
     }
 }
 
@@ -186,16 +219,22 @@ pub(crate) fn use_indexed_sortable(props: IndexedSortableProps) -> Element {
     // it lands where the container's content model allows.
     let motion_css = use_reduced_motion_css();
     let strings = use_dnd_strings();
-    let keys: Rc<[RowKey]> = row_keys(len, item_key).into();
+    let mut row_ids = use_hook(|| CopyValue::new(RowIds::default()));
+    let rerender = use_hook(dioxus::core::schedule_update);
+    let keys: Rc<[RowKey]> = row_keys(len, item_key, &mut row_ids.write()).into();
     // The rows as of the latest render, for callbacks that run between renders.
     let mut rows = use_hook(|| CopyValue::new(Rc::clone(&keys)));
     if *rows.peek() != keys {
         rows.set(Rc::clone(&keys));
     }
     let on_reorder = move |event: ReorderEvent<RowKey>| {
-        let sort = sort_event(&rows.peek(), &event);
-        if let Some(sort) = sort {
-            on_sort.call(sort);
+        let Some(sort) = sort_event(&rows.peek(), &event) else {
+            return;
+        };
+        on_sort.call(sort);
+        if let Some(mut ids) = row_ids.try_write().while_alive() {
+            ids.apply(sort, strategy);
+            rerender();
         }
     };
 
@@ -223,7 +262,7 @@ pub(crate) fn use_indexed_sortable(props: IndexedSortableProps) -> Element {
         };
         rsx! {
             SortableItem::<RowKey> {
-                key: "{key.render_key()}",
+                key: "{key.render_key(ix)}",
                 id: key.clone(),
                 position: ix,
                 label: (strings.row)(ix + 1),
@@ -448,13 +487,14 @@ mod tests {
     }
 
     #[test]
-    fn positional_keys_change_with_the_row_count() {
-        let three = row_keys(3, None);
-        let two = row_keys(2, None);
-        assert!(
-            three.iter().all(|key| !two.contains(key)),
-            "a positional row of a 3-row list must not match any row of a 2-row list"
-        );
-        assert_eq!(three[1].render_key(), "1");
+    fn rows_without_item_key_follow_reported_moves_until_the_count_changes() {
+        let mut ids = RowIds::default();
+        let before = ids.sync(3).to_vec();
+        ids.apply(SortEvent::new(0, 2), SortStrategy::LinearVertical);
+        assert_eq!(ids.sync(3), [before[1], before[2], before[0]]);
+        ids.apply(SortEvent::new(0, 2), SortStrategy::GridSwap);
+        assert_eq!(ids.sync(3), [before[0], before[2], before[1]]);
+        let after = ids.sync(2).to_vec();
+        assert!(after.iter().all(|id| !before.contains(id)));
     }
 }

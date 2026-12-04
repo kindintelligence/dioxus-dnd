@@ -513,6 +513,11 @@ impl<T: Clone + 'static> DndContext<T> {
         hit
     }
 
+    /// Whether a keyboard focus-restoration request is pending (subscribes).
+    pub(crate) fn has_refocus(&self) -> bool {
+        self.alive() && self.state.refocus().read().is_some()
+    }
+
     /// Whether a keyboard focus-restoration request is pending (non-reactive).
     #[must_use]
     pub(crate) fn has_refocus_peek(&self) -> bool {

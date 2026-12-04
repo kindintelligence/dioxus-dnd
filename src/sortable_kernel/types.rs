@@ -42,7 +42,8 @@ impl SortableGroupId {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Equal when both name the same item in the same group.
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct SortablePayload<K> {
     pub group: SortableGroupId,
@@ -52,6 +53,14 @@ pub struct SortablePayload<K> {
     /// Selected item keys dragged together as a batch (empty for single-item drags).
     pub selected: Vec<K>,
 }
+
+impl<K: PartialEq> PartialEq for SortablePayload<K> {
+    fn eq(&self, other: &Self) -> bool {
+        self.group == other.group && self.item == other.item
+    }
+}
+
+impl<K: Eq> Eq for SortablePayload<K> {}
 
 impl<K> SortablePayload<K> {
     #[must_use]

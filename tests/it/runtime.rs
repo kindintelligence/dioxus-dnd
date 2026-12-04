@@ -6284,6 +6284,7 @@ struct ReorderHarness {
     container: ElementId,
     items: Vec<ElementId>,
     rects: Vec<std::rc::Rc<Cell<Rect>>>,
+    focus: Vec<std::rc::Rc<Cell<bool>>>,
     /// The item each pointer pressed: a browser routes that pointer's later
     /// moves and release there (pointer capture), whatever is under it.
     captured: std::collections::HashMap<i32, ElementId>,
@@ -6324,12 +6325,11 @@ impl ReorderHarness {
             .iter()
             .map(|rect| std::rc::Rc::new(Cell::new(*rect)))
             .collect();
+        let mut focus = Vec::new();
         for (item, rect) in items.iter().zip(&rects) {
-            dispatch_mounted(
-                &mut dom,
-                *item,
-                TestMounted::tracking(rect.clone(), std::rc::Rc::default()),
-            );
+            let mounted = TestMounted::tracking(rect.clone(), std::rc::Rc::default());
+            focus.push(mounted.focused.clone());
+            dispatch_mounted(&mut dom, *item, mounted);
         }
         flush_dom(&mut dom, &mut ids);
         Self {
@@ -6338,8 +6338,16 @@ impl ReorderHarness {
             container,
             items,
             rects,
+            focus,
             captured: std::collections::HashMap::new(),
         }
+    }
+
+    /// The items (by mount order) that were given focus.
+    fn focused(&self) -> Vec<usize> {
+        (0..self.focus.len())
+            .filter(|&ix| self.focus[ix].get())
+            .collect()
     }
 
     /// Three 200x40 rows stacked from y = 0.
@@ -6722,6 +6730,40 @@ fn sortable_list_reorders_from_the_keyboard_and_announces_each_step() {
         "dropping on the last row moves \"a\" below it"
     );
     assert_eq!(list.announcement(), "Dropped in item 3.");
+}
+
+#[test]
+fn sortable_list_keyboard_drop_focuses_the_moved_row() {
+    // A keyed row moves its element; a positional row stays and shows "a".
+    for (fx, element) in [
+        (ReorderFixture::new(&["a", "b", "c"]), 0),
+        (ReorderFixture::new(&["a", "b", "c"]).without_item_key(), 2),
+    ] {
+        let mut list = ReorderHarness::list(&fx);
+        list.focus_item(0);
+        list.key_on(0, Key::Character(" ".into()));
+        list.key_on(0, Key::ArrowDown);
+        list.key_on(0, Key::ArrowDown);
+        list.key_on(0, Key::Enter);
+        list.rerender();
+        assert_eq!(fx.items(), ["b", "c", "a"]);
+        assert_eq!(list.focused(), [element], "keyed: {}", fx.keyed);
+    }
+}
+
+#[test]
+fn sortable_list_without_item_key_settles_the_overlay_as_the_dropped_row() {
+    let fx = ReorderFixture::new(&["a", "b", "c"]).without_item_key();
+    let mut list = ReorderHarness::list(&fx);
+    list.press_item(0, mouse(50.0, 20.0, MouseStep::Down));
+    list.move_to(50.0, 110.0);
+    list.release_at(50.0, 110.0);
+    assert_eq!(fx.items(), ["b", "c", "a"]);
+    fx.overlay_shown.borrow_mut().clear();
+    list.rerender();
+    let shown = fx.overlay_shown.borrow().clone();
+    assert!(!shown.is_empty(), "the overlay settles after the drop");
+    assert!(shown.iter().all(|item| *item == Some("a")), "{shown:?}");
 }
 
 #[test]

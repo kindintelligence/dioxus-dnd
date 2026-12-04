@@ -311,6 +311,8 @@ pub struct TestMounted {
     pub scroll: Option<Rc<Cell<Point>>>,
     /// Called with the read count on every `get_client_rect`.
     pub on_read: Option<Rc<dyn Fn(usize)>>,
+    /// Set by `set_focus(true)`.
+    pub focused: Rc<Cell<bool>>,
 }
 
 impl TestMounted {
@@ -326,6 +328,7 @@ impl TestMounted {
             reads,
             scroll: None,
             on_read: None,
+            focused: Rc::default(),
         }
     }
 
@@ -359,6 +362,11 @@ impl dioxus::html::RenderedElementBacking for TestMounted {
                 PixelsSize::new(rect.width, rect.height),
             ))
         })
+    }
+
+    fn set_focus(&self, focus: bool) -> Pin<Box<dyn Future<Output = MountedResult<()>>>> {
+        self.focused.set(focus);
+        Box::pin(async { Ok(()) })
     }
 
     fn get_scroll_offset(&self) -> Pin<Box<dyn Future<Output = MountedResult<PixelsVector2D>>>> {
