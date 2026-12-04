@@ -41,7 +41,7 @@ all-features = true
 # `#[component]` exposes generated `*Props` structs, while the supported
 # construction path is Dioxus RSX. Adding a defaulted component prop is a
 # compatible RSX extension and therefore requires a minor release, not a major
-# one. Hand-written constructible records stay guarded by tests/compatibility.rs.
+# one. Hand-written constructible records stay guarded by tests/it/compatibility.rs.
 [package.metadata.cargo-semver-checks.lints]
 constructible_struct_adds_field = { required-update = "minor" }
 
@@ -140,3 +140,6 @@ serde = { version = "1", features = ["derive"] }
 # dependency-free.
 dioxus-i18n = "0.7.0-alpha.1"
 unic-langid = { version = "0.9", features = ["macros"] }
+# The llms.txt parity tests read the prelude's `pub use` trees from
+# src/lib.rs; syn (already in the graph through the RSX macros) parses them.
+syn = { version = "2", default-features = false, features = ["full", "parsing"] }

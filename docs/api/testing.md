@@ -110,7 +110,7 @@ Behavior notes:
   hover; unresolved falls back to local registry). Foreign-window `release` resolves against the
   target window's `ReleasePolicy` (`collision`, `priority`, and `recovery_radius` in target-window
   CSS px). Share a `DndWorld` via `with_root_context` across per-window `VirtualDom`s, feed window
-  geometry, use `place_in`, and `rerender` each dom (see `tests/multiwindow.rs` and
+  geometry, use `place_in`, and `rerender` each dom (see `tests/it/multiwindow.rs` and
   [docs/api/multi-window.md](multi-window.md)).
 
 ## `SortSimProbe` and `SortSim`

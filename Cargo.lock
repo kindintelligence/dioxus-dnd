@@ -1023,6 +1023,7 @@ dependencies = [
  "objc2-app-kit",
  "serde",
  "serde_json",
+ "syn 2.0.118",
  "tokio",
  "tracing",
  "unic-langid",

@@ -4,8 +4,9 @@ Because the drag state machine runs over plain Rust signals, `dioxus_dnd::test` 
 pick-up, hover, and drop arcs headlessly inside a `VirtualDom` in microseconds - no browser needed.
 
 API reference: [api/testing.md](../api/testing.md).
-Working suites: `tests/runtime.rs` (single-window), `tests/multiwindow.rs` (cross-window), and
-`tests/browser/` (Playwright over `examples/regressions.rs`).
+Working suites: `tests/it/` (one integration binary: `runtime.rs` single-window,
+`multiwindow.rs` cross-window, and a module per feature), and `tests/browser/` (Playwright over
+`examples/regressions.rs`).
 
 ## The mental model
 
@@ -66,7 +67,7 @@ assert_eq!(sim.release(&dom), Some(FINISHED)); // runs on_drop; None if cancelle
   (add `dioxus-ssr = "=0.8.0-alpha.1"` as a dev-dependency).
 - **Cross-window tests:** Share a `DndWorld` via `with_root_context` across multiple `VirtualDom`s,
   feed window geometry, and register foreign rects with `sim.place_in(&dom, window_key, zone, rect)`
-  (see `tests/multiwindow.rs`).
+  (see `tests/it/multiwindow.rs`).
 - **What still needs a browser:** Pointer capture, auto-scroll, and live DOM re-measure are covered
   by Playwright (`npm ci && npm run test:web`), while `cargo test` covers app logic.
 
