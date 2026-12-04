@@ -277,6 +277,7 @@ mod tests {
         DragMode, DropEffect, GlobalPoint, Point, PointerKind, Rect, ScaleFactor, Size, ZoneId,
     };
     use crate::core::world::{use_dnd_world, DndWorld, ZoneLocation};
+    use crate::test::harness::TestDom;
 
     struct WarnCounter(Arc<AtomicUsize>);
 
@@ -339,10 +340,10 @@ mod tests {
 
         let slot = Rc::new(Cell::new(None));
         let mut dom_a =
-            VirtualDom::new_with_props(origin_window, WorldSlotProps { slot: slot.clone() });
+            TestDom::new_with_props(origin_window, WorldSlotProps { slot: slot.clone() });
         dom_a.rebuild_in_place();
         let world = slot.get().unwrap();
-        let mut dom_b = world.vdom(target_window);
+        let mut dom_b = TestDom::from(world.vdom(target_window));
         dom_b.rebuild_in_place();
 
         let (key_a, key_b) = dom_a.in_runtime(|| {
@@ -458,10 +459,10 @@ mod tests {
 
             let slot = Rc::new(Cell::new(None));
             let mut dom_a =
-                VirtualDom::new_with_props(origin_window, WorldSlotProps { slot: slot.clone() });
+                TestDom::new_with_props(origin_window, WorldSlotProps { slot: slot.clone() });
             dom_a.rebuild_in_place();
             let world = slot.get().unwrap();
-            let mut dom_b = world.vdom(unplaced_window);
+            let mut dom_b = TestDom::from(world.vdom(unplaced_window));
             dom_b.rebuild_in_place();
 
             dom_a.in_runtime(|| {
@@ -496,8 +497,7 @@ mod tests {
     #[test]
     fn update_modifiers_refreshed_reports_whether_hover_ran() {
         let slot = Rc::new(Cell::new(None));
-        let mut dom =
-            VirtualDom::new_with_props(origin_window, WorldSlotProps { slot: slot.clone() });
+        let mut dom = TestDom::new_with_props(origin_window, WorldSlotProps { slot: slot.clone() });
         dom.rebuild_in_place();
         let world = slot.get().unwrap();
 

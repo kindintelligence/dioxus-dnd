@@ -2,14 +2,15 @@
 
 Headless test driver for drag-and-drop in CI: `DragSimProbe` and `DragSim` drive pointer drags and
 keyboard drags through the production delivery path inside a `VirtualDom`, while `SortSimProbe` and
-`SortSim` drive `on_sort` callbacks on `SortableList` and `SortableGrid`.
+`SortSim` drive `on_sort` callbacks on `SortableList` and `SortableGrid`. `render_error` and
+`assert_rendered_cleanly` make a component that fails to render fail the test.
 
 Concept guide: [docs/concepts/testing.md](../concepts/testing.md).
 
 ```rust
 use dioxus::prelude::*;
 use dioxus_dnd::prelude::*;
-use dioxus_dnd::test::{drag_sim, rerender, DragSimProbe};
+use dioxus_dnd::test::{assert_rendered_cleanly, drag_sim, rerender, DragSimProbe};
 
 const SHELF: ZoneId = ZoneId::new(1);
 
@@ -31,6 +32,7 @@ fn test_app() -> Element {
 
 let mut dom = VirtualDom::new(test_app);
 dom.rebuild_in_place();
+assert_rendered_cleanly(&dom);
 let mut sim = drag_sim::<Card>();
 
 sim.place(&dom, SHELF, Rect::new(0.0, 100.0, 200.0, 80.0));
@@ -128,10 +130,45 @@ render wiring rather than internal pointer gestures or live-preview mechanics.
 | Function | Signature | What it does |
 |---|---|---|
 | `drag_sim` | `pub fn drag_sim<T: DndPayload>() -> DragSim<T>` | Returns the handle captured by the most recent `DragSimProbe<T>`. Panics if none mounted after `rebuild_in_place`. |
-| `rerender` | `pub fn rerender(dom: &mut VirtualDom)` | Flushes pending reactivity so markup assertions (`dioxus_ssr::render`) see simulated state. |
+| `rerender` | `pub fn rerender(dom: &mut VirtualDom)` | Flushes pending reactivity so markup assertions (`dioxus_ssr::render`) see simulated state, then `assert_rendered_cleanly`. |
+| `render_error` | `pub fn render_error(dom: &VirtualDom) -> Option<CapturedError>` | The error a component's render left at the root `ErrorBoundary` (a panic, or an `Err` it returned), if any. |
+| `assert_rendered_cleanly` | `pub fn assert_rendered_cleanly(dom: &VirtualDom)` | Panics when `render_error` holds an error. Call it after `rebuild_in_place` and after every render you trigger yourself. |
+| `capture_render_panics` | `pub fn capture_render_panics()` | Installs (once per process) a panic hook that records each panic's message and location, so `assert_rendered_cleanly` quotes them; `drag_sim`, `sort_sim`, `rerender` and the simulators call it for you. |
 | `simulate_drag` | `pub fn simulate_drag<T: DndPayload>(dom: &mut VirtualDom, payload: T, from: Option<ZoneId>, path: &[Point]) -> Option<ZoneId>` | Picks up `payload` (from `from`), moves through `path` (re-rendering between steps), and releases at the last point (or pickup point if `path` is empty). Requires a mounted `DragSimProbe<T>`. |
 | `sort_sim` | `pub fn sort_sim() -> SortSim` | Returns the handle captured by the most recently mounted `SortSimProbe`. Panics if none mounted. |
 | `simulate_sort` | `pub fn simulate_sort(dom: &mut VirtualDom, from: usize, to: usize) -> bool` | Shorthand for `sort_sim().sort(dom, from, to)`. |
+
+## Render errors
+
+Dioxus 0.8 catches a panic inside a component's render (an `assert!` in a component body included)
+and hands it, like an `Err` a component returns, to the nearest `ErrorBoundary`. Without one of
+your own that is the root boundary every `VirtualDom` wraps the app in: the subtree renders nothing,
+the panic message is printed, and the test carries on and passes. `render_error` reads that root
+boundary; `assert_rendered_cleanly` fails the test when it holds an error. `rerender`,
+`simulate_drag`, `SortSim::sort`, `SortSim::sort_at` and `simulate_sort` check after every render
+they run, so only renders you trigger yourself (`rebuild_in_place`, `render_immediate`, an event you
+dispatch) need an explicit call.
+
+Dioxus keeps only "Encountered panic" in the error it renders, so the failure quotes the panic's own
+message and `file:line:column` from a panic hook that `capture_render_panics` installs. The test
+helpers install it for you; in a test that builds its `VirtualDom` before calling any of them, call
+`capture_render_panics()` first. The failure reads, for example:
+
+```text
+dioxus-dnd test: a component failed to render, and Dioxus caught it in the root ErrorBoundary, so the test would otherwise have passed.
+  error: Encountered panic: Any { .. }
+  panic: <the component's panic message> (at src/board.rs:42:9)
+```
+
+| Failure | Where it shows |
+|---|---|
+| Panic or `Err` in a component body, at any depth | `render_error` / `assert_rendered_cleanly` |
+| `Err` returned by an event handler | `render_error` / `assert_rendered_cleanly` |
+| Error your own `ErrorBoundary` handled | Nowhere: your boundary renders its fallback |
+| Panic in an event handler, effect or spawned task | Not caught: it unwinds out of the `VirtualDom` call that ran it and fails the test |
+
+A caught panic's own message and location are printed by the panic hook, above the failure
+`assert_rendered_cleanly` reports.
 
 ## Where the rest lives
 

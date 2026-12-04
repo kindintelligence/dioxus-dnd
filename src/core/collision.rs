@@ -704,6 +704,7 @@ mod tests {
     use dioxus::prelude::*;
 
     use super::*;
+    use crate::test::harness::TestDom;
 
     fn request(point: Point) -> CollisionRequest<()> {
         CollisionRequest {
@@ -824,7 +825,7 @@ mod tests {
 
     #[test]
     fn custom_results_are_sorted_by_score_then_registration_order() {
-        let mut dom = VirtualDom::new(custom_ranking_probe);
+        let mut dom = TestDom::new(custom_ranking_probe);
         dom.rebuild_in_place();
     }
 

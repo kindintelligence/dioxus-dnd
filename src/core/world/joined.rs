@@ -339,10 +339,11 @@ mod tests {
     use crate::core::hooks::{use_dnd_provider, SettleFlag};
     use crate::core::registry::ZoneRegistry;
     use crate::core::types::{DragMode, DropEffect, Rect, ScaleFactor, Size};
+    use crate::test::harness::TestDom;
 
     #[test]
     fn present_overlay_with_scaling_anchors_scaled_and_unscaled_ghosts_across_mixed_dpi() {
-        let mut dom = VirtualDom::new(|| {
+        let mut dom = TestDom::new(|| {
             let world = use_hook(DndWorld::<String>::new);
             use_dnd_provider::<String>();
             let settle = use_context::<SettleFlag<String>>();

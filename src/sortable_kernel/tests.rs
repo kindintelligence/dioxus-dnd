@@ -17,32 +17,22 @@ use crate::core::{
     EdgeSet, ElementTag, Point, Rect, SettleConfig, SettleGeneration, TouchSense, ZoneId,
 };
 use crate::multiselect::Selection;
+use crate::test::harness::TestDom;
 
 #[cfg(test)]
 mod harness {
-    use dioxus::prelude::VirtualDom;
+    use crate::test::harness::TestDom;
 
-    pub(super) fn flush_effects(dom: &mut VirtualDom) {
+    pub(super) fn flush_effects(dom: &mut TestDom) {
         for _ in 0..3 {
             dom.process_events();
             dom.render_immediate(&mut dioxus::core::NoOpMutations);
         }
     }
-
-    pub(super) fn capture_panic(f: impl FnOnce()) -> String {
-        let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
-            .expect_err("expected call to panic");
-        if let Some(msg) = err.downcast_ref::<String>() {
-            msg.clone()
-        } else if let Some(msg) = err.downcast_ref::<&'static str>() {
-            (*msg).to_string()
-        } else {
-            panic!("unexpected non-string panic payload");
-        }
-    }
 }
 
-use harness::{capture_panic, flush_effects};
+use crate::test::harness::expect_panic;
+use harness::flush_effects;
 
 #[test]
 fn render_keys_come_directly_from_item_identity() {
@@ -357,9 +347,9 @@ fn sortable_item_accepts_same_item_id_from_another_group_and_protects_attrs() {
         }
     }
 
-    let mut dom = VirtualDom::new(app);
+    let mut dom = TestDom::new(app);
     dom.rebuild_in_place();
-    let html = dioxus_ssr::render(&dom);
+    let html = dioxus_ssr::render(dom.vdom());
     assert!(
         !html.contains(r#"data-sortable-group="fake""#),
         "caller must not overwrite data-sortable-group: {html}"
@@ -623,7 +613,7 @@ fn sortable_group_accepts_gates_both_group_and_items() {
         }
     }
 
-    let mut dom = VirtualDom::new(app);
+    let mut dom = TestDom::new(app);
     dom.rebuild_in_place();
     let reg = REG.with_borrow(|slot| slot.expect("registry mounted"));
 
@@ -727,9 +717,9 @@ fn sortable_item_renders_single_element_carrying_all_state_attrs_and_preserves_p
         }
     }
 
-    let mut dom = VirtualDom::new(app);
+    let mut dom = TestDom::new(app);
     dom.rebuild_in_place();
-    let html = dioxus_ssr::render(&dom);
+    let html = dioxus_ssr::render(dom.vdom());
 
     // 1 group div + 1 single div for item 1 + 1 nested DropZone div + 1 single div for item 2 = 4 divs total.
     assert_eq!(
@@ -773,7 +763,7 @@ fn sortable_item_renders_single_element_carrying_all_state_attrs_and_preserves_p
         update_drag_hover(reg, &mut dnd, None, Point::new(50.0, 5.0), DropEffect::Move);
     });
     flush_effects(&mut dom);
-    let over_html = dioxus_ssr::render(&dom);
+    let over_html = dioxus_ssr::render(dom.vdom());
     let item1_open_tag = over_html
         .split("<div ")
         .find(|s| s.contains(r#"class="card-item""#))
@@ -806,7 +796,7 @@ fn sortable_item_renders_single_element_carrying_all_state_attrs_and_preserves_p
         );
     });
     flush_effects(&mut dom);
-    let drag_html = dioxus_ssr::render(&dom);
+    let drag_html = dioxus_ssr::render(dom.vdom());
     let item1_drag_tag = drag_html
         .split("<div ")
         .find(|s| s.contains(r#"class="card-item""#))
@@ -821,7 +811,7 @@ fn sortable_item_renders_single_element_carrying_all_state_attrs_and_preserves_p
         let _ = dnd.take_settling(Rect::new(0.0, 0.0, 120.0, 40.0));
     });
     flush_effects(&mut dom);
-    let settle_html = dioxus_ssr::render(&dom);
+    let settle_html = dioxus_ssr::render(dom.vdom());
     let item1_settle_tag = settle_html
         .split("<div ")
         .find(|s| s.contains(r#"class="card-item""#))
@@ -878,7 +868,7 @@ fn sortable_item_auto_settles_and_retargets_without_manual_settle_slot() {
         }
     }
 
-    let mut dom = VirtualDom::new(app);
+    let mut dom = TestDom::new(app);
     dom.rebuild_in_place();
     flush_effects(&mut dom);
 
@@ -914,7 +904,7 @@ fn sortable_item_auto_settles_and_retargets_without_manual_settle_slot() {
     });
     flush_effects(&mut dom);
 
-    let html = dioxus_ssr::render(&dom);
+    let html = dioxus_ssr::render(dom.vdom());
     assert!(
         html.contains("ghost-1"),
         "overlay must render ghost: {html}"
@@ -950,7 +940,7 @@ fn sortable_item_auto_settles_and_retargets_without_manual_settle_slot() {
 
     dom.in_runtime(|| dnd.finish_settle());
     flush_effects(&mut dom);
-    let done_html = dioxus_ssr::render(&dom);
+    let done_html = dioxus_ssr::render(dom.vdom());
     assert!(
         !done_html.contains("data-settling") && !done_html.contains("visibility: hidden;"),
         "all items must reveal after settle finishes: {done_html}"
@@ -1092,7 +1082,7 @@ fn sortable_item_auto_settle_scopes_visibility_and_mutations_to_settling_item() 
             .collect::<Vec<_>>(),
     );
     let dnd_slot = Rc::new(Cell::new(None));
-    let mut dom = VirtualDom::new_with_props(
+    let mut dom = TestDom::new_with_props(
         app,
         Props {
             keys: keys.clone(),
@@ -1131,7 +1121,7 @@ fn sortable_item_auto_settle_scopes_visibility_and_mutations_to_settling_item() 
         "entering settle must only mutate style on the settling item and overlay, got {} style sets",
         settle_start_muts.style_sets
     );
-    let settling_html = dioxus_ssr::render(&dom);
+    let settling_html = dioxus_ssr::render(dom.vdom());
     assert!(
         !settling_html.contains("visibility: inherit;"),
         "entering settle must not inject visibility: inherit onto unrelated siblings: {settling_html}"
@@ -1161,7 +1151,7 @@ fn sortable_item_auto_settle_scopes_visibility_and_mutations_to_settling_item() 
         "finishing settle must only update style on the previously hidden landing item, got {} style sets",
         settle_end_muts.style_sets
     );
-    let done_html = dioxus_ssr::render(&dom);
+    let done_html = dioxus_ssr::render(dom.vdom());
     assert_eq!(
         done_html.matches("visibility: inherit;").count(),
         1,
@@ -1175,10 +1165,10 @@ fn sortable_overlay_live_region_provider_props_and_hooks_hide_payload_wrapper() 
     use std::cell::RefCell;
 
     let outside_res = Rc::new(RefCell::new((None::<bool>, None::<String>)));
-    let mut outside_dom = VirtualDom::new_with_props(
+    let mut outside_dom = TestDom::new_with_props(
         |slot: Rc<RefCell<(Option<bool>, Option<String>)>>| {
             let maybe = try_use_sortable_dnd::<u32>();
-            let msg = capture_panic(|| {
+            let msg = expect_panic(|| {
                 let _ = use_sortable_dnd::<u32>();
             });
             *slot.borrow_mut() = (Some(maybe.is_none()), Some(msg));
@@ -1226,11 +1216,11 @@ fn sortable_overlay_live_region_provider_props_and_hooks_hide_payload_wrapper() 
         }
     }
 
-    let mut dom = VirtualDom::new(app);
+    let mut dom = TestDom::new(app);
     dom.rebuild_in_place();
     flush_effects(&mut dom);
 
-    let html = dioxus_ssr::render(&dom);
+    let html = dioxus_ssr::render(dom.vdom());
     // Both `live_region: true` and explicit `SortableLiveRegion` mount `role="status"`.
     assert_eq!(
         html.matches(r#"role="status""#).count(),
@@ -1252,7 +1242,7 @@ fn sortable_overlay_live_region_provider_props_and_hooks_hide_payload_wrapper() 
     });
     flush_effects(&mut dom);
 
-    let active_html = dioxus_ssr::render(&dom);
+    let active_html = dioxus_ssr::render(dom.vdom());
     assert!(active_html.contains("Picked up Card 7"), "{active_html}");
     assert!(active_html.contains("snap-item-7"), "{active_html}");
     assert!(
@@ -1279,7 +1269,7 @@ fn sortable_item_outside_group_panics_with_actionable_message() {
 
     #[component]
     fn OrphanItem(props: CaptureProps) -> Element {
-        let msg = capture_panic(|| {
+        let msg = expect_panic(|| {
             let _ = SortableItem(SortableItemProps {
                 id: 1u32,
                 position: 0,
@@ -1296,7 +1286,7 @@ fn sortable_item_outside_group_panics_with_actionable_message() {
     }
 
     let captured = Rc::new(RefCell::new(None::<String>));
-    let mut dom = VirtualDom::new_with_props(
+    let mut dom = TestDom::new_with_props(
         |props: CaptureProps| {
             rsx! {
                 SortableProvider::<u32> {
@@ -1363,11 +1353,11 @@ fn sortable_group_live_preview_translates_displaced_items_and_clears_on_drop() {
         }
     }
 
-    let mut dom = VirtualDom::new(app);
+    let mut dom = TestDom::new(app);
     dom.rebuild_in_place();
     flush_effects(&mut dom);
 
-    let idle_html = dioxus_ssr::render(&dom);
+    let idle_html = dioxus_ssr::render(dom.vdom());
     assert!(
         !idle_html.contains("translate3d") && !idle_html.contains(r#"data-dnd-motion="true""#),
         "idle items must not emit live_preview styles: {idle_html}"
@@ -1405,7 +1395,7 @@ fn sortable_group_live_preview_translates_displaced_items_and_clears_on_drop() {
     });
     flush_effects(&mut dom);
 
-    let html = dioxus_ssr::render(&dom);
+    let html = dioxus_ssr::render(dom.vdom());
     let tag_of = |html: &str, id: &str| -> String {
         html.split("<div ")
             .find(|s| s.contains(&format!(r#"data-test-id="{id}""#)))
@@ -1446,7 +1436,7 @@ fn sortable_group_live_preview_translates_displaced_items_and_clears_on_drop() {
         update_drag_hover(reg, &mut dnd, None, p, DropEffect::Move);
     });
     flush_effects(&mut dom);
-    let append_html = dioxus_ssr::render(&dom);
+    let append_html = dioxus_ssr::render(dom.vdom());
     assert!(
         tag_of(&append_html, "p-2").contains("translate3d(0px, -44px, 0)"),
         "hovering group background must project Append: {append_html}"
@@ -1454,7 +1444,7 @@ fn sortable_group_live_preview_translates_displaced_items_and_clears_on_drop() {
 
     dom.in_runtime(|| dnd.cancel());
     flush_effects(&mut dom);
-    let cleared_html = dioxus_ssr::render(&dom);
+    let cleared_html = dioxus_ssr::render(dom.vdom());
     assert!(
         !cleared_html.contains("translate3d")
             && !cleared_html.contains(r#"data-dnd-motion="true""#),
@@ -1540,7 +1530,7 @@ fn sortable_group_multi_select_emits_data_selected_batches_drag_rejects_self_and
         }
     }
 
-    let mut dom = VirtualDom::new(app);
+    let mut dom = TestDom::new(app);
     dom.rebuild_in_place();
     flush_effects(&mut dom);
 
@@ -1554,7 +1544,7 @@ fn sortable_group_multi_select_emits_data_selected_batches_drag_rejects_self_and
     flush_effects(&mut dom);
     assert_eq!(dom.in_runtime(|| sel.items()), vec![3, 1, 5]);
 
-    let html = dioxus_ssr::render(&dom);
+    let html = dioxus_ssr::render(dom.vdom());
     for (id_str, selected) in [
         ("m-1", true),
         ("m-2", false),
@@ -1585,7 +1575,7 @@ fn sortable_group_multi_select_emits_data_selected_batches_drag_rejects_self_and
         );
     });
     flush_effects(&mut dom);
-    let drag_selected_html = dioxus_ssr::render(&dom);
+    let drag_selected_html = dioxus_ssr::render(dom.vdom());
     let m1_tag = drag_selected_html
         .split("<div ")
         .find(|s| s.contains(r#"data-test-id="m-1""#))
@@ -1607,7 +1597,7 @@ fn sortable_group_multi_select_emits_data_selected_batches_drag_rejects_self_and
         );
     });
     flush_effects(&mut dom);
-    let drag_unselected_html = dioxus_ssr::render(&dom);
+    let drag_unselected_html = dioxus_ssr::render(dom.vdom());
     let m2_tag = drag_unselected_html
         .split("<div ")
         .find(|s| s.contains(r#"data-test-id="m-2""#))
@@ -1891,9 +1881,9 @@ fn sortable_semantic_tags_render_table_tbody_and_tr_without_div_wrappers() {
         }
     }
 
-    let mut dom = VirtualDom::new(app);
+    let mut dom = TestDom::new(app);
     dom.rebuild_in_place();
-    let html = dioxus_ssr::render(&dom);
+    let html = dioxus_ssr::render(dom.vdom());
     assert!(
         html.contains(r#"<tbody data-sortable-group="true""#),
         "SortableCollection as_tag: Tbody must render <tbody data-sortable-group=\"true\">: {html}"

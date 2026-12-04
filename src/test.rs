@@ -8,6 +8,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use dioxus::prelude::*;
+use dioxus::CapturedError;
 
 use crate::core::components::{
     deliver_drop, drop_query, resolve_drag_target, update_drag_hover, DropCompletion, SettleRoute,
@@ -22,6 +23,9 @@ use crate::core::{
     ZoneRegistry,
 };
 use crate::sortable::{checked_sort_event, SortSimRegistry};
+
+#[cfg(test)]
+pub(crate) mod harness;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ProbeGeneration(u64);
@@ -109,6 +113,7 @@ pub fn DragSimProbe<T: DndPayload>(
 /// inside the provider and `rebuild_in_place` first.
 #[must_use]
 pub fn drag_sim<T: DndPayload>() -> DragSim<T> {
+    capture_render_panics();
     SIMS.with_borrow(|m| {
         m.get(&TypeId::of::<T>())
             .and_then(|entry| entry.sim.downcast_ref::<DragSim<T>>())
@@ -770,9 +775,110 @@ impl<T: DndPayload> DragSim<T> {
 /// Flush pending reactivity so the tree reflects the simulated state -
 /// call between driver actions and markup assertions
 /// (`dioxus_ssr::render`).
+///
+/// # Panics
+/// Panics when a component failed to render, like
+/// [`assert_rendered_cleanly`].
+#[track_caller]
 pub fn rerender(dom: &mut VirtualDom) {
+    capture_render_panics();
     dom.process_events();
     dom.render_immediate(&mut dioxus::core::NoOpMutations);
+    assert_rendered_cleanly(dom);
+}
+
+/// The error that stopped a component rendering, if one reached the root.
+///
+/// Dioxus catches a panic inside a component's render (an `assert!` in a
+/// component body included) and hands it, like an `Err` a component returns,
+/// to the nearest `ErrorBoundary`. With none of your own, that is the root
+/// boundary every `VirtualDom` wraps the app in: the subtree renders nothing,
+/// and the test that rendered it carries on and passes. This reads that root
+/// boundary. An error your own `ErrorBoundary` handled never reaches it.
+///
+/// It sees what rendering caught: panics and `Err`s from component bodies at
+/// any depth, and `Err`s returned by event handlers. A panic in an event
+/// handler, an effect or a spawned task is not caught, so it already fails
+/// the test by unwinding out of the `VirtualDom` call that ran it.
+#[must_use]
+pub fn render_error(dom: &VirtualDom) -> Option<CapturedError> {
+    // Before the first render the boundary does not exist and nothing failed.
+    dom.get_scope(ScopeId::ROOT_ERROR_BOUNDARY)?;
+    dom.in_scope(ScopeId::ROOT_ERROR_BOUNDARY, || {
+        try_consume_context::<ErrorContext>().and_then(|boundary| boundary.error())
+    })
+}
+
+/// Fail the test when a component failed to render (see [`render_error`]).
+/// Call it after `rebuild_in_place` and after every render you trigger
+/// yourself; [`rerender`] and the simulators that re-render call it for you.
+///
+/// # Panics
+/// Panics when [`render_error`] holds an error. A caught panic's own message
+/// and location are printed above this one by the panic hook.
+#[track_caller]
+pub fn assert_rendered_cleanly(dom: &VirtualDom) {
+    let Some(error) = render_error(dom) else {
+        return;
+    };
+    let cause = LAST_PANIC.with_borrow_mut(Option::take).map_or_else(
+        || {
+            "No panic was recorded on this thread: the component returned an `Err`, or it \
+             panicked before `capture_render_panics()` ran (its message is printed above)."
+                .to_owned()
+        },
+        |panic| format!("panic: {panic}"),
+    );
+    panic!(
+        "dioxus-dnd test: a component failed to render, and Dioxus caught it in the root \
+         ErrorBoundary, so the test would otherwise have passed.\n  error: {error}\n  {cause}"
+    );
+}
+
+thread_local! {
+    /// The last panic on this thread, as "message (at file:line:column)".
+    static LAST_PANIC: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Keep `info`'s message and location for [`assert_rendered_cleanly`].
+pub(crate) fn record_panic(info: &std::panic::PanicHookInfo<'_>) {
+    let payload = info.payload();
+    let message = payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied());
+    let at = info.location().map_or_else(String::new, |at| {
+        format!(" (at {}:{}:{})", at.file(), at.line(), at.column())
+    });
+    let text = match message {
+        Some(message) => format!("{message}{at}"),
+        None => format!("a panic with a non-text payload{at}"),
+    };
+    LAST_PANIC.with_borrow_mut(|last| *last = Some(text));
+}
+
+/// Forget the recorded panic (one a test caught on purpose).
+#[cfg(test)]
+pub(crate) fn forget_last_panic() {
+    LAST_PANIC.with_borrow_mut(|last| *last = None);
+}
+
+/// Make [`assert_rendered_cleanly`] quote a render panic's own message and
+/// location. Dioxus catches a component's panic and keeps only "Encountered
+/// panic" in the error it renders, so this installs (once per process) a
+/// panic hook that records the message on its thread, then runs the previous
+/// hook. [`drag_sim`], [`sort_sim`], [`rerender`] and the simulators call it
+/// for you; call it yourself before the first render of a test that uses
+/// none of them.
+pub fn capture_render_panics() {
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            record_panic(info);
+            previous(info);
+        }));
+    });
 }
 
 /// One whole pointer drag: pick `payload` up (from `from`), glide through
@@ -780,12 +886,17 @@ pub fn rerender(dom: &mut VirtualDom) {
 /// reactions run just as they would live. Returns the receiving zone, or
 /// `None` when the drag cancelled. Needs a mounted [`DragSimProbe<T>`];
 /// an empty `path` releases at the pickup point.
+///
+/// # Panics
+/// Panics when a component fails to render along the way, like [`rerender`].
+#[track_caller]
 pub fn simulate_drag<T: DndPayload>(
     dom: &mut VirtualDom,
     payload: T,
     from: Option<ZoneId>,
     path: &[Point],
 ) -> Option<ZoneId> {
+    capture_render_panics();
     let mut sim = drag_sim::<T>();
     sim.pick_up_from(dom, payload, from);
     rerender(dom);
@@ -842,6 +953,7 @@ impl fmt::Debug for SortSim {
 }
 
 impl SortSim {
+    #[track_caller]
     fn dispatch_sort(
         &self,
         dom: &mut VirtualDom,
@@ -875,6 +987,10 @@ impl SortSim {
     ///
     /// Returns `true` when `on_sort` fired, or `false` when no sortable
     /// component is registered, `from == to`, or either index is out of bounds.
+    ///
+    /// # Panics
+    /// Panics when a component fails to render the reorder, like [`rerender`].
+    #[track_caller]
     pub fn sort(&self, dom: &mut VirtualDom, from: usize, to: usize) -> bool {
         self.dispatch_sort(dom, None, from, to)
     }
@@ -885,6 +1001,10 @@ impl SortSim {
     ///
     /// Returns `true` when `on_sort` fired, or `false` when `index` is out of
     /// range, `from == to`, or either item index is out of bounds.
+    ///
+    /// # Panics
+    /// Panics when a component fails to render the reorder, like [`rerender`].
+    #[track_caller]
     pub fn sort_at(&self, dom: &mut VirtualDom, index: usize, from: usize, to: usize) -> bool {
         self.dispatch_sort(dom, Some(index), from, to)
     }
@@ -905,6 +1025,7 @@ impl SortSim {
 /// `rebuild_in_place` first.
 #[must_use]
 pub fn sort_sim() -> SortSim {
+    capture_render_panics();
     SORT_SIM
         .with_borrow(|slot| slot.as_ref().map(|entry| entry.sim))
         .expect(
@@ -922,8 +1043,11 @@ pub fn sort_sim() -> SortSim {
 /// component is registered, `from == to`, or either index is out of bounds.
 ///
 /// # Panics
-/// Panics when no [`SortSimProbe`] is currently mounted.
+/// Panics when no [`SortSimProbe`] is currently mounted, or when a component
+/// fails to render the reorder, like [`rerender`].
+#[track_caller]
 pub fn simulate_sort(dom: &mut VirtualDom, from: usize, to: usize) -> bool {
+    capture_render_panics();
     sort_sim().sort(dom, from, to)
 }
 
@@ -932,6 +1056,7 @@ mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
 
+    use super::harness::{expect_panic, TestDom};
     use super::*;
     use crate::core::{DndProvider, DropOutcome, DropQuery, DropZone};
 
@@ -948,11 +1073,11 @@ mod tests {
             }
         }
 
-        let mut dom1 = VirtualDom::new(app);
+        let mut dom1 = TestDom::new(app);
         dom1.rebuild_in_place();
         assert!(SIMS.with_borrow(|m| m.contains_key(&TypeId::of::<ProbePayload>())));
 
-        let mut dom2 = VirtualDom::new(app);
+        let mut dom2 = TestDom::new(app);
         dom2.rebuild_in_place();
         let gen2 = SIMS.with_borrow(|m| m[&TypeId::of::<ProbePayload>()].generation);
 
@@ -1020,7 +1145,7 @@ mod tests {
 
         let seen_proposed_in_query = Rc::new(Cell::new(None));
         let delivered_effect = Rc::new(Cell::new(None));
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             app,
             Props {
                 seen_proposed_in_query: seen_proposed_in_query.clone(),
@@ -1030,28 +1155,32 @@ mod tests {
         dom.rebuild_in_place();
 
         let mut sim = drag_sim::<EffectPayload>();
-        sim.place(&dom, ZoneId::new(91), Rect::new(0.0, 0.0, 100.0, 100.0));
-        sim.pick_up(&dom, EffectPayload(1));
+        sim.place(
+            dom.vdom(),
+            ZoneId::new(91),
+            Rect::new(0.0, 0.0, 100.0, 100.0),
+        );
+        sim.pick_up(dom.vdom(), EffectPayload(1));
 
-        sim.move_to(&dom, Point::new(50.0, 50.0));
-        assert_eq!(sim.over(&dom), None);
+        sim.move_to(dom.vdom(), Point::new(50.0, 50.0));
+        assert_eq!(sim.over(dom.vdom()), None);
 
         dom.in_runtime(|| {
             let mut dnd = sim.dnd;
             dnd.set_proposed_effect(DropEffect::Copy);
         });
-        sim.move_to(&dom, Point::new(50.0, 50.0));
-        assert_eq!(sim.over(&dom), Some(ZoneId::new(91)));
+        sim.move_to(dom.vdom(), Point::new(50.0, 50.0));
+        assert_eq!(sim.over(dom.vdom()), Some(ZoneId::new(91)));
 
         dom.in_runtime(|| {
             let mut dnd = sim.dnd;
             dnd.set_proposed_effect(DropEffect::Move);
         });
-        let landed = sim.release_as(&dom, DropEffect::Copy);
+        let landed = sim.release_as(dom.vdom(), DropEffect::Copy);
         assert_eq!(landed, Some(ZoneId::new(91)));
         assert_eq!(seen_proposed_in_query.get(), Some(DropEffect::Copy));
         assert_eq!(delivered_effect.get(), Some(DropEffect::Copy));
-        assert_eq!(sim.completions(&dom), vec![DragCompletion::Dropped]);
+        assert_eq!(sim.completions(dom.vdom()), vec![DragCompletion::Dropped]);
     }
 
     #[derive(Clone, PartialEq, Debug)]
@@ -1098,7 +1227,7 @@ mod tests {
         }
 
         let dropped = Rc::new(RefCell::new(Vec::new()));
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             app,
             Props {
                 dropped: dropped.clone(),
@@ -1108,21 +1237,23 @@ mod tests {
 
         let sim = drag_sim::<LabelPayload>();
         let backlog = sim
-            .zone_by_label(&dom, "Backlog")
+            .zone_by_label(dom.vdom(), "Backlog")
             .expect("Backlog zone registered");
         assert!(backlog.is_auto());
-        assert_eq!(sim.zone_by_label(&dom, "Missing"), None);
+        assert_eq!(sim.zone_by_label(dom.vdom(), "Missing"), None);
 
-        let done = sim.place_by_label(&dom, "Done", Rect::new(0.0, 100.0, 200.0, 80.0));
+        let done = sim.place_by_label(dom.vdom(), "Done", Rect::new(0.0, 100.0, 200.0, 80.0));
         assert!(done.is_auto());
-        assert_eq!(Some(done), sim.zone_by_label(&dom, "Done"));
+        assert_eq!(Some(done), sim.zone_by_label(dom.vdom(), "Done"));
 
-        let landed = simulate_drag(
-            &mut dom,
-            LabelPayload(7),
-            Some(backlog),
-            &[Point::new(100.0, 140.0)],
-        );
+        let landed = dom.with_vdom_mut(|vdom| {
+            simulate_drag(
+                vdom,
+                LabelPayload(7),
+                Some(backlog),
+                &[Point::new(100.0, 140.0)],
+            )
+        });
         assert_eq!(landed, Some(done));
         assert_eq!(*dropped.borrow(), vec![(done, LabelPayload(7))]);
     }
@@ -1147,19 +1278,13 @@ mod tests {
             }
         }
 
-        let mut dom = VirtualDom::new(app);
+        let mut dom = TestDom::new(app);
         dom.rebuild_in_place();
         let sim = drag_sim::<LabelPayload>();
 
-        let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            sim.place_by_label(&dom, "Nonexistent", Rect::new(0.0, 0.0, 50.0, 50.0));
-        }))
-        .expect_err("missing label must panic");
-        let msg = err
-            .downcast_ref::<String>()
-            .map(String::as_str)
-            .or_else(|| err.downcast_ref::<&str>().copied())
-            .unwrap_or("");
+        let msg = expect_panic(|| {
+            sim.place_by_label(dom.vdom(), "Nonexistent", Rect::new(0.0, 0.0, 50.0, 50.0));
+        });
         assert!(msg.contains("Nonexistent"), "missing target label: {msg}");
         assert!(msg.contains("Inbox"), "missing registered label: {msg}");
         assert!(msg.contains("Archive"), "missing registered label: {msg}");
@@ -1190,35 +1315,35 @@ mod tests {
             }
         }
 
-        let mut dom = VirtualDom::new(app);
+        let mut dom = TestDom::new(app);
         dom.rebuild_in_place();
         let mut sim = drag_sim::<LabelPayload>();
 
-        let v_layout = sim.auto_layout_vertical(&dom, Size::new(200.0, 40.0), 10.0);
+        let v_layout = sim.auto_layout_vertical(dom.vdom(), Size::new(200.0, 40.0), 10.0);
         assert_eq!(v_layout.len(), 3);
         assert_eq!(v_layout[0].1, Rect::new(0.0, 0.0, 200.0, 40.0));
         assert_eq!(v_layout[1].1, Rect::new(0.0, 50.0, 200.0, 40.0));
         assert_eq!(v_layout[2].1, Rect::new(0.0, 100.0, 200.0, 40.0));
 
-        sim.pick_up(&dom, LabelPayload(1));
+        sim.pick_up(dom.vdom(), LabelPayload(1));
         for &(zone, rect) in &v_layout {
-            sim.move_to(&dom, rect.center());
-            assert_eq!(sim.over(&dom), Some(zone));
+            sim.move_to(dom.vdom(), rect.center());
+            assert_eq!(sim.over(dom.vdom()), Some(zone));
         }
-        sim.cancel(&dom);
+        sim.cancel(dom.vdom());
 
-        let h_layout = sim.auto_layout_horizontal(&dom, Size::new(120.0, 60.0), 12.0);
+        let h_layout = sim.auto_layout_horizontal(dom.vdom(), Size::new(120.0, 60.0), 12.0);
         assert_eq!(h_layout.len(), 3);
         assert_eq!(h_layout[0].1, Rect::new(0.0, 0.0, 120.0, 60.0));
         assert_eq!(h_layout[1].1, Rect::new(132.0, 0.0, 120.0, 60.0));
         assert_eq!(h_layout[2].1, Rect::new(264.0, 0.0, 120.0, 60.0));
 
-        sim.pick_up(&dom, LabelPayload(2));
+        sim.pick_up(dom.vdom(), LabelPayload(2));
         for &(zone, rect) in &h_layout {
-            sim.move_to(&dom, rect.center());
-            assert_eq!(sim.over(&dom), Some(zone));
+            sim.move_to(dom.vdom(), rect.center());
+            assert_eq!(sim.over(dom.vdom()), Some(zone));
         }
-        assert_eq!(sim.release(&dom), Some(h_layout[2].0));
+        assert_eq!(sim.release(dom.vdom()), Some(h_layout[2].0));
     }
 
     #[test]
@@ -1268,7 +1393,7 @@ mod tests {
         }
 
         let items = Rc::new(RefCell::new(vec!["Alpha", "Beta", "Gamma"]));
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             app,
             Props {
                 items: items.clone(),
@@ -1277,13 +1402,13 @@ mod tests {
         dom.rebuild_in_place();
 
         let sim = drag_sim::<SortablePayload<&'static str>>();
-        let layout = sim.auto_layout_vertical(&dom, Size::new(200.0, 40.0), 8.0);
+        let layout = sim.auto_layout_vertical(dom.vdom(), Size::new(200.0, 40.0), 8.0);
         // 1 group zone + 3 item zones, all auto-generated ids.
         assert_eq!(layout.len(), 4);
         assert!(layout.iter().all(|(id, _)| id.is_auto()));
 
         let gamma_zone = sim
-            .zone_by_label(&dom, "Gamma")
+            .zone_by_label(dom.vdom(), "Gamma")
             .expect("Gamma sortable item registered");
         let gamma_rect = layout
             .iter()
@@ -1295,12 +1420,14 @@ mod tests {
             gamma_rect.y + gamma_rect.height * 0.75,
         );
 
-        let landed = simulate_drag(
-            &mut dom,
-            SortablePayload::new(GROUP, "Alpha", 0),
-            None,
-            &[drop_point],
-        );
+        let landed = dom.with_vdom_mut(|vdom| {
+            simulate_drag(
+                vdom,
+                SortablePayload::new(GROUP, "Alpha", 0),
+                None,
+                &[drop_point],
+            )
+        });
         assert_eq!(landed, Some(gamma_zone));
         assert_eq!(*items.borrow(), vec!["Beta", "Gamma", "Alpha"]);
     }
@@ -1352,7 +1479,7 @@ mod tests {
         }
 
         let outcomes = Rc::new(RefCell::new(Vec::new()));
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             app,
             Props {
                 outcomes: outcomes.clone(),
@@ -1361,47 +1488,47 @@ mod tests {
         dom.rebuild_in_place();
 
         let mut sim = drag_sim::<KbPayload>();
-        let inbox = sim.place_by_label(&dom, "Inbox", Rect::new(0.0, 0.0, 200.0, 40.0));
-        let board = sim.place_by_label(&dom, "Board", Rect::new(0.0, 50.0, 200.0, 120.0));
-        let todo = sim.place_by_label(&dom, "Todo", Rect::new(10.0, 60.0, 180.0, 40.0));
+        let inbox = sim.place_by_label(dom.vdom(), "Inbox", Rect::new(0.0, 0.0, 200.0, 40.0));
+        let board = sim.place_by_label(dom.vdom(), "Board", Rect::new(0.0, 50.0, 200.0, 120.0));
+        let todo = sim.place_by_label(dom.vdom(), "Todo", Rect::new(10.0, 60.0, 180.0, 40.0));
         let done_rect = Rect::new(10.0, 110.0, 180.0, 40.0);
-        let done = sim.place_by_label(&dom, "Done", done_rect);
+        let done = sim.place_by_label(dom.vdom(), "Done", done_rect);
 
-        sim.pick_up_keyboard_labeled(&dom, KbPayload(42), Some(inbox), Some("Card A"));
-        assert!(sim.dragging(&dom));
-        assert_eq!(sim.payload(&dom), Some(KbPayload(42)));
+        sim.pick_up_keyboard_labeled(dom.vdom(), KbPayload(42), Some(inbox), Some("Card A"));
+        assert!(sim.dragging(dom.vdom()));
+        assert_eq!(sim.payload(dom.vdom()), Some(KbPayload(42)));
         assert_eq!(
-            sim.announcement(&dom),
+            sim.announcement(dom.vdom()),
             "Picked up Card A. Use arrow keys to choose a drop target, \
              Enter to drop, Escape to cancel."
         );
 
-        assert_eq!(sim.key_next(&dom), Some(inbox));
-        assert_eq!(sim.over(&dom), Some(inbox));
-        assert_eq!(sim.announcement(&dom), "Over Inbox.");
+        assert_eq!(sim.key_next(dom.vdom()), Some(inbox));
+        assert_eq!(sim.over(dom.vdom()), Some(inbox));
+        assert_eq!(sim.announcement(dom.vdom()), "Over Inbox.");
 
-        assert_eq!(sim.key_next(&dom), Some(board));
-        assert_eq!(sim.announcement(&dom), "Over Board.");
+        assert_eq!(sim.key_next(dom.vdom()), Some(board));
+        assert_eq!(sim.announcement(dom.vdom()), "Over Board.");
 
-        assert_eq!(sim.key_descend(&dom), Some(todo));
-        assert_eq!(sim.announcement(&dom), "Over Todo, inside Board.");
+        assert_eq!(sim.key_descend(dom.vdom()), Some(todo));
+        assert_eq!(sim.announcement(dom.vdom()), "Over Todo, inside Board.");
 
-        assert_eq!(sim.key_next(&dom), Some(done));
-        assert_eq!(sim.announcement(&dom), "Over Done, inside Board.");
+        assert_eq!(sim.key_next(dom.vdom()), Some(done));
+        assert_eq!(sim.announcement(dom.vdom()), "Over Done, inside Board.");
 
-        assert_eq!(sim.key_prev(&dom), Some(todo));
-        assert_eq!(sim.announcement(&dom), "Over Todo, inside Board.");
+        assert_eq!(sim.key_prev(dom.vdom()), Some(todo));
+        assert_eq!(sim.announcement(dom.vdom()), "Over Todo, inside Board.");
 
-        assert_eq!(sim.key_ascend(&dom), Some(board));
-        assert_eq!(sim.announcement(&dom), "Over Board.");
+        assert_eq!(sim.key_ascend(dom.vdom()), Some(board));
+        assert_eq!(sim.announcement(dom.vdom()), "Over Board.");
 
-        assert_eq!(sim.key_descend(&dom), Some(todo));
-        assert_eq!(sim.key_next(&dom), Some(done));
+        assert_eq!(sim.key_descend(dom.vdom()), Some(todo));
+        assert_eq!(sim.key_next(dom.vdom()), Some(done));
 
-        assert_eq!(sim.drop_keyboard(&dom), Some(done));
-        assert!(!sim.dragging(&dom));
-        assert_eq!(sim.announcement(&dom), "Dropped in Done.");
-        assert_eq!(sim.completions(&dom), vec![DragCompletion::Dropped]);
+        assert_eq!(sim.drop_keyboard(dom.vdom()), Some(done));
+        assert!(!sim.dragging(dom.vdom()));
+        assert_eq!(sim.announcement(dom.vdom()), "Dropped in Done.");
+        assert_eq!(sim.completions(dom.vdom()), vec![DragCompletion::Dropped]);
 
         let recorded = outcomes.borrow();
         assert_eq!(recorded.len(), 1);
@@ -1443,61 +1570,61 @@ mod tests {
             }
         }
 
-        let mut dom = VirtualDom::new(app);
+        let mut dom = TestDom::new(app);
         dom.rebuild_in_place();
         let mut sim = drag_sim::<KbPayload>();
-        let parent = sim.place_by_label(&dom, "Parent", Rect::new(0.0, 0.0, 200.0, 100.0));
-        let child = sim.place_by_label(&dom, "Child", Rect::new(10.0, 20.0, 180.0, 40.0));
+        let parent = sim.place_by_label(dom.vdom(), "Parent", Rect::new(0.0, 0.0, 200.0, 100.0));
+        let child = sim.place_by_label(dom.vdom(), "Child", Rect::new(10.0, 20.0, 180.0, 40.0));
 
-        assert_eq!(sim.key_next(&dom), None);
-        assert_eq!(sim.drop_keyboard(&dom), None);
-        sim.cancel_keyboard(&dom);
+        assert_eq!(sim.key_next(dom.vdom()), None);
+        assert_eq!(sim.drop_keyboard(dom.vdom()), None);
+        sim.cancel_keyboard(dom.vdom());
 
-        sim.pick_up_keyboard(&dom, KbPayload(99), None);
+        sim.pick_up_keyboard(dom.vdom(), KbPayload(99), None);
         assert_eq!(
-            sim.announcement(&dom),
+            sim.announcement(dom.vdom()),
             "Picked up item. Use arrow keys to choose a drop target, \
              Enter to drop, Escape to cancel."
         );
-        assert_eq!(sim.key_next(&dom), None);
-        assert_eq!(sim.announcement(&dom), "No drop targets available.");
-        assert_eq!(sim.drop_keyboard(&dom), None);
-        assert_eq!(sim.announcement(&dom), "No drop target selected.");
-        assert!(sim.dragging(&dom));
+        assert_eq!(sim.key_next(dom.vdom()), None);
+        assert_eq!(sim.announcement(dom.vdom()), "No drop targets available.");
+        assert_eq!(sim.drop_keyboard(dom.vdom()), None);
+        assert_eq!(sim.announcement(dom.vdom()), "No drop target selected.");
+        assert!(sim.dragging(dom.vdom()));
 
-        sim.cancel_keyboard(&dom);
-        assert!(!sim.dragging(&dom));
-        assert_eq!(sim.announcement(&dom), "Drag cancelled.");
+        sim.cancel_keyboard(dom.vdom());
+        assert!(!sim.dragging(dom.vdom()));
+        assert_eq!(sim.announcement(dom.vdom()), "Drag cancelled.");
         assert_eq!(
-            sim.completions(&dom),
+            sim.completions(dom.vdom()),
             vec![DragCompletion::Cancelled(CancelReason::User)]
         );
 
-        sim.pick_up_keyboard(&dom, KbPayload(2), None);
+        sim.pick_up_keyboard(dom.vdom(), KbPayload(2), None);
         // Enter without arrow navigation falls back to first acceptable zone (Child).
-        assert_eq!(sim.drop_keyboard(&dom), Some(child));
-        assert_eq!(sim.announcement(&dom), "Dropped in Child.");
+        assert_eq!(sim.drop_keyboard(dom.vdom()), Some(child));
+        assert_eq!(sim.announcement(dom.vdom()), "Dropped in Child.");
 
-        sim.pick_up_keyboard(&dom, KbPayload(2), None);
+        sim.pick_up_keyboard(dom.vdom(), KbPayload(2), None);
         dom.in_runtime(|| {
             let mut dnd = sim.dnd;
             dnd.enter(child);
         });
-        assert_eq!(sim.key_ascend(&dom), Some(parent));
-        assert_eq!(sim.drop_keyboard(&dom), None);
-        assert_eq!(sim.announcement(&dom), "No drop target selected.");
-        assert!(sim.dragging(&dom));
-        sim.cancel_keyboard(&dom);
+        assert_eq!(sim.key_ascend(dom.vdom()), Some(parent));
+        assert_eq!(sim.drop_keyboard(dom.vdom()), None);
+        assert_eq!(sim.announcement(dom.vdom()), "No drop target selected.");
+        assert!(sim.dragging(dom.vdom()));
+        sim.cancel_keyboard(dom.vdom());
 
-        sim.pick_up(&dom, KbPayload(1));
-        assert_eq!(sim.key_next(&dom), None);
-        assert_eq!(sim.drop_keyboard(&dom), None);
-        sim.cancel_keyboard(&dom);
-        assert!(sim.dragging(&dom));
-        sim.cancel(&dom);
+        sim.pick_up(dom.vdom(), KbPayload(1));
+        assert_eq!(sim.key_next(dom.vdom()), None);
+        assert_eq!(sim.drop_keyboard(dom.vdom()), None);
+        sim.cancel_keyboard(dom.vdom());
+        assert!(sim.dragging(dom.vdom()));
+        sim.cancel(dom.vdom());
 
         assert_eq!(
-            sim.completions(&dom),
+            sim.completions(dom.vdom()),
             vec![
                 DragCompletion::Cancelled(CancelReason::User),
                 DragCompletion::Dropped,
@@ -1535,28 +1662,28 @@ mod tests {
             }
         }
 
-        let mut dom = VirtualDom::new(app);
+        let mut dom = TestDom::new(app);
         dom.rebuild_in_place();
         let mut sim = drag_sim::<KbPayload>();
-        let col = sim.place_by_label(&dom, "Colonne", Rect::new(0.0, 0.0, 200.0, 100.0));
-        let card = sim.place_by_label(&dom, "Carte", Rect::new(10.0, 10.0, 180.0, 40.0));
+        let col = sim.place_by_label(dom.vdom(), "Colonne", Rect::new(0.0, 0.0, 200.0, 100.0));
+        let card = sim.place_by_label(dom.vdom(), "Carte", Rect::new(10.0, 10.0, 180.0, 40.0));
 
-        sim.pick_up_keyboard_labeled(&dom, KbPayload(1), None, Some("Tache"));
-        assert_eq!(sim.announcement(&dom), "PRIS:Tache");
+        sim.pick_up_keyboard_labeled(dom.vdom(), KbPayload(1), None, Some("Tache"));
+        assert_eq!(sim.announcement(dom.vdom()), "PRIS:Tache");
 
-        assert_eq!(sim.key_next(&dom), Some(col));
-        assert_eq!(sim.announcement(&dom), "SUR:Colonne");
+        assert_eq!(sim.key_next(dom.vdom()), Some(col));
+        assert_eq!(sim.announcement(dom.vdom()), "SUR:Colonne");
 
-        assert_eq!(sim.key_descend(&dom), Some(card));
-        assert_eq!(sim.announcement(&dom), "SUR:Carte@DANS:Colonne");
+        assert_eq!(sim.key_descend(dom.vdom()), Some(card));
+        assert_eq!(sim.announcement(dom.vdom()), "SUR:Carte@DANS:Colonne");
 
-        assert_eq!(sim.drop_keyboard(&dom), Some(card));
-        assert_eq!(sim.announcement(&dom), "DEPOSE:Carte");
+        assert_eq!(sim.drop_keyboard(dom.vdom()), Some(card));
+        assert_eq!(sim.announcement(dom.vdom()), "DEPOSE:Carte");
 
-        sim.pick_up_keyboard(&dom, KbPayload(2), None);
-        assert_eq!(sim.announcement(&dom), "PRIS:element");
-        sim.cancel_keyboard(&dom);
-        assert_eq!(sim.announcement(&dom), "ANNULE");
+        sim.pick_up_keyboard(dom.vdom(), KbPayload(2), None);
+        assert_eq!(sim.announcement(dom.vdom()), "PRIS:element");
+        sim.cancel_keyboard(dom.vdom());
+        assert_eq!(sim.announcement(dom.vdom()), "ANNULE");
     }
 
     #[test]
@@ -1576,20 +1703,20 @@ mod tests {
             }
         }
 
-        let mut dom = VirtualDom::new(app);
+        let mut dom = TestDom::new(app);
         dom.rebuild_in_place();
 
-        assert_eq!(sort_sim().count(&dom), 1);
-        assert!(simulate_sort(&mut dom, 0, 2));
-        let html = dioxus_ssr::render(&dom);
+        assert_eq!(sort_sim().count(dom.vdom()), 1);
+        assert!(dom.with_vdom_mut(|vdom| simulate_sort(vdom, 0, 2)));
+        let html = dioxus_ssr::render(dom.vdom());
         let beta = html.find("Beta").expect("Beta rendered");
         let gamma = html.find("Gamma").expect("Gamma rendered");
         let alpha = html.find("Alpha").expect("Alpha rendered");
         assert!(beta < gamma && gamma < alpha, "unexpected order: {html}");
 
-        assert!(!simulate_sort(&mut dom, 1, 1));
-        assert!(!simulate_sort(&mut dom, 0, 3));
-        assert!(!simulate_sort(&mut dom, 5, 0));
+        assert!(!dom.with_vdom_mut(|vdom| simulate_sort(vdom, 1, 1)));
+        assert!(!dom.with_vdom_mut(|vdom| simulate_sort(vdom, 0, 3)));
+        assert!(!dom.with_vdom_mut(|vdom| simulate_sort(vdom, 5, 0)));
     }
 
     #[test]
@@ -1639,7 +1766,7 @@ mod tests {
 
         let list_out = Rc::new(RefCell::new(vec!["L0", "L1", "L2"]));
         let grid_out = Rc::new(RefCell::new(vec!["G0", "G1", "G2", "G3"]));
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             app,
             Props {
                 list_out: list_out.clone(),
@@ -1649,20 +1776,20 @@ mod tests {
         dom.rebuild_in_place();
 
         let sim = sort_sim();
-        assert_eq!(sim.count(&dom), 2);
+        assert_eq!(sim.count(dom.vdom()), 2);
 
-        assert!(sim.sort_at(&mut dom, 0, 0, 2));
+        assert!(dom.with_vdom_mut(|vdom| sim.sort_at(vdom, 0, 0, 2)));
         assert_eq!(*list_out.borrow(), vec!["L1", "L2", "L0"]);
         assert_eq!(*grid_out.borrow(), vec!["G0", "G1", "G2", "G3"]);
 
-        assert!(sim.sort_at(&mut dom, 1, 0, 3));
+        assert!(dom.with_vdom_mut(|vdom| sim.sort_at(vdom, 1, 0, 3)));
         assert_eq!(*grid_out.borrow(), vec!["G3", "G1", "G2", "G0"]);
 
         // Latest mounted sortable (SortableGrid) is targeted by `sort`.
-        assert!(sim.sort(&mut dom, 1, 2));
+        assert!(dom.with_vdom_mut(|vdom| sim.sort(vdom, 1, 2)));
         assert_eq!(*grid_out.borrow(), vec!["G3", "G2", "G1", "G0"]);
 
-        assert!(!sim.sort_at(&mut dom, 2, 0, 1));
+        assert!(!dom.with_vdom_mut(|vdom| sim.sort_at(vdom, 2, 0, 1)));
     }
 
     #[test]
@@ -1681,11 +1808,11 @@ mod tests {
             }
         }
 
-        let mut dom1 = VirtualDom::new(app_static);
+        let mut dom1 = TestDom::new(app_static);
         dom1.rebuild_in_place();
         assert!(SORT_SIM.with_borrow(|s| s.is_some()));
 
-        let mut dom2 = VirtualDom::new(app_static);
+        let mut dom2 = TestDom::new(app_static);
         dom2.rebuild_in_place();
         let gen2 = SORT_SIM.with_borrow(|s| s.as_ref().expect("probe 2").generation);
 
@@ -1698,12 +1825,7 @@ mod tests {
         drop(dom2);
         assert!(SORT_SIM.with_borrow(|s| s.is_none()));
 
-        let err = std::panic::catch_unwind(sort_sim).expect_err("sort_sim without probe panics");
-        let msg = err
-            .downcast_ref::<String>()
-            .map(String::as_str)
-            .or_else(|| err.downcast_ref::<&str>().copied())
-            .unwrap_or("");
+        let msg = expect_panic(sort_sim);
         assert!(msg.contains("SortSimProbe"), "unexpected panic: {msg}");
 
         #[derive(Clone, Props)]
@@ -1732,16 +1854,153 @@ mod tests {
         }
 
         let show = Rc::new(Cell::new(true));
-        let mut dom = VirtualDom::new_with_props(toggle_app, ToggleProps { show: show.clone() });
+        let mut dom = TestDom::new_with_props(toggle_app, ToggleProps { show: show.clone() });
         dom.rebuild_in_place();
         let sim = sort_sim();
-        assert_eq!(sim.count(&dom), 1);
-        assert!(sim.sort(&mut dom, 0, 1));
+        assert_eq!(sim.count(dom.vdom()), 1);
+        assert!(dom.with_vdom_mut(|vdom| sim.sort(vdom, 0, 1)));
 
         show.set(false);
         dom.mark_dirty(ScopeId::APP);
+        dom.rerender();
+        assert_eq!(sim.count(dom.vdom()), 0);
+        assert!(!dom.with_vdom_mut(|vdom| sim.sort(vdom, 0, 1)));
+    }
+
+    // These watch the root error boundary directly, so they hold a bare
+    // `VirtualDom`: the harness would fail them at the first render.
+
+    fn fails_to_parse() -> Result<u32> {
+        Ok("not a number".parse::<u32>()?)
+    }
+
+    #[component]
+    fn ReturnsErr() -> Element {
+        let n = fails_to_parse()?;
+        rsx! { "{n}" }
+    }
+
+    /// What [`AssertsInItsBody`] finds when it checks itself.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Body {
+        Sound,
+        Broken,
+    }
+
+    #[component]
+    fn AssertsInItsBody(body: Body) -> Element {
+        assert!(body == Body::Sound, "an assertion in a component body");
+        rsx! { "rendered" }
+    }
+
+    #[test]
+    fn a_failed_assertion_in_a_nested_component_fails_assert_rendered_cleanly() {
+        fn app() -> Element {
+            rsx! {
+                div {
+                    DndProvider::<ProbePayload> {
+                        AssertsInItsBody { body: Body::Broken }
+                    }
+                }
+            }
+        }
+        capture_render_panics();
+        let mut dom = VirtualDom::new(app);
+        let message = expect_panic(|| {
+            // Dioxus catches the assertion: the rebuild itself returns.
+            dom.rebuild_in_place();
+            assert_rendered_cleanly(&dom);
+        });
+        assert!(message.contains("failed to render"), "{message}");
+        // The failure quotes the assertion's own text and where it fired,
+        // not just Dioxus's "Encountered panic: Any { .. }".
+        assert!(
+            message.contains("panic: an assertion in a component body (at src/test.rs:"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn render_error_carries_the_err_a_component_returned_and_nothing_for_a_clean_render() {
+        fn failing() -> Element {
+            rsx! {
+                div { ReturnsErr {} }
+            }
+        }
+        fn clean() -> Element {
+            rsx! {
+                AssertsInItsBody { body: Body::Sound }
+            }
+        }
+
+        let mut dom = VirtualDom::new(failing);
+        dom.rebuild_in_place();
+        let error = render_error(&dom).expect("the Err reached the root boundary");
+        assert!(
+            error.to_string().contains("invalid digit"),
+            "the parse error is carried: {error}"
+        );
+
+        let mut dom = VirtualDom::new(clean);
+        dom.rebuild_in_place();
+        assert!(render_error(&dom).is_none());
+        assert_rendered_cleanly(&dom);
+    }
+
+    #[test]
+    fn an_error_your_own_error_boundary_handles_never_reaches_render_error() {
+        fn app() -> Element {
+            rsx! {
+                ErrorBoundary {
+                    handle_error: |_| rsx! { "handled" },
+                    ReturnsErr {}
+                }
+            }
+        }
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        assert!(render_error(&dom).is_none());
+        // The boundary swaps in its fallback on the next render.
         rerender(&mut dom);
-        assert_eq!(sim.count(&dom), 0);
-        assert!(!sim.sort(&mut dom, 0, 1));
+        assert!(dioxus_ssr::render(&dom).contains("handled"));
+    }
+
+    #[test]
+    fn nothing_has_failed_before_the_first_render() {
+        fn app() -> Element {
+            rsx! {
+                ReturnsErr {}
+            }
+        }
+        let dom = VirtualDom::new(app);
+        assert!(render_error(&dom).is_none());
+    }
+
+    #[test]
+    fn rerender_fails_when_a_rerender_breaks_a_component() {
+        #[derive(Clone, Props)]
+        struct BreakProps {
+            body: Rc<Cell<Body>>,
+        }
+        impl PartialEq for BreakProps {
+            fn eq(&self, other: &Self) -> bool {
+                Rc::ptr_eq(&self.body, &other.body)
+            }
+        }
+        fn app(props: BreakProps) -> Element {
+            rsx! {
+                AssertsInItsBody { body: props.body.get() }
+            }
+        }
+
+        let body = Rc::new(Cell::new(Body::Sound));
+        let mut dom = VirtualDom::new_with_props(app, BreakProps { body: body.clone() });
+        dom.rebuild_in_place();
+        assert_rendered_cleanly(&dom);
+
+        body.set(Body::Broken);
+        dom.mark_dirty(ScopeId::APP);
+        let message = expect_panic(|| rerender(&mut dom));
+        assert!(message.contains("failed to render"), "{message}");
     }
 }

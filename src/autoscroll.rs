@@ -957,6 +957,7 @@ mod tests {
     use std::cell::Cell;
 
     use super::*;
+    use crate::test::harness::TestDom;
 
     #[derive(Clone, Props)]
     struct DynamicPointerProps {
@@ -976,7 +977,7 @@ mod tests {
         }
     }
 
-    fn flush_effects(dom: &mut VirtualDom) {
+    fn flush_effects(dom: &mut TestDom) {
         for _ in 0..3 {
             dom.process_events();
             dom.render_immediate(&mut dioxus::core::NoOpMutations);
@@ -986,7 +987,7 @@ mod tests {
     #[test]
     fn external_pointer_prop_changes_start_and_stop_the_clock() {
         let state = Rc::new(Cell::new(AutoScrollTrigger::Disabled));
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             dynamic_pointer_app,
             DynamicPointerProps {
                 state: state.clone(),
@@ -994,27 +995,27 @@ mod tests {
         );
         dom.rebuild_in_place();
         flush_effects(&mut dom);
-        assert!(!dioxus_ssr::render(&dom).contains("position: absolute; width: 0"));
+        assert!(!dioxus_ssr::render(dom.vdom()).contains("position: absolute; width: 0"));
 
         state.set(AutoScrollTrigger::External(Point::new(5.0, 5.0)));
         dom.mark_dirty(ScopeId::APP);
         flush_effects(&mut dom);
-        assert!(dioxus_ssr::render(&dom).contains("position: absolute; width: 0"));
+        assert!(dioxus_ssr::render(dom.vdom()).contains("position: absolute; width: 0"));
 
         state.set(AutoScrollTrigger::Auto);
         dom.mark_dirty(ScopeId::APP);
         flush_effects(&mut dom);
-        assert!(!dioxus_ssr::render(&dom).contains("position: absolute; width: 0"));
+        assert!(!dioxus_ssr::render(dom.vdom()).contains("position: absolute; width: 0"));
 
         state.set(AutoScrollTrigger::External(Point::new(5.0, 5.0)));
         dom.mark_dirty(ScopeId::APP);
         flush_effects(&mut dom);
-        assert!(dioxus_ssr::render(&dom).contains("position: absolute; width: 0"));
+        assert!(dioxus_ssr::render(dom.vdom()).contains("position: absolute; width: 0"));
 
         state.set(AutoScrollTrigger::Active);
         dom.mark_dirty(ScopeId::APP);
         flush_effects(&mut dom);
-        assert!(!dioxus_ssr::render(&dom).contains("position: absolute; width: 0"));
+        assert!(!dioxus_ssr::render(dom.vdom()).contains("position: absolute; width: 0"));
     }
 
     #[test]
@@ -1108,18 +1109,17 @@ mod tests {
 
     #[test]
     fn nested_coordinator_hands_boundary_to_outer_container() {
-        let mut dom = VirtualDom::new(coordinator_probe);
+        let mut dom = TestDom::new(coordinator_probe);
         dom.rebuild_in_place();
     }
 
     #[test]
     fn clock_sentinel_renders_after_children_to_preserve_nth_child() {
         let state = Rc::new(Cell::new(AutoScrollTrigger::External(Point::new(5.0, 5.0))));
-        let mut dom =
-            VirtualDom::new_with_props(dynamic_pointer_app, DynamicPointerProps { state });
+        let mut dom = TestDom::new_with_props(dynamic_pointer_app, DynamicPointerProps { state });
         dom.rebuild_in_place();
         flush_effects(&mut dom);
-        let html = dioxus_ssr::render(&dom);
+        let html = dioxus_ssr::render(dom.vdom());
         let child_pos = html.find("receiver").expect("child rendered");
         let sentinel_pos = html
             .find("position: absolute; width: 0")
@@ -1226,9 +1226,9 @@ mod tests {
                 }
             }
         }
-        let mut dom = VirtualDom::new(app);
+        let mut dom = TestDom::new(app);
         dom.rebuild_in_place();
-        let html = dioxus_ssr::render(&dom);
+        let html = dioxus_ssr::render(dom.vdom());
         assert_eq!(
             html.matches("@keyframes dnd-scroll-clock").count(),
             1,
@@ -1247,10 +1247,10 @@ mod tests {
                 }
             }
         }
-        let mut list_dom = VirtualDom::new(list_app);
+        let mut list_dom = TestDom::new(list_app);
         list_dom.rebuild_in_place();
         flush_effects(&mut list_dom);
-        let list_html = dioxus_ssr::render(&list_dom);
+        let list_html = dioxus_ssr::render(list_dom.vdom());
         let ul_start = list_html.find("<ul").expect("<ul> rendered");
         let ul_end = list_html.find("</ul>").expect("</ul> rendered");
         let ul_inner = &list_html[ul_start..ul_end];
@@ -1274,10 +1274,10 @@ mod tests {
                 }
             }
         }
-        let mut tbody_dom = VirtualDom::new(tbody_app);
+        let mut tbody_dom = TestDom::new(tbody_app);
         tbody_dom.rebuild_in_place();
         flush_effects(&mut tbody_dom);
-        let tbody_html = dioxus_ssr::render(&tbody_dom);
+        let tbody_html = dioxus_ssr::render(tbody_dom.vdom());
         let tbody_start = tbody_html.find("<tbody").expect("<tbody> rendered");
         let tbody_end = tbody_html.find("</tbody>").expect("</tbody> rendered");
         let tbody_inner = &tbody_html[tbody_start..tbody_end];

@@ -554,6 +554,7 @@ mod tests {
     use std::cell::Cell;
 
     use super::*;
+    use crate::test::harness::TestDom;
 
     #[test]
     fn flip_style_preserves_inline_and_namespaced_caller_styles_in_invert_and_rest() {
@@ -622,14 +623,14 @@ mod tests {
     #[test]
     fn changing_duration_or_easing_updates_rest_style_and_keeps_caller_styles() {
         let state = Rc::new(Cell::new((0usize, Duration::from_millis(200), "ease")));
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             flip_config_app,
             FlipConfigProps {
                 state: state.clone(),
             },
         );
         dom.rebuild_in_place();
-        let initial = dioxus_ssr::render(&dom);
+        let initial = dioxus_ssr::render(dom.vdom());
         assert!(initial.contains(
             "color: red; opacity:0.75; transform: none; transition: transform 200ms ease;"
         ));
@@ -638,7 +639,7 @@ mod tests {
         dom.mark_dirty(ScopeId::APP);
         dom.process_events();
         dom.render_immediate(&mut dioxus::core::NoOpMutations);
-        let updated = dioxus_ssr::render(&dom);
+        let updated = dioxus_ssr::render(dom.vdom());
         assert!(updated.contains(
             "color: red; opacity:0.75; transform: none; transition: transform 350ms linear;"
         ));
@@ -729,9 +730,9 @@ mod tests {
             }
         }
 
-        let mut dom = VirtualDom::new(app);
+        let mut dom = TestDom::new(app);
         dom.rebuild_in_place();
-        let html = dioxus_ssr::render(&dom);
+        let html = dioxus_ssr::render(dom.vdom());
         assert!(
             html.contains(r#"<ul class="flip-ul"><li "#) && html.contains(">row</li></ul>"),
             "FlipItem(Li) must render directly inside <ul>: {html}"
@@ -758,9 +759,9 @@ mod tests {
                     }
                 }
             }
-            let mut dom = VirtualDom::new_with_props(app, TagProps { tag });
+            let mut dom = TestDom::new_with_props(app, TagProps { tag });
             dom.rebuild_in_place();
-            dioxus_ssr::render(&dom)
+            dioxus_ssr::render(dom.vdom())
         }
 
         let td_html = render_tag(ElementTag::Td);

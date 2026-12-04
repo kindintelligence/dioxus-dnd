@@ -593,6 +593,7 @@ pub fn SelectionCount<K: DndPayload>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test::harness::{expect_panic, TestDom};
 
     fn ctrl_click_anchor_probe() -> Element {
         let mut selection = use_selection::<u8>();
@@ -615,7 +616,7 @@ mod tests {
 
     #[test]
     fn ctrl_click_moves_the_range_anchor() {
-        let mut dom = VirtualDom::new(ctrl_click_anchor_probe);
+        let mut dom = TestDom::new(ctrl_click_anchor_probe);
         dom.rebuild_in_place();
     }
 
@@ -645,7 +646,7 @@ mod tests {
 
     #[test]
     fn keyboard_range_reanchors_when_anchored_item_leaves_ordered() {
-        let mut dom = VirtualDom::new(keyboard_range_stale_anchor_probe);
+        let mut dom = TestDom::new(keyboard_range_stale_anchor_probe);
         dom.rebuild_in_place();
     }
 
@@ -654,7 +655,7 @@ mod tests {
         use crate::sortable::{
             SortableGroupId, SortableOverlay, SortablePayload, SortableProvider,
         };
-        use crate::test::{drag_sim, rerender, DragSimProbe};
+        use crate::test::{drag_sim, DragSimProbe};
 
         #[derive(Clone, PartialEq)]
         struct Minimal(u32);
@@ -677,9 +678,9 @@ mod tests {
             }
         }
 
-        let mut sel_dom = VirtualDom::new(sel_app);
+        let mut sel_dom = TestDom::new(sel_app);
         sel_dom.rebuild_in_place();
-        let sel_html = dioxus_ssr::render(&sel_dom);
+        let sel_html = dioxus_ssr::render(sel_dom.vdom());
         assert!(
             sel_html.contains(r#"<ul class="sel-ul"><li "#) && sel_html.contains(">sel</li></ul>"),
             "SelectableDraggable(Li) must render a single <li> without inner divs: {sel_html}"
@@ -697,38 +698,32 @@ mod tests {
                 }
             }
         }
-        let mut sdom = VirtualDom::new(sortable_count_app);
+        let mut sdom = TestDom::new(sortable_count_app);
         sdom.rebuild_in_place();
         let mut sim = drag_sim::<SortablePayload<u32>>();
         sim.pick_up(
-            &sdom,
+            sdom.vdom(),
             SortablePayload::new(G, 1, 0).with_selected(vec![1, 2, 3]),
         );
-        rerender(&mut sdom);
-        let html = dioxus_ssr::render(&sdom);
+        sdom.rerender();
+        let html = dioxus_ssr::render(sdom.vdom());
         let expected = (crate::core::DndStrings::default().selection_count)(3);
         assert!(html.contains(&expected), "expected {expected:?} in: {html}");
-        sim.cancel(&sdom);
+        sim.cancel(sdom.vdom());
     }
 
     #[test]
     fn selection_count_outside_providers_panics_mentioning_both_providers() {
-        let mut dom = VirtualDom::new(|| rsx! {});
+        let mut dom = TestDom::new(|| rsx! {});
         dom.rebuild_in_place();
-        let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let msg = expect_panic(|| {
             dom.in_scope(ScopeId::APP, || {
                 let _ = SelectionCount(SelectionCountProps {
                     phantom: std::marker::PhantomData::<u32>,
                     attributes: Vec::new(),
                 });
             });
-        }))
-        .expect_err("SelectionCount outside any provider must panic");
-        let msg = err
-            .downcast_ref::<String>()
-            .map(String::as_str)
-            .or_else(|| err.downcast_ref::<&'static str>().copied())
-            .unwrap_or("");
+        });
         assert!(
             msg.contains("DndProvider<Vec<u32>>") && msg.contains("SortableProvider<u32>"),
             "unexpected panic message: {msg}"

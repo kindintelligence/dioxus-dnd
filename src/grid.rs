@@ -654,6 +654,7 @@ pub fn SortableGrid(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test::harness::TestDom;
 
     #[test]
     fn grid_coordinates_round_trip() {
@@ -711,9 +712,9 @@ mod tests {
                 }
             }
         }
-        let mut dom = VirtualDom::new(app);
+        let mut dom = TestDom::new(app);
         dom.rebuild_in_place();
-        let html = dioxus_ssr::render(&dom);
+        let html = dioxus_ssr::render(dom.vdom());
         assert!(html.contains("tile-0"));
         assert!(html.contains("tile-2"));
         assert!(html.contains(r#"data-mode="insert""#));
@@ -731,9 +732,9 @@ mod tests {
                 }
             }
         }
-        let mut dom = VirtualDom::new(app);
+        let mut dom = TestDom::new(app);
         dom.rebuild_in_place();
-        let html = dioxus_ssr::render(&dom);
+        let html = dioxus_ssr::render(dom.vdom());
         assert!(
             html.contains("grid-template-columns: repeat(1, minmax(0, 1fr));"),
             "cols == 0 must clamp to repeat(1, minmax(0, 1fr)): {html}"
@@ -808,9 +809,9 @@ mod tests {
                 }
             }
         }
-        let mut dom = VirtualDom::new(app);
+        let mut dom = TestDom::new(app);
         dom.rebuild_in_place();
-        let html = dioxus_ssr::render(&dom);
+        let html = dioxus_ssr::render(dom.vdom());
         assert!(
             html.contains(r#"<ul style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));" data-mode="insert" class="tile-grid">"#),
             "root container must render <ul> with grid style, mode, and forwarded class: {html}"
@@ -876,7 +877,7 @@ mod tests {
         let len = Rc::new(Cell::new(4));
         let events = Rc::new(RefCell::new(Vec::new()));
 
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             app,
             ProbeProps {
                 registry: registry_slot.clone(),
@@ -968,7 +969,7 @@ mod tests {
         let list_events = Rc::new(RefCell::new(Vec::new()));
         let grid_events = Rc::new(RefCell::new(Vec::new()));
 
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             app,
             MultiProps {
                 registry: registry_slot.clone(),
@@ -1025,9 +1026,9 @@ mod tests {
                 }
             }
         }
-        let mut dom = VirtualDom::new(app);
+        let mut dom = TestDom::new(app);
         dom.rebuild_in_place();
-        let html = dioxus_ssr::render(&dom);
+        let html = dioxus_ssr::render(dom.vdom());
         let tbody_end = html.find("</tbody>").expect("</tbody> rendered");
         let style_pos = html.find("<style").expect("<style> rendered");
         assert!(

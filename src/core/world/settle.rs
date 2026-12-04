@@ -111,6 +111,7 @@ mod tests {
 
     use super::*;
     use crate::core::{DragMode, DropEffect, Point, Rect};
+    use crate::test::harness::TestDom;
 
     thread_local! {
         static WORLD: RefCell<Option<DndWorld<String>>> = const { RefCell::new(None) };
@@ -124,7 +125,7 @@ mod tests {
 
     #[test]
     fn stale_generation_cannot_finish_its_successor() {
-        let mut dom = VirtualDom::new(test_app);
+        let mut dom = TestDom::new(test_app);
         dom.rebuild_in_place();
         let world = WORLD.with_borrow(|slot| slot.expect("test world"));
         dom.in_runtime(|| {
@@ -156,7 +157,7 @@ mod tests {
 
     #[test]
     fn cancelled_context_settle_retires_the_claim_tokens() {
-        let mut dom = VirtualDom::new(test_app);
+        let mut dom = TestDom::new(test_app);
         dom.rebuild_in_place();
         let world = WORLD.with_borrow(|slot| slot.expect("test world"));
         dom.in_runtime(|| {

@@ -737,26 +737,15 @@ pub fn element_point(evt: &DragEvent) -> Point {
 mod tests {
     use super::*;
     use crate::sortable::SortableProvider;
-
-    fn capture_panic(f: impl FnOnce()) -> String {
-        let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
-            .expect_err("expected hook call to panic");
-        if let Some(msg) = err.downcast_ref::<String>() {
-            msg.clone()
-        } else if let Some(msg) = err.downcast_ref::<&'static str>() {
-            (*msg).to_string()
-        } else {
-            panic!("unexpected non-string panic payload");
-        }
-    }
+    use crate::test::harness::{expect_panic, TestDom};
 
     #[test]
     fn use_dnd_outside_provider_panics_with_actionable_message() {
         let seen = Rc::new(RefCell::new(None::<String>));
         let seen_app = seen.clone();
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             |slot: Rc<RefCell<Option<String>>>| {
-                *slot.borrow_mut() = Some(capture_panic(|| {
+                *slot.borrow_mut() = Some(expect_panic(|| {
                     let _ = use_dnd::<u32>();
                 }));
                 rsx! {}
@@ -784,14 +773,14 @@ mod tests {
 
         #[component]
         fn Child(props: SlotProps) -> Element {
-            *props.slot.borrow_mut() = Some(capture_panic(|| {
+            *props.slot.borrow_mut() = Some(expect_panic(|| {
                 let _ = use_dnd::<u32>();
             }));
             rsx! {}
         }
 
         let seen = Rc::new(RefCell::new(None::<String>));
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             |props: SlotProps| {
                 rsx! {
                     SortableProvider::<u32> {
@@ -813,9 +802,9 @@ mod tests {
     fn use_zone_registry_outside_provider_panics_with_actionable_message() {
         let seen = Rc::new(RefCell::new(None::<String>));
         let seen_app = seen.clone();
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             |slot: Rc<RefCell<Option<String>>>| {
-                *slot.borrow_mut() = Some(capture_panic(|| {
+                *slot.borrow_mut() = Some(expect_panic(|| {
                     let _ = use_zone_registry::<u32>();
                 }));
                 rsx! {}
@@ -842,14 +831,14 @@ mod tests {
 
         #[component]
         fn Child(props: SlotProps) -> Element {
-            *props.slot.borrow_mut() = Some(capture_panic(|| {
+            *props.slot.borrow_mut() = Some(expect_panic(|| {
                 let _ = use_zone_registry::<u32>();
             }));
             rsx! {}
         }
 
         let seen = Rc::new(RefCell::new(None::<String>));
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             |props: SlotProps| {
                 rsx! {
                     SortableProvider::<u32> {
@@ -872,9 +861,9 @@ mod tests {
     fn use_rect_refresh_outside_provider_panics_with_actionable_message() {
         let seen = Rc::new(RefCell::new(None::<String>));
         let seen_app = seen.clone();
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             |slot: Rc<RefCell<Option<String>>>| {
-                *slot.borrow_mut() = Some(capture_panic(|| {
+                *slot.borrow_mut() = Some(expect_panic(|| {
                     let _ = use_rect_refresh();
                 }));
                 rsx! {}

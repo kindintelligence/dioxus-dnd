@@ -143,6 +143,7 @@ pub(crate) fn use_reduced_motion_css() -> Option<Element> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test::harness::TestDom;
 
     #[test]
     fn reorder_bounds_and_overflow_checks() {
@@ -177,9 +178,9 @@ mod tests {
                 ReorderButtons { index: usize::MAX, total: usize::MAX, on_sort: move |_| {} }
             }
         }
-        let mut dom = VirtualDom::new(app);
+        let mut dom = TestDom::new(app);
         dom.rebuild_in_place();
-        let html = dioxus_ssr::render(&dom);
+        let html = dioxus_ssr::render(dom.vdom());
         assert_eq!(
             html.matches("disabled=true").count() + html.matches("disabled=\"true\"").count(),
             4,

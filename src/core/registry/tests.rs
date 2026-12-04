@@ -11,6 +11,7 @@ use super::{
 use crate::core::collision::{CollisionStrategy, HoverRetention, ReleasePolicy};
 use crate::core::effects::{DropEffects, DropQuery};
 use crate::core::types::{Direction, DropEffect, Point, Rect, Step, ZoneId};
+use crate::test::harness::{expect_panic, TestDom};
 
 #[test]
 fn cycle_steps_and_wraps() {
@@ -61,7 +62,7 @@ fn equality_probe() -> Element {
 
 #[test]
 fn equality_covers_every_registry_storage_handle() {
-    let mut dom = VirtualDom::new(equality_probe);
+    let mut dom = TestDom::new(equality_probe);
     dom.rebuild_in_place();
 }
 
@@ -96,7 +97,7 @@ fn single_negotiation_probe() -> Element {
 
 #[test]
 fn resolution_negotiates_each_candidate_once() {
-    let mut dom = VirtualDom::new(single_negotiation_probe);
+    let mut dom = TestDom::new(single_negotiation_probe);
     dom.rebuild_in_place();
 }
 
@@ -121,7 +122,7 @@ fn reentrant_acceptance_probe() -> Element {
 
 #[test]
 fn acceptance_callbacks_run_without_a_registry_borrow() {
-    let mut dom = VirtualDom::new(reentrant_acceptance_probe);
+    let mut dom = TestDom::new(reentrant_acceptance_probe);
     dom.rebuild_in_place();
 }
 
@@ -175,7 +176,7 @@ fn query_policy_pipeline_probe() -> Element {
 
 #[test]
 fn query_lookups_share_the_policy_pipeline() {
-    let mut dom = VirtualDom::new(query_policy_pipeline_probe);
+    let mut dom = TestDom::new(query_policy_pipeline_probe);
     dom.rebuild_in_place();
 }
 
@@ -253,7 +254,7 @@ fn resolve_skips_unmeasured_acceptance_and_nan_probe() -> Element {
 
 #[test]
 fn resolve_skips_unmeasured_zones_and_rejects_nan() {
-    let mut dom = VirtualDom::new(resolve_skips_unmeasured_acceptance_and_nan_probe);
+    let mut dom = TestDom::new(resolve_skips_unmeasured_acceptance_and_nan_probe);
     dom.rebuild_in_place();
 }
 
@@ -295,7 +296,7 @@ fn rect_refresh_reentrant_probe() -> Element {
 
 #[test]
 fn rect_refresh_allows_reentrant_register_and_unregister() {
-    let mut dom = VirtualDom::new(rect_refresh_reentrant_probe);
+    let mut dom = TestDom::new(rect_refresh_reentrant_probe);
     dom.rebuild_in_place();
 }
 
@@ -374,13 +375,13 @@ fn builtin_resolve_geometry_and_sticky_filter_probe() -> Element {
 
 #[test]
 fn builtin_resolve_and_sticky_hover_filter_geometry_before_callbacks() {
-    let mut dom = VirtualDom::new(builtin_resolve_geometry_and_sticky_filter_probe);
+    let mut dom = TestDom::new(builtin_resolve_geometry_and_sticky_filter_probe);
     dom.rebuild_in_place();
 }
 
 #[test]
 fn priority_and_first_match_fallthrough_and_rejected_under() {
-    let mut dom = VirtualDom::new(|| {
+    let mut dom = TestDom::new(|| {
         let mut registry = ZoneRegistry::<u8>::new();
 
         let mut dock = ZoneRecord::new(ZoneId::new(1), Callback::new(|_| {}));
@@ -537,7 +538,7 @@ fn priority_and_first_match_fallthrough_and_rejected_under() {
 
 #[test]
 fn warn_if_unmounted_trips_once_only_when_zones_have_no_handles_or_rects() {
-    let mut dom = VirtualDom::new(|| {
+    let mut dom = TestDom::new(|| {
         let mut registry = ZoneRegistry::<u8>::new();
         registry.warn_if_unmounted(UnmountedWarnContext::DragStarted);
         assert!(!*registry.warned_unmounted.read());
@@ -573,7 +574,7 @@ fn acceptance_cache_spills_cleanly_above_inline_threshold() {
 
 #[test]
 fn lazy_hover_skips_query_construction_for_unconditional_zones() {
-    let mut dom = VirtualDom::new(|| {
+    let mut dom = TestDom::new(|| {
         let mut registry = ZoneRegistry::<u8>::new();
         let r1 = registry.register(ZoneRecord::new(ZoneId::new(1), Callback::new(|_| {})));
         let r2 = registry.register(ZoneRecord::new(ZoneId::new(2), Callback::new(|_| {})));

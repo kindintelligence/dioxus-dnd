@@ -286,6 +286,7 @@ pub fn CanvasDropZone<T: DndPayload>(
 mod tests {
     use super::*;
     use crate::core::{use_dnd, use_zone_registry, DropEffect};
+    use crate::test::harness::TestDom;
 
     #[test]
     fn snap_and_clamp() {
@@ -468,7 +469,7 @@ mod tests {
             }
         }
 
-        let mut dom = VirtualDom::new(app);
+        let mut dom = TestDom::new(app);
         dom.rebuild_in_place();
         // Re-render to verify CanvasDropZoneInstance does not self-parent from its own ParentZone.
         dom.mark_dirty(ScopeId::APP);
@@ -548,7 +549,7 @@ mod tests {
         }
 
         let calls = Rc::new(Cell::new(0));
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             app,
             ShortCircuitProps {
                 calls: calls.clone(),

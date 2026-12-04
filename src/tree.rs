@@ -956,6 +956,7 @@ pub fn TreeNodeTarget<T: DndPayload>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test::harness::TestDom;
 
     #[test]
     fn node_id_from_u64() {
@@ -1118,7 +1119,7 @@ mod tests {
         }
 
         DROPS.with_borrow_mut(Vec::clear);
-        let mut dom = VirtualDom::new(app);
+        let mut dom = TestDom::new(app);
         dom.rebuild_in_place();
         let (mut ctx, mut reg) = STATE.with_borrow(|slot| slot.expect("probe mounted"));
         let zones = dom.in_runtime(|| reg.records());
@@ -1142,7 +1143,7 @@ mod tests {
             ctx.update_pointer(Point::new(50.0, 40.0));
         });
         dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
-        let upper_center_html = dioxus_ssr::render(&dom);
+        let upper_center_html = dioxus_ssr::render(dom.vdom());
         assert!(
             upper_center_html.contains(r#"data-intent="before""#),
             "upper center of 100px leaf row should fall back to before: {upper_center_html}"
@@ -1152,7 +1153,7 @@ mod tests {
             ctx.update_pointer(Point::new(50.0, 60.0));
         });
         dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
-        let lower_center_html = dioxus_ssr::render(&dom);
+        let lower_center_html = dioxus_ssr::render(dom.vdom());
         assert!(
             lower_center_html.contains(r#"data-intent="after""#),
             "lower center of 100px leaf row should fall back to after: {lower_center_html}"
@@ -1163,7 +1164,7 @@ mod tests {
             ctx.update_pointer(Point::new(50.0, 210.0));
         });
         dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
-        let rejected_band_html = dioxus_ssr::render(&dom);
+        let rejected_band_html = dioxus_ssr::render(dom.vdom());
         assert!(
             !rejected_band_html.contains("data-intent"),
             "rejected Before band on Into-only node must not set data-intent: {rejected_band_html}"
@@ -1581,7 +1582,7 @@ mod tests {
         assert_eq!(nodes, cyclic);
     }
 
-    fn flush_effects(dom: &mut VirtualDom) {
+    fn flush_effects(dom: &mut TestDom) {
         for _ in 0..3 {
             dom.process_events();
             dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
@@ -1653,7 +1654,7 @@ mod tests {
         }
 
         EXPANDED.with_borrow_mut(Vec::clear);
-        let mut dom = VirtualDom::new(app);
+        let mut dom = TestDom::new(app);
         dom.rebuild_in_place();
         let (mut ctx, mut reg) = STATE.with_borrow(|slot| slot.expect("probe mounted"));
         let pings = REFRESH_PINGS.with_borrow(|slot| slot.clone().expect("refresh probe"));
@@ -1690,7 +1691,7 @@ mod tests {
             pings.get() >= 1,
             "zero-delay expand must ping RectRefresh so revealed children measure mid-drag"
         );
-        let instant_html = dioxus_ssr::render(&dom);
+        let instant_html = dioxus_ssr::render(dom.vdom());
         assert!(
             !instant_html.contains("dnd-tree-expand"),
             "zero-delay expand must not mount a CSS animation sentinel: {instant_html}"
@@ -1720,7 +1721,7 @@ mod tests {
             ctx.update_pointer(Point::new(50.0, 150.0));
         });
         flush_effects(&mut dom);
-        let delayed_html = dioxus_ssr::render(&dom);
+        let delayed_html = dioxus_ssr::render(dom.vdom());
         assert!(
             delayed_html.contains("@keyframes dnd-tree-expand"),
             "delayed spring-load must inject @keyframes sentinel: {delayed_html}"
@@ -1739,7 +1740,7 @@ mod tests {
             ctx.update_pointer(Point::new(50.0, 190.0));
         });
         flush_effects(&mut dom);
-        let after_html = dioxus_ssr::render(&dom);
+        let after_html = dioxus_ssr::render(dom.vdom());
         assert!(
             !after_html.contains("dnd-tree-expand"),
             "leaving Into band must unmount the CSS sentinel: {after_html}"
@@ -1750,7 +1751,7 @@ mod tests {
             ctx.update_pointer(Point::new(50.0, 250.0));
         });
         flush_effects(&mut dom);
-        let tr_html = dioxus_ssr::render(&dom);
+        let tr_html = dioxus_ssr::render(dom.vdom());
         assert!(
             tr_html.contains(r#"<tr data-intent="into"><td>table-folder</td><td "#),
             "ElementTag::Tr must place its spring-load sentinel inside a valid <td> after children: {tr_html}"
@@ -1801,10 +1802,10 @@ mod tests {
         }
 
         DROPS.with_borrow_mut(Vec::clear);
-        let mut dom = VirtualDom::new(app);
+        let mut dom = TestDom::new(app);
         dom.rebuild_in_place();
 
-        let idle_html = dioxus_ssr::render(&dom);
+        let idle_html = dioxus_ssr::render(dom.vdom());
         assert!(
             idle_html.contains("<li>nested-item</li>"),
             "as_tag: ElementTag::Li must render an <li> without stale data attributes: {idle_html}"
@@ -1829,7 +1830,7 @@ mod tests {
             ctx.update_pointer(Point::new(28.0, 110.0));
         });
         dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
-        let after_html = dioxus_ssr::render(&dom);
+        let after_html = dioxus_ssr::render(dom.vdom());
         assert!(
             after_html.contains(r#"<li data-intent="after" data-target-depth="1">"#),
             "After hover at x=18 (indent 16) on depth-2 row should emit data-target-depth=1 on <li>: {after_html}"
@@ -1839,7 +1840,7 @@ mod tests {
             ctx.update_pointer(Point::new(14.0, 110.0));
         });
         dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
-        let outdent_html = dioxus_ssr::render(&dom);
+        let outdent_html = dioxus_ssr::render(dom.vdom());
         assert!(
             outdent_html.contains(r#"data-target-depth="0""#),
             "After hover near left edge should emit data-target-depth=0: {outdent_html}"
@@ -1930,10 +1931,10 @@ mod tests {
             }
         }
 
-        let mut dom = VirtualDom::new(app);
+        let mut dom = TestDom::new(app);
         dom.rebuild_in_place();
 
-        let idle_html = dioxus_ssr::render(&dom);
+        let idle_html = dioxus_ssr::render(dom.vdom());
         assert!(
             !idle_html.contains("data-rejected"),
             "idle tree rows must omit data-rejected (and strip caller overrides): {idle_html}"
@@ -1962,7 +1963,7 @@ mod tests {
             update_drag_hover(reg, &mut ctx, None, p, DropEffect::Move);
         });
         dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
-        let cycle_html = dioxus_ssr::render(&dom);
+        let cycle_html = dioxus_ssr::render(dom.vdom());
         assert!(
             cycle_html.contains(r#"data-rejected="true" id="cycle-row""#)
                 || cycle_html.contains(r#"id="cycle-row" data-rejected="true""#),
@@ -1979,7 +1980,7 @@ mod tests {
             update_drag_hover(reg, &mut ctx, None, p, DropEffect::Move);
         });
         dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
-        let disallowed_band_html = dioxus_ssr::render(&dom);
+        let disallowed_band_html = dioxus_ssr::render(dom.vdom());
         assert!(
             disallowed_band_html.contains(r#"data-rejected="true" id="into-only-row""#)
                 || disallowed_band_html.contains(r#"id="into-only-row" data-rejected="true""#),
@@ -1997,7 +1998,7 @@ mod tests {
             update_drag_hover(reg, &mut ctx, None, p, DropEffect::Move);
         });
         dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
-        let accepted_html = dioxus_ssr::render(&dom);
+        let accepted_html = dioxus_ssr::render(dom.vdom());
         assert!(
             accepted_html.contains(r#"data-intent="into""#),
             "accepted Into band must emit data-intent=\"into\": {accepted_html}"
@@ -2014,7 +2015,7 @@ mod tests {
             update_drag_hover(reg, &mut ctx, None, p, DropEffect::None);
         });
         dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
-        let none_effect_html = dioxus_ssr::render(&dom);
+        let none_effect_html = dioxus_ssr::render(dom.vdom());
         assert!(
             none_effect_html.contains(r#"data-rejected="true" id="open-row""#)
                 || none_effect_html.contains(r#"id="open-row" data-rejected="true""#),
@@ -2028,7 +2029,7 @@ mod tests {
             update_drag_hover(reg, &mut ctx, None, p, DropEffect::Move);
         });
         dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
-        let left_html = dioxus_ssr::render(&dom);
+        let left_html = dioxus_ssr::render(dom.vdom());
         assert!(
             !left_html.contains("data-rejected") && !left_html.contains("data-intent"),
             "leaving all rows must clear data-rejected and data-intent: {left_html}"

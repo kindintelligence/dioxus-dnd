@@ -254,6 +254,7 @@ mod tests {
     use super::*;
     use crate::core::state::DragState;
     use crate::core::types::Rect;
+    use crate::test::harness::TestDom;
 
     thread_local! {
         static CONTEXT: RefCell<Option<DndContext<String>>> = const { RefCell::new(None) };
@@ -298,7 +299,7 @@ mod tests {
     #[test]
     fn tracked_source_completion_is_exactly_once() {
         COMPLETIONS.with_borrow_mut(|calls| calls.clear());
-        let mut dom = VirtualDom::new(probe);
+        let mut dom = TestDom::new(probe);
         dom.rebuild_in_place();
         let mut dnd = context();
 
@@ -351,7 +352,7 @@ mod tests {
     #[test]
     fn successful_source_completion_preserves_settle_payload() {
         COMPLETIONS.with_borrow_mut(|calls| calls.clear());
-        let mut dom = VirtualDom::new(probe);
+        let mut dom = TestDom::new(probe);
         dom.rebuild_in_place();
         let mut dnd = context();
         let session = dom.in_runtime(|| {
@@ -380,7 +381,7 @@ mod tests {
 
     #[test]
     fn cancellation_callback_replacement_is_not_overwritten_by_outer_start() {
-        let mut dom = VirtualDom::new(probe);
+        let mut dom = TestDom::new(probe);
         dom.rebuild_in_place();
         let mut dnd = context();
 
@@ -408,7 +409,7 @@ mod tests {
     #[test]
     fn committed_success_survives_source_cleanup_during_delivery() {
         COMPLETIONS.with_borrow_mut(|calls| calls.clear());
-        let mut dom = VirtualDom::new(probe);
+        let mut dom = TestDom::new(probe);
         dom.rebuild_in_place();
         let mut dnd = context();
         let session = dom.in_runtime(|| {
@@ -435,7 +436,7 @@ mod tests {
     #[test]
     fn abandon_session_preserves_monitor_started_replacement_completion() {
         COMPLETIONS.with_borrow_mut(|calls| calls.clear());
-        let mut dom = VirtualDom::new(probe);
+        let mut dom = TestDom::new(probe);
         dom.rebuild_in_place();
         let mut dnd = context();
 
@@ -488,7 +489,7 @@ mod tests {
     #[test]
     fn start_tracked_generated_uses_generated_identity_and_tracks_completion() {
         COMPLETIONS.with_borrow_mut(|calls| calls.clear());
-        let mut dom = VirtualDom::new(probe);
+        let mut dom = TestDom::new(probe);
         dom.rebuild_in_place();
         let mut dnd = context();
 

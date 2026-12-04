@@ -414,6 +414,7 @@ mod tests {
     use super::*;
     use crate::core::monitor::CancelReason;
     use crate::core::types::{DragMode, DropEffect};
+    use crate::test::harness::TestDom;
 
     thread_local! {
         static WORLD: RefCell<Option<DndWorld<String>>> = const { RefCell::new(None) };
@@ -445,7 +446,7 @@ mod tests {
 
     #[test]
     fn source_completion_started_drag_owns_replacement_metadata() {
-        let mut dom = VirtualDom::new(test_app);
+        let mut dom = TestDom::new(test_app);
         dom.rebuild_in_place();
         let world = WORLD.with_borrow(|slot| slot.expect("test world"));
         let completion = COMPLETION.with_borrow(|slot| slot.expect("completion callback"));
@@ -479,13 +480,24 @@ mod tests {
         });
     }
 
+    fn noop_completion_app() -> Element {
+        let world = use_hook(DndWorld::<String>::new);
+        let completion = use_callback(|_: DragCompletion| {});
+        WORLD.with_borrow_mut(|slot| *slot = Some(world));
+        COMPLETION.with_borrow_mut(|slot| *slot = Some(completion));
+        rsx! {}
+    }
+
     #[test]
     fn cancel_drag_falls_through_when_world_session_is_stale() {
-        let mut dom = VirtualDom::new(|| {
-            let world = use_hook(DndWorld::<String>::new);
-            let completion = use_callback(|_: DragCompletion| {});
+        let mut dom = TestDom::new(noop_completion_app);
+        dom.rebuild_in_place();
+        let world = WORLD.with_borrow(|slot| slot.expect("test world"));
+        let completion = COMPLETION.with_borrow(|slot| slot.expect("completion callback"));
+        // Asserted outside the component: a panic while rendering is caught
+        // and would not fail the test.
+        dom.in_runtime(|| {
             let mut ctx = world.context();
-            let origin = WindowKey::auto();
             let session = ctx.start_tracked(
                 "first".to_string(),
                 None,
@@ -494,7 +506,7 @@ mod tests {
                 DropEffect::Move,
                 completion,
             );
-            world.begin_from(origin);
+            world.begin_from(WindowKey::auto());
             assert_eq!(world.drag_session(), Some(session));
 
             ctx.start(
@@ -513,8 +525,6 @@ mod tests {
             assert!(!ctx.dragging());
             assert!(ctx.payload().is_none());
             assert_eq!(world.drag_session(), None);
-            rsx! {}
         });
-        dom.rebuild_in_place();
     }
 }

@@ -244,6 +244,7 @@ mod web {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test::harness::TestDom;
 
     #[test]
     fn logical_viewport_size_scales_and_rejects_invalid_inputs() {
@@ -266,7 +267,7 @@ mod tests {
     #[test]
     fn viewport_size_is_none_and_never_panics_outside_window_runtime() {
         assert_eq!(viewport_size(), None);
-        let mut dom = VirtualDom::new(|| {
+        let mut dom = TestDom::new(|| {
             assert_eq!(viewport_size(), None);
             rsx! {}
         });

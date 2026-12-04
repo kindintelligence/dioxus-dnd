@@ -5,6 +5,7 @@ use crate::core::types::{Direction, Rect};
 use super::keyboard::{keyboard_drop_points, nav_key, NavKey};
 use super::pointer_handlers::grab_offset_from_rect;
 use super::*;
+use crate::test::harness::TestDom;
 
 #[derive(Clone)]
 struct TestSimPointer {
@@ -325,9 +326,9 @@ fn draggable_as_tag_and_headless_hook_render_semantic_elements() {
         }
     }
 
-    let mut dom = VirtualDom::new(app);
+    let mut dom = TestDom::new(app);
     dom.rebuild_in_place();
-    let html = dioxus_ssr::render(&dom);
+    let html = dioxus_ssr::render(dom.vdom());
     assert!(html.contains("<tr"), "expected <tr> tag: {html}");
     assert!(html.contains("<li"), "expected <li> tag: {html}");
     assert!(html.contains("<article"), "expected <article> tag: {html}");
@@ -383,13 +384,13 @@ fn tr_draggable_uses_td_capture_shield_and_headless_pointer_drag_delivers_drop()
         fn push_root(&mut self, _: ElementId) {}
     }
 
-    fn fire_pointer(dom: &mut VirtualDom, id: ElementId, name: &'static str, data: TestSimPointer) {
+    fn fire_pointer(dom: &mut TestDom, id: ElementId, name: &'static str, data: TestSimPointer) {
         init_draggable_test_converter();
         let evt = CoreEvent::new(
             Rc::new(PlatformEventData::new(Box::new(data))) as Rc<dyn std::any::Any>,
             true,
         );
-        dom.runtime().handle_event(name, evt, id);
+        dom.handle_event(name, evt, id);
         dom.process_events();
     }
 
@@ -456,7 +457,7 @@ fn tr_draggable_uses_td_capture_shield_and_headless_pointer_drag_delivers_drop()
 
     let dropped = Rc::new(Cell::new(0));
     let registry_slot = Rc::new(Cell::new(None));
-    let mut dom = VirtualDom::new_with_props(
+    let mut dom = TestDom::new_with_props(
         app,
         SceneProps {
             dropped: dropped.clone(),
@@ -491,7 +492,7 @@ fn tr_draggable_uses_td_capture_shield_and_headless_pointer_drag_delivers_drop()
         },
     );
     dom.render_immediate(&mut ids);
-    let html_tr_dragging = dioxus_ssr::render(&dom);
+    let html_tr_dragging = dioxus_ssr::render(dom.vdom());
     assert!(
         html_tr_dragging.contains(r#"data-dragging="true""#),
         "{html_tr_dragging}"
@@ -546,7 +547,7 @@ fn tr_draggable_uses_td_capture_shield_and_headless_pointer_drag_delivers_drop()
         },
     );
     dom.render_immediate(&mut ids);
-    let html_over = dioxus_ssr::render(&dom);
+    let html_over = dioxus_ssr::render(dom.vdom());
     assert!(
         html_over.contains(r#"data-over="true""#),
         "headless zone must highlight on hover: {html_over}"
@@ -626,9 +627,9 @@ fn draggable_options_role_tabindex_as_tag_and_children_before_aux() {
         }
     }
 
-    let mut dom = VirtualDom::new(app);
+    let mut dom = TestDom::new(app);
     dom.rebuild_in_place();
-    let html = dioxus_ssr::render(&dom);
+    let html = dioxus_ssr::render(dom.vdom());
 
     let tr_tag = html
         .split("<tr")
@@ -783,7 +784,7 @@ fn merge_with_drop_zone_chains_onmounted_and_composes_sorted_tr_attrs() {
     let delivered = Rc::new(RefCell::new(Vec::new()));
     let dnd_out = Rc::new(Cell::new(None));
     let reg_out = Rc::new(Cell::new(None));
-    let mut dom = VirtualDom::new_with_props(
+    let mut dom = TestDom::new_with_props(
         app,
         Props {
             delivered: delivered.clone(),
@@ -808,7 +809,7 @@ fn merge_with_drop_zone_chains_onmounted_and_composes_sorted_tr_attrs() {
         )))) as Rc<dyn std::any::Any>,
         false,
     );
-    dom.runtime().handle_event("mounted", evt, el);
+    dom.handle_event("mounted", evt, el);
     for _ in 0..4 {
         dom.process_events();
         dom.render_immediate(&mut ids);
@@ -824,19 +825,19 @@ fn merge_with_drop_zone_chains_onmounted_and_composes_sorted_tr_attrs() {
         dom.in_runtime(|| reg.cached_rect(TR_ZONE)),
         Some(expected_rect)
     );
-    assert!(!sim.claim_refocus(&dom, &1u32));
+    assert!(!sim.claim_refocus(dom.vdom(), &1u32));
 
-    sim.pick_up(&dom, 1u32);
-    sim.move_to(&dom, Point::new(100.0, 35.0));
+    sim.pick_up(dom.vdom(), 1u32);
+    sim.move_to(dom.vdom(), Point::new(100.0, 35.0));
     dom.render_immediate(&mut ids);
-    let html = dioxus_ssr::render(&dom);
+    let html = dioxus_ssr::render(dom.vdom());
     assert!(html.contains(r#"data-active="true""#), "{html}");
     assert!(html.contains(r#"data-dragging="true""#), "{html}");
     assert!(html.contains(r#"data-over="true""#), "{html}");
     assert!(html.contains("touch-action"), "{html}");
     assert!(!html.contains(r#"role="button""#), "{html}");
 
-    assert_eq!(sim.release(&dom), Some(TR_ZONE));
+    assert_eq!(sim.release(dom.vdom()), Some(TR_ZONE));
     assert_eq!(delivered.borrow().len(), 1);
 }
 
@@ -894,9 +895,9 @@ fn semantic_table_and_th_tags_preserve_roles_and_valid_table_nesting() {
         }
     }
 
-    let mut dom = VirtualDom::new(app);
+    let mut dom = TestDom::new(app);
     dom.rebuild_in_place();
-    let html = dioxus_ssr::render(&dom);
+    let html = dioxus_ssr::render(dom.vdom());
     assert!(html.contains("<table"), "{html}");
     assert!(html.contains("<thead"), "{html}");
     assert!(html.contains("<tfoot"), "{html}");

@@ -123,7 +123,8 @@ mod tests {
         use_dnd_world, DndProvider, DndWorld, DragMode, DropEffect, DropOutcome, DropZone,
         GlobalPoint, Point, Rect, ScaleFactor, Size, ZoneId,
     };
-    use crate::test::{drag_sim, rerender, DragSimProbe};
+    use crate::test::harness::TestDom;
+    use crate::test::{drag_sim, DragSimProbe};
 
     #[derive(Clone, PartialEq)]
     struct DebugWorldPayload(u8);
@@ -172,10 +173,10 @@ mod tests {
             }
         }
 
-        let mut dom = VirtualDom::new(app);
+        let mut dom = TestDom::new(app);
         dom.rebuild_in_place();
-        rerender(&mut dom);
-        let html = dioxus_ssr::render(&dom);
+        dom.rerender();
+        let html = dioxus_ssr::render(dom.vdom());
         assert!(html.contains("1 zones (0 unmeasured) - idle"), "{html}");
         assert!(
             !html.contains("data-accepts"),
@@ -224,12 +225,12 @@ mod tests {
             }
         }
 
-        let mut dom_a = VirtualDom::new(win_a_app);
+        let mut dom_a = TestDom::new(win_a_app);
         dom_a.rebuild_in_place();
         let world = DEBUG_WORLD
             .with_borrow(|slot| *slot)
             .expect("window A created world");
-        let mut dom_b = VirtualDom::new(win_b_app).with_root_context(world);
+        let mut dom_b = TestDom::new(win_b_app).with_root_context(world);
         dom_b.rebuild_in_place();
 
         let windows = dom_a.in_runtime(|| world.windows());
@@ -251,20 +252,24 @@ mod tests {
         });
 
         let mut sim = drag_sim::<DebugWorldPayload>();
-        sim.place(&dom_a, ZoneId::new(1), Rect::new(10.0, 10.0, 100.0, 40.0));
+        sim.place(
+            dom_a.vdom(),
+            ZoneId::new(1),
+            Rect::new(10.0, 10.0, 100.0, 40.0),
+        );
         sim.place_in(
-            &dom_a,
+            dom_a.vdom(),
             rec_b.key,
             ZoneId::new(1),
             Rect::new(10.0, 10.0, 100.0, 40.0),
         );
-        sim.pick_up(&dom_a, DebugWorldPayload(1));
-        sim.move_to(&dom_a, Point::new(650.0, 30.0));
-        rerender(&mut dom_a);
-        rerender(&mut dom_b);
+        sim.pick_up(dom_a.vdom(), DebugWorldPayload(1));
+        sim.move_to(dom_a.vdom(), Point::new(650.0, 30.0));
+        dom_a.rerender();
+        dom_b.rerender();
 
-        let html_a = dioxus_ssr::render(&dom_a);
-        let html_b = dioxus_ssr::render(&dom_b);
+        let html_a = dioxus_ssr::render(dom_a.vdom());
+        let html_b = dioxus_ssr::render(dom_b.vdom());
 
         assert!(
             html_a.contains("dragging - over nothing"),

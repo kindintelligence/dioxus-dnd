@@ -1989,6 +1989,7 @@ pub fn SortableList(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test::harness::TestDom;
 
     #[test]
     fn sort_moves_forward_and_back() {
@@ -2230,9 +2231,9 @@ mod tests {
                 }
             }
         }
-        let mut dom = VirtualDom::new(app);
+        let mut dom = TestDom::new(app);
         dom.rebuild_in_place();
-        let html = dioxus_ssr::render(&dom);
+        let html = dioxus_ssr::render(dom.vdom());
         let style_pos = html
             .find("<style")
             .expect("reduced-motion stylesheet rendered");
@@ -2267,9 +2268,9 @@ mod tests {
                 }
             }
         }
-        let mut dom = VirtualDom::new(app);
+        let mut dom = TestDom::new(app);
         dom.rebuild_in_place();
-        let html = dioxus_ssr::render(&dom);
+        let html = dioxus_ssr::render(dom.vdom());
         assert!(
             html.contains(r#"<ul class="semantic-list">"#),
             "root container must render <ul> with forwarded attrs: {html}"
@@ -2308,9 +2309,9 @@ mod tests {
                 }
             }
         }
-        let mut dom = VirtualDom::new(app);
+        let mut dom = TestDom::new(app);
         dom.rebuild_in_place();
-        let html = dioxus_ssr::render(&dom);
+        let html = dioxus_ssr::render(dom.vdom());
         let style_pos = html.find("<style").expect("<style> rendered");
         let tbody_pos = html
             .find(r#"<tbody class="rows">"#)
@@ -2353,9 +2354,9 @@ mod tests {
                 }
             }
         }
-        let mut grip_dom = VirtualDom::new(grip_table_app);
+        let mut grip_dom = TestDom::new(grip_table_app);
         grip_dom.rebuild_in_place();
-        let grip_html = dioxus_ssr::render(&grip_dom);
+        let grip_html = dioxus_ssr::render(grip_dom.vdom());
         let grip_tbody_start = grip_html.find("<tbody").expect("<tbody> rendered");
         let grip_tbody_end = grip_html.find("</tbody>").expect("</tbody> rendered");
         let grip_inner = &grip_html[grip_tbody_start..grip_tbody_end];
@@ -2411,7 +2412,7 @@ mod tests {
         let len = Rc::new(Cell::new(3));
         let events = Rc::new(RefCell::new(Vec::new()));
 
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             app,
             ProbeProps {
                 registry: registry_slot.clone(),
@@ -2504,7 +2505,7 @@ mod tests {
 
         let order = Rc::new(RefCell::new(vec!["alpha", "beta"]));
         let next_token = Rc::new(Cell::new(1));
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             app,
             KeyedProps {
                 order: order.clone(),
@@ -2512,7 +2513,7 @@ mod tests {
             },
         );
         dom.rebuild_in_place();
-        let initial = dioxus_ssr::render(&dom);
+        let initial = dioxus_ssr::render(dom.vdom());
         assert!(initial.contains("alpha:1</li>"), "initial: {initial}");
         assert!(initial.contains("beta:2</li>"), "initial: {initial}");
 
@@ -2520,7 +2521,7 @@ mod tests {
         dom.mark_dirty(ScopeId::APP);
         dom.process_events();
         dom.render_immediate(&mut dioxus::core::NoOpMutations);
-        let reordered = dioxus_ssr::render(&dom);
+        let reordered = dioxus_ssr::render(dom.vdom());
         assert!(
             reordered.contains("beta:2</li>") && reordered.contains("alpha:1</li>"),
             "keyed <li> items must preserve hook state across reorder: {reordered}"

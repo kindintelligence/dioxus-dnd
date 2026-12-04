@@ -1157,10 +1157,11 @@ impl<T: Clone + 'static> DndContext<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test::harness::TestDom;
 
     #[test]
     fn update_pointer_ignores_non_finite_and_proposed_effect_tracks_lifecycle() {
-        let mut dom = VirtualDom::new(|| {
+        let mut dom = TestDom::new(|| {
             let state = use_store(DragState::<u8>::default);
             let announcement = use_signal(String::new);
             let mut dnd = use_hook(|| DndContext::managed(state, announcement));

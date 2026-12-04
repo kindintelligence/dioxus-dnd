@@ -923,7 +923,8 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
-    use crate::core::{DndProvider, DropEffect, Point};
+    use crate::core::{DndProvider, DropEffect, Point, ZoneRegistry};
+    use crate::test::harness::TestDom;
 
     #[component]
     fn ProposedEffectProbe() -> Element {
@@ -959,9 +960,9 @@ mod tests {
 
     #[test]
     fn active_state_uses_the_live_proposed_effect() {
-        let mut dom = VirtualDom::new(proposed_effect_app);
+        let mut dom = TestDom::new(proposed_effect_app);
         dom.rebuild_in_place();
-        let html = dioxus_ssr::render(&dom);
+        let html = dioxus_ssr::render(dom.vdom());
         assert!(
             html.contains(r#"data-active="true""#),
             "copy target stayed dark: {html}"
@@ -971,6 +972,7 @@ mod tests {
     #[derive(Clone, Props)]
     struct DynamicIdProps {
         phase: Rc<Cell<bool>>,
+        registry: Rc<Cell<Option<ZoneRegistry<u8>>>>,
     }
 
     impl PartialEq for DynamicIdProps {
@@ -990,39 +992,56 @@ mod tests {
                 DropZone::<u8> {
                     id,
                     on_drop: move |_| {},
-                    DynamicIdProbe { expected: id }
+                    DynamicIdProbe { expected: id, registry: props.registry }
                 }
             }
         }
     }
 
     #[component]
-    fn DynamicIdProbe(expected: ZoneId) -> Element {
-        let registry = use_zone_registry::<u8>();
-        let stale = if expected == ZoneId::new(1) {
-            ZoneId::new(2)
-        } else {
-            ZoneId::new(1)
-        };
-        assert!(registry.contains(expected));
-        assert!(!registry.contains(stale));
+    fn DynamicIdProbe(expected: ZoneId, registry: Rc<Cell<Option<ZoneRegistry<u8>>>>) -> Element {
+        let live = use_zone_registry::<u8>();
+        registry.set(Some(live));
+        assert!(
+            live.contains(expected),
+            "a zone's children render once it is registered"
+        );
         rsx! { div {} }
     }
 
     #[test]
     fn changing_an_explicit_id_replaces_the_registered_instance() {
         let phase = Rc::new(Cell::new(false));
-        let mut dom = VirtualDom::new_with_props(
+        let registry = Rc::new(Cell::new(None));
+        let mut dom = TestDom::new_with_props(
             dynamic_id_app,
             DynamicIdProps {
                 phase: phase.clone(),
+                registry: registry.clone(),
             },
         );
         dom.rebuild_in_place();
+        let registry = registry.get().expect("the probe captured the registry");
+        dom.in_runtime(|| {
+            assert!(registry.contains(ZoneId::new(1)));
+            assert!(!registry.contains(ZoneId::new(2)));
+        });
 
         phase.set(true);
         dom.mark_dirty(ScopeId::APP);
         dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        // Dioxus 0.8 renders the new keyed instance before it unmounts the
+        // old one, so the swap is only complete once the render is.
+        dom.in_runtime(|| {
+            assert!(
+                registry.contains(ZoneId::new(2)),
+                "the new id is registered"
+            );
+            assert!(
+                !registry.contains(ZoneId::new(1)),
+                "the old id's instance is gone"
+            );
+        });
     }
 
     #[component]
@@ -1086,7 +1105,7 @@ mod tests {
             }
         }
 
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             nesting_app,
             NestingProps {
                 parents: parents.clone(),
@@ -1183,7 +1202,7 @@ mod tests {
             }
         }
 
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             app,
             Props {
                 accepts_calls: accepts_calls.clone(),
@@ -1225,7 +1244,7 @@ mod tests {
     #[test]
     fn rejecting_drop_zone_emits_data_rejected_only_when_hovered() {
         use crate::core::Rect;
-        use crate::test::{drag_sim, rerender, DragSimProbe};
+        use crate::test::{drag_sim, DragSimProbe};
 
         #[derive(Clone, PartialEq)]
         struct RejectPayload(u8);
@@ -1250,33 +1269,37 @@ mod tests {
             }
         }
 
-        let mut dom = VirtualDom::new(app);
+        let mut dom = TestDom::new(app);
         dom.rebuild_in_place();
         let mut sim = drag_sim::<RejectPayload>();
-        sim.place(&dom, ZoneId::new(1), Rect::new(0.0, 0.0, 100.0, 50.0));
-        sim.place(&dom, ZoneId::new(2), Rect::new(200.0, 0.0, 100.0, 50.0));
+        sim.place(dom.vdom(), ZoneId::new(1), Rect::new(0.0, 0.0, 100.0, 50.0));
+        sim.place(
+            dom.vdom(),
+            ZoneId::new(2),
+            Rect::new(200.0, 0.0, 100.0, 50.0),
+        );
 
-        assert!(!dioxus_ssr::render(&dom).contains("data-rejected"));
+        assert!(!dioxus_ssr::render(dom.vdom()).contains("data-rejected"));
 
-        sim.pick_up(&dom, RejectPayload(1));
-        rerender(&mut dom);
+        sim.pick_up(dom.vdom(), RejectPayload(1));
+        dom.rerender();
         assert!(
-            !dioxus_ssr::render(&dom).contains("data-rejected"),
+            !dioxus_ssr::render(dom.vdom()).contains("data-rejected"),
             "not hovered yet -> data-rejected must be absent"
         );
 
-        sim.move_to(&dom, Point::new(50.0, 25.0));
-        rerender(&mut dom);
-        let html_accept = dioxus_ssr::render(&dom);
+        sim.move_to(dom.vdom(), Point::new(50.0, 25.0));
+        dom.rerender();
+        let html_accept = dioxus_ssr::render(dom.vdom());
         assert!(html_accept.contains(r#"data-over="true""#), "{html_accept}");
         assert!(
             !html_accept.contains("data-rejected"),
             "accepted hover must not emit data-rejected: {html_accept}"
         );
 
-        sim.move_to(&dom, Point::new(250.0, 25.0));
-        rerender(&mut dom);
-        let html_reject = dioxus_ssr::render(&dom);
+        sim.move_to(dom.vdom(), Point::new(250.0, 25.0));
+        dom.rerender();
+        let html_reject = dioxus_ssr::render(dom.vdom());
         assert!(
             html_reject.contains(r#"data-rejected="true""#),
             "rejected hover must emit data-rejected=\"true\": {html_reject}"
@@ -1286,10 +1309,10 @@ mod tests {
             "rejected hover must not emit data-over: {html_reject}"
         );
 
-        sim.move_to(&dom, Point::new(500.0, 500.0));
-        rerender(&mut dom);
+        sim.move_to(dom.vdom(), Point::new(500.0, 500.0));
+        dom.rerender();
         assert!(
-            !dioxus_ssr::render(&dom).contains("data-rejected"),
+            !dioxus_ssr::render(dom.vdom()).contains("data-rejected"),
             "moving off rejecting zone must clear data-rejected"
         );
     }
@@ -1297,7 +1320,7 @@ mod tests {
     #[test]
     fn drop_zone_as_tag_priority_and_headless_hook_work() {
         use crate::core::Rect;
-        use crate::test::{drag_sim, rerender, DragSimProbe};
+        use crate::test::{drag_sim, DragSimProbe};
 
         #[derive(Clone, PartialEq)]
         struct TagPayload(u8);
@@ -1351,29 +1374,29 @@ mod tests {
         }
 
         let dropped = Rc::new(Cell::new(0));
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             app,
             TagProps {
                 dropped: dropped.clone(),
             },
         );
         dom.rebuild_in_place();
-        let html = dioxus_ssr::render(&dom);
+        let html = dioxus_ssr::render(dom.vdom());
         assert!(html.contains("<li"), "expected <li> tag: {html}");
         assert!(html.contains("<tr"), "expected <tr> tag: {html}");
         assert!(html.contains("<section"), "expected <section> tag: {html}");
 
         let mut sim = drag_sim::<TagPayload>();
         let shared = Rect::new(0.0, 0.0, 100.0, 100.0);
-        sim.place(&dom, ZoneId::new(1), shared);
-        sim.place(&dom, ZoneId::new(2), shared);
-        sim.place(&dom, ZoneId::new(3), shared);
+        sim.place(dom.vdom(), ZoneId::new(1), shared);
+        sim.place(dom.vdom(), ZoneId::new(2), shared);
+        sim.place(dom.vdom(), ZoneId::new(3), shared);
 
-        sim.pick_up(&dom, TagPayload(42));
-        sim.move_to(&dom, Point::new(50.0, 50.0));
-        rerender(&mut dom);
-        assert_eq!(sim.over(&dom), Some(ZoneId::new(3)));
-        assert_eq!(sim.release(&dom), Some(ZoneId::new(3)));
+        sim.pick_up(dom.vdom(), TagPayload(42));
+        sim.move_to(dom.vdom(), Point::new(50.0, 50.0));
+        dom.rerender();
+        assert_eq!(sim.over(dom.vdom()), Some(ZoneId::new(3)));
+        assert_eq!(sim.release(dom.vdom()), Some(ZoneId::new(3)));
         assert_eq!(dropped.get(), 42);
     }
 
@@ -1386,7 +1409,7 @@ mod tests {
     fn bridge_zones_support_priority_as_tag_and_data_rejected() {
         use crate::core::hooks::use_bridge_world;
         use crate::core::Rect;
-        use crate::test::{drag_sim, rerender, DragSimProbe};
+        use crate::test::{drag_sim, DragSimProbe};
 
         const BRIDGE: ZoneId = ZoneId::new(501);
         const LOW: ZoneId = ZoneId::new(502);
@@ -1462,7 +1485,7 @@ mod tests {
 
         let world_rejected = Rc::new(Cell::new(false));
         let dropped = Rc::new(Cell::new(None));
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             app,
             BridgeTestProps {
                 world_rejected: world_rejected.clone(),
@@ -1470,31 +1493,31 @@ mod tests {
             },
         );
         dom.rebuild_in_place();
-        let idle = dioxus_ssr::render(&dom);
+        let idle = dioxus_ssr::render(dom.vdom());
         assert!(idle.contains(r#"<section class="b-sec""#), "{idle}");
         assert!(idle.contains(r#"<article class="b-art""#), "{idle}");
         assert!(!idle.contains("data-rejected"), "{idle}");
 
         let mut sim = drag_sim::<u32>();
-        sim.place(&dom, BRIDGE, Rect::new(0.0, 0.0, 100.0, 50.0));
-        sim.place(&dom, LOW, Rect::new(0.0, 0.0, 100.0, 50.0));
-        sim.place(&dom, MACRO, Rect::new(150.0, 0.0, 100.0, 50.0));
-        sim.place(&dom, WORLD, Rect::new(300.0, 0.0, 100.0, 50.0));
+        sim.place(dom.vdom(), BRIDGE, Rect::new(0.0, 0.0, 100.0, 50.0));
+        sim.place(dom.vdom(), LOW, Rect::new(0.0, 0.0, 100.0, 50.0));
+        sim.place(dom.vdom(), MACRO, Rect::new(150.0, 0.0, 100.0, 50.0));
+        sim.place(dom.vdom(), WORLD, Rect::new(300.0, 0.0, 100.0, 50.0));
 
-        sim.pick_up(&dom, 20u32);
-        sim.move_to(&dom, Point::new(50.0, 25.0));
-        assert_eq!(sim.release(&dom), Some(BRIDGE));
+        sim.pick_up(dom.vdom(), 20u32);
+        sim.move_to(dom.vdom(), Point::new(50.0, 25.0));
+        assert_eq!(sim.release(dom.vdom()), Some(BRIDGE));
         assert_eq!(dropped.get(), Some("bridge"));
 
-        sim.pick_up(&dom, 1u32);
-        sim.move_to(&dom, Point::new(50.0, 25.0));
-        rerender(&mut dom);
-        let h1 = dioxus_ssr::render(&dom);
+        sim.pick_up(dom.vdom(), 1u32);
+        sim.move_to(dom.vdom(), Point::new(50.0, 25.0));
+        dom.rerender();
+        let h1 = dioxus_ssr::render(dom.vdom());
         assert!(h1.contains(r#"data-rejected="true""#), "{h1}");
 
-        sim.move_to(&dom, Point::new(200.0, 25.0));
-        rerender(&mut dom);
-        let h2 = dioxus_ssr::render(&dom);
+        sim.move_to(dom.vdom(), Point::new(200.0, 25.0));
+        dom.rerender();
+        let h2 = dioxus_ssr::render(dom.vdom());
         let art = h2
             .split("<article")
             .nth(1)
@@ -1502,13 +1525,13 @@ mod tests {
             .expect("article tag");
         assert!(art.contains(r#"data-rejected="true""#), "{art}");
 
-        sim.move_to(&dom, Point::new(350.0, 25.0));
-        rerender(&mut dom);
+        sim.move_to(dom.vdom(), Point::new(350.0, 25.0));
+        dom.rerender();
         assert!(world_rejected.get());
 
-        sim.move_to(&dom, Point::new(900.0, 900.0));
-        rerender(&mut dom);
+        sim.move_to(dom.vdom(), Point::new(900.0, 900.0));
+        dom.rerender();
         assert!(!world_rejected.get());
-        sim.cancel(&dom);
+        sim.cancel(dom.vdom());
     }
 }

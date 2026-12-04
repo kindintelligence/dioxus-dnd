@@ -23,7 +23,7 @@ Working suites: `tests/runtime.rs` (single-window), `tests/multiwindow.rs` (cros
 
 ```rust,ignore
 use dioxus_dnd::prelude::*;
-use dioxus_dnd::test::{drag_sim, rerender, DragSimProbe};
+use dioxus_dnd::test::{assert_rendered_cleanly, drag_sim, rerender, DragSimProbe};
 
 fn test_app() -> Element {
     rsx! { DndProvider::<Card> { DragSimProbe::<Card> {} Shelves {} } }
@@ -31,6 +31,7 @@ fn test_app() -> Element {
 
 let mut dom = VirtualDom::new(test_app);
 dom.rebuild_in_place();
+assert_rendered_cleanly(&dom); // a component that panicked here would otherwise pass
 let mut sim = drag_sim::<Card>();
 
 sim.place(&dom, READING, Rect::new(0.0, 0.0, 200.0, 80.0));
@@ -71,6 +72,13 @@ assert_eq!(sim.release(&dom), Some(FINISHED)); // runs on_drop; None if cancelle
 
 ## Gotchas
 
+- **A panic inside a component does not fail the test by itself.** Dioxus 0.8 catches it (and an
+  `Err` a component returns) in the root `ErrorBoundary`, prints the message, renders nothing for
+  that subtree and carries on, so an `assert!` in a component body, or a bug that panics while
+  rendering, leaves the test green. Call `assert_rendered_cleanly(&dom)` after `rebuild_in_place`
+  and after any render you trigger yourself; `rerender`, `simulate_drag` and `SortSim` already do,
+  and `render_error(&dom)` returns the error for a test that expects one. Panics in event handlers,
+  effects and spawned tasks are not caught, so they fail the test on their own.
 - **Last probe wins.** Probes register per `T` per thread; in multi-window tests, mount the probe
   in the window you drive (or mount it last).
 - **Call `rerender(&mut dom)` before SSR assertions.** State queries are live immediately, but

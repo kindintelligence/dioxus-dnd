@@ -35,6 +35,7 @@ pub fn use_joined_window<T: Clone + 'static>() -> Option<JoinedWindow<T>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test::harness::TestDom;
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -56,13 +57,13 @@ mod tests {
     #[test]
     fn vdom_seeds_the_world_root_context() {
         let created = WorldSlot::default();
-        let mut creator = VirtualDom::new(world_creator).with_root_context(created.clone());
+        let mut creator = TestDom::new(world_creator).with_root_context(created.clone());
         creator.rebuild_in_place();
         let world = created.0.take().expect("creator published its world");
 
         drop(creator);
         let seen = WorldSlot::default();
-        let mut sibling = world.vdom(seeded_sibling).with_root_context(seen.clone());
+        let mut sibling = TestDom::from(world.vdom(seeded_sibling)).with_root_context(seen.clone());
         sibling.rebuild_in_place();
 
         assert!(seen.0.take().is_some_and(|seen| seen == world));

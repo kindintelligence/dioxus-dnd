@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- `dioxus_dnd::test::capture_render_panics`: `assert_rendered_cleanly` (and the helpers that call it) now quote a caught render panic's own message and `file:line:column` instead of only Dioxus's "Encountered panic: Any { .. }". The test helpers install the recording panic hook for you.
+- `dioxus_dnd::test::render_error` and `assert_rendered_cleanly`: Dioxus 0.8 catches a panic inside a component's render (an `assert!` in a component body included), and an `Err` a component or event handler returns, in the root `ErrorBoundary`, so a headless test that rendered it still passed. `render_error(&dom)` returns that error; `assert_rendered_cleanly(&dom)` fails the test on it.
+
+### Changed
+
+- **Breaking:** `dioxus_dnd::test::rerender`, and `simulate_drag`, `SortSim::sort`, `SortSim::sort_at` and `simulate_sort` (which call it), now panic when a component failed to render, instead of leaving the test green with that subtree missing. Migration: a test that renders a failing component on purpose reads `render_error(&dom)` after its own `render_immediate` instead of calling `rerender`.
+
 ## 4.0.0 - 2026-12-03
 
 ### Added

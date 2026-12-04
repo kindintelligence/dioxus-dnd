@@ -222,6 +222,7 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
+    use crate::test::harness::{expect_panic, TestDom};
 
     fn sample_event(id: u32) -> DndEvent<u32> {
         DndEvent::Started(DragSnapshot {
@@ -267,7 +268,7 @@ mod tests {
 
     #[test]
     fn emit_skips_listener_unsubscribed_by_earlier_listener() {
-        let mut dom = VirtualDom::new(monitor_unsubscribe_probe);
+        let mut dom = TestDom::new(monitor_unsubscribe_probe);
         dom.rebuild_in_place();
     }
 
@@ -292,10 +293,8 @@ mod tests {
             }
         }));
 
-        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            monitor.emit(sample_event(1));
-        }));
-        assert!(res.is_err());
+        let message = expect_panic(|| monitor.emit(sample_event(1)));
+        assert_eq!(message, "boom", "the listener's own panic resumes");
 
         monitor.emit(sample_event(2));
         assert_eq!(seen.borrow().as_slice(), &[2]);
@@ -304,7 +303,7 @@ mod tests {
 
     #[test]
     fn emit_clears_pending_queue_after_listener_panic() {
-        let mut dom = VirtualDom::new(monitor_panic_cleanup_probe);
+        let mut dom = TestDom::new(monitor_panic_cleanup_probe);
         dom.rebuild_in_place();
     }
 }

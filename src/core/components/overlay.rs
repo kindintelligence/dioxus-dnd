@@ -842,6 +842,7 @@ mod tests {
     use std::cell::Cell;
 
     use super::*;
+    use crate::test::harness::TestDom;
 
     #[derive(Clone, Props)]
     struct DynamicSettleProps {
@@ -882,7 +883,7 @@ mod tests {
         }
     }
 
-    fn flush_effects(dom: &mut VirtualDom) {
+    fn flush_effects(dom: &mut TestDom) {
         for _ in 0..3 {
             dom.process_events();
             dom.render_immediate(&mut dioxus::core::NoOpMutations);
@@ -893,7 +894,7 @@ mod tests {
     fn settle_prop_arms_releases_and_renders_motion_css_dynamically() {
         let enabled = Rc::new(Cell::new(false));
         let captured = Rc::new(Cell::new(None));
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             dynamic_settle_app,
             DynamicSettleProps {
                 enabled: enabled.clone(),
@@ -903,7 +904,7 @@ mod tests {
         dom.rebuild_in_place();
         flush_effects(&mut dom);
         assert!(!dom.in_runtime(|| captured.get().unwrap().is_armed()));
-        let html = dioxus_ssr::render(&dom);
+        let html = dioxus_ssr::render(dom.vdom());
         assert!(html.contains("prefers-reduced-motion"));
         assert!(!html.contains(r#"data-dnd-motion="true""#));
 
@@ -911,7 +912,7 @@ mod tests {
         dom.mark_dirty(ScopeId::APP);
         flush_effects(&mut dom);
         assert!(dom.in_runtime(|| captured.get().unwrap().is_armed()));
-        let html = dioxus_ssr::render(&dom);
+        let html = dioxus_ssr::render(dom.vdom());
         assert!(html.contains("prefers-reduced-motion"));
         assert!(html.contains(r#"data-dnd-motion="true""#), "{html}");
 
@@ -919,7 +920,7 @@ mod tests {
         dom.mark_dirty(ScopeId::APP);
         flush_effects(&mut dom);
         assert!(!dom.in_runtime(|| captured.get().unwrap().is_armed()));
-        let html = dioxus_ssr::render(&dom);
+        let html = dioxus_ssr::render(dom.vdom());
         assert!(html.contains("prefers-reduced-motion"));
         assert!(!html.contains(r#"data-dnd-motion="true""#));
     }
@@ -1003,7 +1004,7 @@ mod tests {
     fn zero_duration_settles_immediately() {
         let settled_count = Rc::new(Cell::new(0));
         let dnd_slot = Rc::new(Cell::new(None));
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             zero_duration_settle_app,
             ZeroDurationSettleProps {
                 settled_count: settled_count.clone(),
@@ -1089,7 +1090,7 @@ mod tests {
         }
 
         let dnd_slot = Rc::new(Cell::new(None));
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             app,
             DndCaptureProps {
                 dnd_slot: dnd_slot.clone(),
@@ -1098,7 +1099,7 @@ mod tests {
         dom.rebuild_in_place();
         flush_effects(&mut dom);
 
-        let html = dioxus_ssr::render(&dom);
+        let html = dioxus_ssr::render(dom.vdom());
         assert!(!html.contains("payload-"), "{html}");
         assert!(!html.contains("data-settling"), "{html}");
 
@@ -1114,7 +1115,7 @@ mod tests {
             );
         });
         flush_effects(&mut dom);
-        let html = dioxus_ssr::render(&dom);
+        let html = dioxus_ssr::render(dom.vdom());
         assert!(html.contains("payload-42"), "{html}");
         assert!(
             !html.contains("data-settling"),
@@ -1125,7 +1126,7 @@ mod tests {
             let _ = dnd.take_settling(Rect::new(150.0, 160.0, 40.0, 40.0));
         });
         flush_effects(&mut dom);
-        let html = dioxus_ssr::render(&dom);
+        let html = dioxus_ssr::render(dom.vdom());
         assert!(
             html.contains("payload-42"),
             "render prop must keep rendering during settle: {html}"
@@ -1137,7 +1138,7 @@ mod tests {
 
         dom.in_runtime(|| dnd.finish_settle());
         flush_effects(&mut dom);
-        let html = dioxus_ssr::render(&dom);
+        let html = dioxus_ssr::render(dom.vdom());
         assert!(!html.contains("payload-42"), "{html}");
         assert!(!html.contains("data-settling"), "{html}");
     }
@@ -1160,7 +1161,7 @@ mod tests {
         }
 
         let dnd_slot = Rc::new(Cell::new(None));
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             app,
             DndCaptureProps {
                 dnd_slot: dnd_slot.clone(),
@@ -1181,7 +1182,7 @@ mod tests {
             );
         });
         flush_effects(&mut dom);
-        let html = dioxus_ssr::render(&dom);
+        let html = dioxus_ssr::render(dom.vdom());
         assert!(html.contains("snap-99-from-7"), "{html}");
         assert!(!html.contains("data-settling"), "{html}");
 
@@ -1189,7 +1190,7 @@ mod tests {
             let _ = dnd.take_settling(Rect::new(200.0, 220.0, 50.0, 30.0));
         });
         flush_effects(&mut dom);
-        let html = dioxus_ssr::render(&dom);
+        let html = dioxus_ssr::render(dom.vdom());
         assert!(
             html.contains("snap-99-from-7"),
             "render_snapshot must preserve last live snapshot during settle: {html}"
@@ -1198,7 +1199,7 @@ mod tests {
 
         dom.in_runtime(|| dnd.finish_settle());
         flush_effects(&mut dom);
-        let html = dioxus_ssr::render(&dom);
+        let html = dioxus_ssr::render(dom.vdom());
         assert!(!html.contains("snap-99-from-7"), "{html}");
     }
 
@@ -1217,7 +1218,7 @@ mod tests {
         }
 
         let dnd_slot = Rc::new(Cell::new(None));
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             app,
             DndCaptureProps {
                 dnd_slot: dnd_slot.clone(),
@@ -1236,7 +1237,7 @@ mod tests {
             );
         });
         flush_effects(&mut dom);
-        let html = dioxus_ssr::render(&dom);
+        let html = dioxus_ssr::render(dom.vdom());
         assert!(
             html.contains("left: 200px; top: 125px;"),
             "horizontal modifier must lock top to source_rect.y: {html}"
@@ -1262,9 +1263,9 @@ mod tests {
             }
         }
 
-        let mut dom = VirtualDom::new(app);
+        let mut dom = TestDom::new(app);
         dom.rebuild_in_place();
-        let html = dioxus_ssr::render(&dom);
+        let html = dioxus_ssr::render(dom.vdom());
         assert!(
             html.contains("<tr ") && html.contains(r#"class="slot-row""#),
             "SettleSlot with ElementTag::Tr must render <tr>: {html}"

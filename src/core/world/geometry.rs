@@ -335,6 +335,7 @@ impl WindowGeometry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test::harness::TestDom;
 
     #[test]
     fn conversions_round_trip_under_mixed_scales() {
@@ -371,7 +372,7 @@ mod tests {
 
     #[test]
     fn geometry_set_rejects_invalid_origin_or_size_and_exposes_accessors() {
-        let mut dom = VirtualDom::new(|| {
+        let mut dom = TestDom::new(|| {
             let inert = WindowGeometry::inert();
             assert!(!inert.eligible());
             assert!(!inert.live());

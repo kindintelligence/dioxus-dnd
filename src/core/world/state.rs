@@ -508,6 +508,7 @@ mod tests {
     use super::*;
     use crate::core::hooks::{use_dnd_provider, SettleFlag};
     use crate::core::registry::ZoneRegistry;
+    use crate::test::harness::TestDom;
 
     #[test]
     fn bridging_defaults_on_unless_no_bridge_is_meaningfully_set() {
@@ -531,7 +532,7 @@ mod tests {
     fn refresh_all_rects_allows_reentrant_window_mutation_and_skips_removed_windows() {
         let called = std::rc::Rc::new(RefCell::new(Vec::<&'static str>::new()));
         let called_app = called.clone();
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             |called: std::rc::Rc<RefCell<Vec<&'static str>>>| {
                 let world = use_hook(DndWorld::<String>::new);
                 // Seed a SettleFlag in this test runtime via a throwaway provider.
@@ -579,7 +580,7 @@ mod tests {
 
         let world_slot = std::rc::Rc::new(RefCell::new(None::<DndWorld<String>>));
         let slot_for_app = world_slot.clone();
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             |slot: std::rc::Rc<RefCell<Option<DndWorld<String>>>>| {
                 let world = use_hook(DndWorld::<String>::new);
                 *slot.borrow_mut() = Some(world);
@@ -590,14 +591,14 @@ mod tests {
         );
         dom.rebuild_in_place();
         let world = world_slot.borrow().expect("world created");
-        assert!(dioxus_ssr::render(&dom).contains("bridging-on"));
+        assert!(dioxus_ssr::render(dom.vdom()).contains("bridging-on"));
 
         dom.in_runtime(|| world.set_bridging(false));
         dom.render_immediate(&mut NoOpMutations);
-        assert!(dioxus_ssr::render(&dom).contains("bridging-off"));
+        assert!(dioxus_ssr::render(dom.vdom()).contains("bridging-off"));
 
         dom.in_runtime(|| world.set_bridging(true));
         dom.render_immediate(&mut NoOpMutations);
-        assert!(dioxus_ssr::render(&dom).contains("bridging-on"));
+        assert!(dioxus_ssr::render(dom.vdom()).contains("bridging-on"));
     }
 }

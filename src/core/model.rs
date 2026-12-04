@@ -334,6 +334,7 @@ where
 mod tests {
     use super::*;
     use crate::core::{DragMode, Point};
+    use crate::test::harness::{expect_panic, TestDom};
     use dioxus::prelude::*;
     use dioxus::signals::SyncSignal;
     use std::cell::Cell;
@@ -435,10 +436,9 @@ mod tests {
             let outer = DndScope::new();
             let inner = DndScope::new();
             let signal = outer.with(|| {
-                let panic = catch_unwind(AssertUnwindSafe(|| {
-                    inner.with(|| panic!("expected owner-restoration probe"));
-                }));
-                assert!(panic.is_err());
+                let message =
+                    expect_panic(|| inner.with(|| panic!("expected owner-restoration probe")));
+                assert_eq!(message, "expected owner-restoration probe");
                 Signal::new(7)
             });
             (outer, inner, signal)
@@ -480,7 +480,7 @@ mod tests {
     #[test]
     fn dnd_scope_reclaims_state_only_after_its_last_clone_drops() {
         let slot = ScopeSlot::default();
-        let mut creator = VirtualDom::new(scoped_state_creator).with_root_context(slot.clone());
+        let mut creator = TestDom::new(scoped_state_creator).with_root_context(slot.clone());
         creator.rebuild_in_place();
         let (scope, signal, mut store, sync_signal) = slot
             .borrow_mut()
@@ -500,7 +500,7 @@ mod tests {
     #[test]
     fn dnd_scope_restores_outer_owners_before_resuming_a_panic() {
         let slot = PanicScopeSlot::default();
-        let mut creator = VirtualDom::new(panic_scope_creator).with_root_context(slot.clone());
+        let mut creator = TestDom::new(panic_scope_creator).with_root_context(slot.clone());
         creator.rebuild_in_place();
         let (outer, inner, signal) = slot
             .borrow_mut()
@@ -517,14 +517,14 @@ mod tests {
     #[test]
     fn retiring_one_dynamic_scope_does_not_break_a_surviving_sibling() {
         let slot = ScopePairSlot::default();
-        let mut creator = VirtualDom::new(scope_pair_creator).with_root_context(slot.clone());
+        let mut creator = TestDom::new(scope_pair_creator).with_root_context(slot.clone());
         creator.rebuild_in_place();
         let (first, first_signal, second, second_signal) = slot
             .borrow_mut()
             .take()
             .expect("creator provided both scopes");
         let probe = Rc::new(SurvivorProbe::default());
-        let mut survivor = VirtualDom::new(scoped_survivor)
+        let mut survivor = TestDom::new(scoped_survivor)
             .with_root_context(second_signal)
             .with_root_context(probe.clone());
         survivor.rebuild_in_place();
