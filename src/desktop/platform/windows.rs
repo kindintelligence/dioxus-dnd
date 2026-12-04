@@ -414,7 +414,7 @@ fn use_raw_input_leg<T: Clone + PartialEq + 'static>(joined: JoinedWindow<T>, ct
             return;
         }
         let bridging = joined.world.bridging_enabled();
-        let wanted = if bridging && joined.world.origin_window_peek().is_some() {
+        let wanted = if bridged(joined, &ctx) {
             Sink::On
         } else {
             Sink::Off
