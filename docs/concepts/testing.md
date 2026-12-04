@@ -24,28 +24,28 @@ Working suites: `tests/it/` (one integration binary: `runtime.rs` single-window,
 
 ```rust,ignore
 use dioxus_dnd::prelude::*;
-use dioxus_dnd::test::{assert_rendered_cleanly, drag_sim, rerender, DragSimProbe};
+use dioxus_dnd::test::{drag_sim, DragSimProbe, TestDom};
 
 fn test_app() -> Element {
     rsx! { DndProvider::<Card> { DragSimProbe::<Card> {} Shelves {} } }
 }
 
-let mut dom = VirtualDom::new(test_app);
+// TestDom fails the test if a component panics while rendering.
+let mut dom = TestDom::new(test_app);
 dom.rebuild_in_place();
-assert_rendered_cleanly(&dom); // a component that panicked here would otherwise pass
 let mut sim = drag_sim::<Card>();
 
-sim.place(&dom, READING, Rect::new(0.0, 0.0, 200.0, 80.0));
-sim.place(&dom, FINISHED, Rect::new(0.0, 100.0, 200.0, 80.0));
+sim.place(dom.vdom(), READING, Rect::new(0.0, 0.0, 200.0, 80.0));
+sim.place(dom.vdom(), FINISHED, Rect::new(0.0, 100.0, 200.0, 80.0));
 
-sim.pick_up_from(&dom, card.clone(), Some(READING));
-sim.move_to(&dom, Point::new(100.0, 140.0));
-assert_eq!(sim.over(&dom), Some(FINISHED));
+sim.pick_up_from(dom.vdom(), card.clone(), Some(READING));
+sim.move_to(dom.vdom(), Point::new(100.0, 140.0));
+assert_eq!(sim.over(dom.vdom()), Some(FINISHED));
 
-rerender(&mut dom);
-assert!(dioxus_ssr::render(&dom).contains("data-over"));
+dom.rerender();
+assert!(dioxus_ssr::render(dom.vdom()).contains("data-over"));
 
-assert_eq!(sim.release(&dom), Some(FINISHED)); // runs on_drop; None if cancelled
+assert_eq!(sim.release(dom.vdom()), Some(FINISHED)); // runs on_drop; None if cancelled
 ```
 
 ## Helpers, keyboard drags, `SortSim`, and browsers
@@ -76,9 +76,9 @@ assert_eq!(sim.release(&dom), Some(FINISHED)); // runs on_drop; None if cancelle
 - **A panic inside a component does not fail the test by itself.** Dioxus 0.8 catches it (and an
   `Err` a component returns) in the root `ErrorBoundary`, prints the message, renders nothing for
   that subtree and carries on, so an `assert!` in a component body, or a bug that panics while
-  rendering, leaves the test green. Call `assert_rendered_cleanly(&dom)` after `rebuild_in_place`
-  and after any render you trigger yourself; `rerender`, `simulate_drag` and `SortSim` already do,
-  and `render_error(&dom)` returns the error for a test that expects one. Panics in event handlers,
+  rendering, leaves the test green. Hold the dom in a `TestDom`, which checks after every render
+  and on drop (or call `assert_rendered_cleanly(&dom)` yourself after each render), and use
+  `render_error(&dom)` for a test that expects one. Panics in event handlers,
   effects and spawned tasks are not caught, so they fail the test on their own.
 - **Last probe wins.** Probes register per `T` per thread; in multi-window tests, mount the probe
   in the window you drive (or mount it last).

@@ -25,8 +25,11 @@ use crate::core::{
 };
 use crate::sortable::{checked_sort_event, SortSimRegistry};
 
+mod dom;
 #[cfg(test)]
 pub(crate) mod harness;
+
+pub use dom::TestDom;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ProbeGeneration(u64);

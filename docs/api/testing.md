@@ -2,15 +2,15 @@
 
 Headless test driver for drag-and-drop in CI: `DragSimProbe` and `DragSim` drive pointer drags and
 keyboard drags through the production delivery path inside a `VirtualDom`, while `SortSimProbe` and
-`SortSim` drive `on_sort` callbacks on `SortableList` and `SortableGrid`. `render_error` and
-`assert_rendered_cleanly` make a component that fails to render fail the test.
+`SortSim` drive `on_sort` callbacks on `SortableList` and `SortableGrid`. `TestDom` holds the
+`VirtualDom` and fails the test when a component fails to render.
 
 Concept guide: [docs/concepts/testing.md](../concepts/testing.md).
 
 ```rust
 use dioxus::prelude::*;
 use dioxus_dnd::prelude::*;
-use dioxus_dnd::test::{assert_rendered_cleanly, drag_sim, rerender, DragSimProbe};
+use dioxus_dnd::test::{drag_sim, DragSimProbe, TestDom};
 
 const SHELF: ZoneId = ZoneId::new(1);
 
@@ -30,18 +30,17 @@ fn test_app() -> Element {
     }
 }
 
-let mut dom = VirtualDom::new(test_app);
+let mut dom = TestDom::new(test_app);
 dom.rebuild_in_place();
-assert_rendered_cleanly(&dom);
 let mut sim = drag_sim::<Card>();
 
-sim.place(&dom, SHELF, Rect::new(0.0, 100.0, 200.0, 80.0));
-sim.pick_up(&dom, Card(1));
-sim.move_to(&dom, Point::new(100.0, 140.0));
-assert_eq!(sim.over(&dom), Some(SHELF));
-rerender(&mut dom);
-assert!(dioxus_ssr::render(&dom).contains("data-over"));
-assert_eq!(sim.release(&dom), Some(SHELF));
+sim.place(dom.vdom(), SHELF, Rect::new(0.0, 100.0, 200.0, 80.0));
+sim.pick_up(dom.vdom(), Card(1));
+sim.move_to(dom.vdom(), Point::new(100.0, 140.0));
+assert_eq!(sim.over(dom.vdom()), Some(SHELF));
+dom.rerender();
+assert!(dioxus_ssr::render(dom.vdom()).contains("data-over"));
+assert_eq!(sim.release(dom.vdom()), Some(SHELF));
 ```
 
 ## `DragSimProbe`
@@ -133,6 +132,7 @@ render wiring rather than internal pointer gestures or live-preview mechanics.
 |---|---|---|
 | `drag_sim` | `pub fn drag_sim<T: DndPayload>() -> DragSim<T>` | Returns the handle captured by the most recent `DragSimProbe<T>`. Panics if none mounted after `rebuild_in_place`. |
 | `rerender` | `pub fn rerender(dom: &mut VirtualDom)` | Flushes pending reactivity so markup assertions (`dioxus_ssr::render`) see simulated state, then `assert_rendered_cleanly`. |
+| `TestDom` | `TestDom::new(app)`, `new_with_props`, `with_root_context`, `rebuild_in_place`, `rerender`, `render_immediate`, `process_events`, `handle_event`, `in_runtime`, `vdom()`, `with_vdom_mut` | Owns the `VirtualDom`; every method that renders, and dropping it, calls `assert_rendered_cleanly`. |
 | `render_error` | `pub fn render_error(dom: &VirtualDom) -> Option<CapturedError>` | The error a component's render left at the root `ErrorBoundary` (a panic, or an `Err` it returned), if any. |
 | `assert_rendered_cleanly` | `pub fn assert_rendered_cleanly(dom: &VirtualDom)` | Panics when `render_error` holds an error. Call it after `rebuild_in_place` and after every render you trigger yourself. |
 | `capture_render_panics` | `pub fn capture_render_panics()` | Installs (once per process) a panic hook that records each panic's message and location, so `assert_rendered_cleanly` quotes them; `drag_sim`, `sort_sim`, `rerender` and the simulators call it for you. |

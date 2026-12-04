@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `dioxus_dnd::test::TestDom`: a `VirtualDom` wrapper that runs `assert_rendered_cleanly` after every render and on drop, so a test cannot pass while a component it rendered failed.
 - `dioxus_dnd::test::capture_render_panics`: `assert_rendered_cleanly` (and the helpers that call it) now quote a caught render panic's own message and `file:line:column` instead of only Dioxus's "Encountered panic: Any { .. }". The test helpers install the recording panic hook for you.
 - `SortableList` and `SortableGrid` drag from the keyboard (`Space`/`Enter` pick up and drop, arrows step between rows, `Escape` cancels) and announce each step in a built-in live region, naming rows with `DndStrings::row`.
 - `SortTargeting` and `SortableGroup` / `SortableCollection` `targeting`: `Slot` makes the dragged item take the slot under the pointer, judged against the positions measured at pickup (midpoint hysteresis for rows, the hovered cell for grids), marks the target with `data-drop-target`, commits nothing on a release outside the slots, and steps keyboard drags between items only.
