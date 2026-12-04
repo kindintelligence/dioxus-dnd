@@ -4,7 +4,8 @@ Drop targets shared across coexisting payload worlds: `BridgeDropZone<A, B>`, th
 `bridge_drop_zone!` macro, `use_bridge_world`, `BridgeGeometry`, and `BridgeWorld`.
 
 Concept guide: [docs/concepts/mixing-payload-types.md](../concepts/mixing-payload-types.md). All
-items are in `dioxus_dnd::prelude`; the macro is also at `dioxus_dnd::bridge_drop_zone!`.
+items except `BridgeGeometry` (at `dioxus_dnd::core::BridgeGeometry`) are in `dioxus_dnd::prelude`;
+the macro is also at `dioxus_dnd::bridge_drop_zone!`.
 
 ```rust,no_run
 use dioxus::prelude::*;
@@ -127,6 +128,7 @@ use_bridge_world<T: DndPayload>(
 
 ```rust,no_run
 use dioxus::prelude::*;
+use dioxus_dnd::core::BridgeGeometry;
 use dioxus_dnd::prelude::*;
 
 #[derive(Clone, PartialEq)]

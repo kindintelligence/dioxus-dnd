@@ -95,8 +95,8 @@ Behavior notes:
 
 | Function | Signature | What it does |
 |---|---|---|
-| `intent_from_offset` | `pub fn intent_from_offset(y: f64, row_height: f64) -> DropIntent` | Top 25% `Before`, bottom 25% `After`, middle 50% (quarter boundaries inclusive) `Into`. Out-of-bounds clamps to nearest end; non-finite inputs or `row_height <= 0.0` default to `Into`. |
-| `target_depth_from_offset` | `pub fn target_depth_from_offset(x: f64, row_depth: usize, indent_width: f64, intent: DropIntent) -> Option<usize>` | Projects nesting depth (`Into` -> `row_depth + 1`, `Before` -> `row_depth`, `After` -> `(x / indent_width).floor()` clamped to `0..=row_depth`); returns `None` on non-finite or `<= 0` inputs. |
+| `intent_from_offset` (not in the prelude) | `pub fn intent_from_offset(y: f64, row_height: f64) -> DropIntent` | Top 25% `Before`, bottom 25% `After`, middle 50% (quarter boundaries inclusive) `Into`. Out-of-bounds clamps to nearest end; non-finite inputs or `row_height <= 0.0` default to `Into`. |
+| `target_depth_from_offset` (not in the prelude) | `pub fn target_depth_from_offset(x: f64, row_depth: usize, indent_width: f64, intent: DropIntent) -> Option<usize>` | Projects nesting depth (`Into` -> `row_depth + 1`, `Before` -> `row_depth`, `After` -> `(x / indent_width).floor()` clamped to `0..=row_depth`); returns `None` on non-finite or `<= 0` inputs. |
 | `would_create_cycle` | `pub fn would_create_cycle(parent_of: impl Fn(NodeId) -> Option<NodeId>, dragged: NodeId, target: NodeId) -> bool` | Returns `true` if `dragged` is `target` or any ancestor via `parent_of`. Uses Floyd's cycle detection (constant space; cyclic input returns `true`). |
 | `apply_tree_drop` | `pub fn apply_tree_drop<N, T>(nodes: &mut Vec<N>, event: &TreeDropEvent<T>, dragged_id, id_of, parent_of, set_parent) -> TreeDropOutcome` | Applies `Before`, `After`, `Into`, and X-offset outdenting (`target_depth`) to a flat parent-linked `Vec<N>`, moving the dragged node together with its contiguous DFS pre-order descendants while guarding against cycles, missing nodes, and same-position sibling no-ops. |
 

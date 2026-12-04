@@ -13,7 +13,7 @@ Live demo: [Standup](https://kindintelligence.github.io/dioxus-dnd/standup)
 - **Two independent worlds sharing one target:** Use `BridgeDropZone<A, B>`.
 - **Three or more worlds:** Generate a typed bridge with `bridge_drop_zone!`.
 - **Custom bridges** (e.g., `SettleSlot` or per-world styling): Build on `use_bridge_world::<T>` and
-  `BridgeGeometry`.
+  `dioxus_dnd::core::BridgeGeometry`.
 
 Zone ids are process-global while registries are per-type. A bridge registers one `ZoneId` into each
 world and fans a single mount and measurement into every registry via `BridgeGeometry`. Each world

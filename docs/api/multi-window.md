@@ -8,9 +8,10 @@ Concept guide: [docs/concepts/multi-window.md](../concepts/multi-window.md). Pla
 
 - `desktop` feature (`dioxus_dnd::desktop`, pulls `dioxus-desktop`): `MultiWindowProvider` (also in
   prelude when enabled), `use_window_geometry_feed`, `DragBridge`.
-- Core (always compiled, platform-free, all in prelude): `DndWorld`, `use_dnd_world`, `DndScope`,
-  `use_dnd_model`, `use_joined_window`, `JoinedWindow`, `WindowGeometry`, `WindowKey`, `FocusStamp`,
-  `WindowRecord`, `ZoneLocation`, `GlobalPoint`, `Size`, `ScaleFactor`.
+- Core (always compiled, platform-free): `DndWorld`, `use_dnd_world`, `DndScope`, `use_dnd_model`,
+  `WindowKey`, `GlobalDrop`, and `Size` are in the prelude; host-level plumbing (`use_joined_window`,
+  `JoinedWindow`, `WindowGeometry`, `FocusStamp`, `WindowRecord`, `ZoneLocation`, `GlobalPoint`,
+  `ScaleFactor`) is imported from `dioxus_dnd::core`.
 
 ```rust,no_run
 use dioxus::prelude::*;

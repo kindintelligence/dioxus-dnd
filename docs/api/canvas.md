@@ -5,7 +5,9 @@ Free-position drops (`CanvasDropZone`, `CanvasDrop`, `SnapGrid`, `Bounds`,
 modifiers (`apply_modifiers`, `DragModifier`).
 
 Concept guide: [docs/concepts/canvas.md](../concepts/canvas.md). `CanvasViewport` and
-`DragModifier` live in `dioxus_dnd::core`; everything here is re-exported in the prelude.
+`DragModifier` live in `dioxus_dnd::core`; everything here is re-exported in the prelude except the
+viewport functions (`screen_to_world`, `world_to_screen`, `screen_delta_to_world`,
+`world_delta_to_screen`) and `apply_modifiers`, which are imported from `dioxus_dnd::core`.
 
 ```rust,no_run
 use dioxus::prelude::*;
@@ -124,6 +126,7 @@ Pure composable `Point -> Point` constraints in `dioxus_dnd::core`: `apply_modif
 runs a slice in order; `DragModifier::apply(p, &ctx)` runs one.
 
 ```rust
+use dioxus_dnd::core::apply_modifiers;
 use dioxus_dnd::prelude::*;
 
 let ctx = ModifierCtx::new()

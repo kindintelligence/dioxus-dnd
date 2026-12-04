@@ -6,7 +6,8 @@ Stable-ID sortable kernel (`SortableProvider`, `SortableGroup`, `SortableCollect
 
 Concept guide: [docs/concepts/sortable-lists.md](../concepts/sortable-lists.md). `SortableGrid`,
 `GridCell`, `cell_of`, and `index_of` live in `dioxus_dnd::grid`; everything here is in the prelude
-except `dioxus_dnd::sortable::pointer_target`.
+except `GridCell`, `cell_of`, `index_of`, `dioxus_dnd::sortable::{displacement, project_layout}`,
+and `dioxus_dnd::sortable::pointer_target`.
 
 ## Stable-ID sortable kernel
 

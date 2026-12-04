@@ -12,7 +12,7 @@ and [Mailbox](https://kindintelligence.github.io/dioxus-dnd/mailbox).
 
 Each `Draggable` sets a base `effect` (default `DropEffect::Move`; use `Copy` for stamp palettes or
 `None` for non-data drags). Pointer events sample modifiers continuously so the keys held at release
-win (exposed as the pure helper `effective_effect`):
+win (exposed as the pure helper `dioxus_dnd::core::effective_effect`):
 
 - **Ctrl/Cmd** forces `Copy`; **Alt** forces `Link` (Ctrl wins if both are held).
 - Neither held keeps the base effect; a base of `None` is never overridden.

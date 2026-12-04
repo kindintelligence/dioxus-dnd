@@ -2,6 +2,7 @@
 //! DndDebugOverlay, and DndProvider::on_event.
 
 use dioxus::prelude::*;
+use dioxus_dnd::core::{Collision, CollisionRequest};
 use dioxus_dnd::prelude::*;
 
 use crate::ui::*;

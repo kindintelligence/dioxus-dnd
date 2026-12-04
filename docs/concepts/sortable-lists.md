@@ -53,7 +53,7 @@ fn Playlist() -> Element {
   pointer while the in-flow row turns invisible and opens the landing gap.
 - **Grids:** `SortableGrid` adds `cols` and `mode` (`ReorderMode::Insert` or `Swap`, exposed as
   `data-mode`), plus `item_class` for tile wrappers. Forwarded `style` merges after `display: grid`
-  for custom `grid-template-columns`; `cell_of` and `index_of` map flat indices to
+  for custom `grid-template-columns`; `dioxus_dnd::grid::{cell_of, index_of}` map flat indices to
   `GridCell { row, col }`.
 - **Touch and scrolling:** Lists default to `handle: DragHandleMode::WholeRow(TouchSense::Auto)`
   (vertical swipe scrolls, hold or sideways pull drags). Use

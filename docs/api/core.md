@@ -7,6 +7,15 @@ Concept guide: [docs/concepts/architecture.md](../concepts/architecture.md). Rea
 re-exported here (`DndProvider`, `Draggable`, `DropZone`, `DragHandle`, `NoDrag`, `DragOverlay`,
 `SettleSlot`, `ParentZone`) are documented in [docs/api/drag-and-drop.md](drag-and-drop.md).
 
+`dioxus_dnd::prelude` re-exports only the app-facing names. Import these from `dioxus_dnd::core`
+instead: geometry and viewport helpers (`edge_of`, `effective_effect`, `apply_modifiers`,
+`client_point`, `element_point`, `screen_to_world`, `world_to_screen`, `screen_delta_to_world`,
+`world_delta_to_screen`), the gesture machine (`transition`, `transition_with`, `GesturePhase`,
+`GestureEvent`, `GestureEffect`, `Promotion`, `PointerId`), collision internals (`Collision`,
+`CollisionRequest`, `ZoneCandidate`, `rank_collisions`), `Step`, `SettleGeneration`, and
+multi-window plumbing (`GlobalPoint`, `ScaleFactor`, `FocusStamp`, `WindowGeometry`,
+`WindowRecord`, `ZoneLocation`, `JoinedWindow`, `use_joined_window`, `BridgeGeometry`).
+
 ```rust,no_run
 use dioxus::prelude::*;
 use dioxus_dnd::prelude::*;
@@ -231,7 +240,7 @@ fn App() -> Element {
 
 Pure pointer-drag state machine: `transition(phase, event, threshold)` (uses
 `Promotion::Distance`) and `transition_with(phase, event, threshold, promotion)` (both in
-`dioxus_dnd::prelude` and `dioxus_dnd::core`). `threshold` is CSS px travel; release inside it
+`dioxus_dnd::core`, not the prelude). `threshold` is CSS px travel; release inside it
 emits `Tap`.
 
 ```rust

@@ -61,7 +61,7 @@ fn Board(notes: Signal<Vec<Note>>) -> Element {
   or `Fixed(point)`). Keyboard drops use zero grab and still apply snap and bounds.
 - **Pan/zoom & live preview:** Pass `viewport: CanvasViewport::new(pan, zoom)` on
   `CanvasDropZone` so drop `pointer`, `position`, `snap`, and `bounds` resolve in world units (or
-  convert manually with `screen_to_world` / `world_to_screen`). Preview mid-drag via
+  convert manually with `dioxus_dnd::core::{screen_to_world, world_to_screen}`). Preview mid-drag via
   `canvas_position` or `canvas_world_position` from `registry.cached_rect(BOARD)`.
 
 ## Gotchas

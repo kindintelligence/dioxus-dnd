@@ -71,11 +71,14 @@ Behavior notes:
 
 ## `edge_delta` and `frame_delta`
 
+Pure helpers at `dioxus_dnd::autoscroll` (not in the prelude):
+
 - `edge_delta(pos: Point, rect: Rect, threshold: f64, speed: f64, axis: ScrollAxis) -> Point`
 - `frame_delta(velocity: Point, elapsed: Duration) -> Point`
 
 ```rust
 use std::time::Duration;
+use dioxus_dnd::autoscroll::{edge_delta, frame_delta};
 use dioxus_dnd::prelude::*;
 
 let rect = Rect::new(0.0, 0.0, 200.0, 300.0);

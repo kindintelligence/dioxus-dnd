@@ -3,8 +3,9 @@
 Move/copy/link drop vocabulary (`DropEffect`, `DropEffects`, `DropQuery`), modifier-key resolution
 (`effective_effect`), and app-model apply helpers.
 
-Concept guide: [docs/concepts/drop-effects.md](../concepts/drop-effects.md). All items here are
-re-exported in the prelude; the model helpers impose no `Clone` or `PartialEq` bounds on `T`.
+Concept guide: [docs/concepts/drop-effects.md](../concepts/drop-effects.md). All items here except
+`effective_effect` (at `dioxus_dnd::core::effective_effect`) are re-exported in the prelude; the
+model helpers impose no `Clone` or `PartialEq` bounds on `T`.
 
 ```rust,no_run
 use std::collections::HashMap;
@@ -97,6 +98,7 @@ Signature: `effective_effect(base: DropEffect, modifiers: dioxus::prelude::Modif
 
 ```rust
 use dioxus::prelude::Modifiers;
+use dioxus_dnd::core::effective_effect;
 use dioxus_dnd::prelude::*;
 
 assert_eq!(effective_effect(DropEffect::Move, Modifiers::CONTROL), DropEffect::Copy);

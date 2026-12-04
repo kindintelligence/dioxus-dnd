@@ -13,7 +13,7 @@ Flatten your tree into display order, wrap each row in `TreeNodeTarget<T>`, and 
 inside. Use the node id as the payload so tree structure lives solely in your model:
 
 - `NodeId` is a `u64` key (`NodeId::new(u64)`, `as_u64()`); `DropIntent` (`Before`, `After`,
-  `Into`) is computed by `intent_from_offset(y, row_height)`.
+  `Into`) is computed by `dioxus_dnd::tree::intent_from_offset(y, row_height)`.
 - `TreeDropEvent<T>` delivers `payload`, `target`, `intent`, and optional `target_depth` (when
   `depth` and `indent_width` are provided) to `on_drop`. Apply drops to flat parent-linked vectors
   with `apply_tree_drop` (returns `TreeDropOutcome`).

@@ -19,6 +19,7 @@
 use dioxus::desktop::tao::dpi::LogicalSize;
 use dioxus::desktop::{window, Config, WindowBuilder};
 use dioxus::prelude::*;
+use dioxus_dnd::core::WindowGeometry;
 use dioxus_dnd::prelude::*;
 use std::cell::RefCell;
 use std::collections::HashMap;

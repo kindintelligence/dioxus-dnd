@@ -249,8 +249,8 @@ builder methods (`with_from`, `with_drag_id`, `with_effect`, `with_mode`, `with_
 | `edge` | `Option<Edge>` | Nearest edge for pointer drops when `DropZone::edge` is set; otherwise `None`. |
 
 `Edge` (`Top`, `Right`, `Bottom`, `Left`; `as_str()` matches `data-edge`), `EdgeSet` (`Vertical`,
-`Horizontal`, `All`), and `edge_of(point, rect, edges)` (clamps point into `rect`; tie priority
-`Top`, `Bottom`, `Left`, `Right`).
+`Horizontal`, `All`), and `dioxus_dnd::core::edge_of(point, rect, edges)` (clamps point into
+`rect`; tie priority `Top`, `Bottom`, `Left`, `Right`).
 
 ## Related references
 
