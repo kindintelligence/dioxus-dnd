@@ -472,8 +472,24 @@ enum GroupPlan {
     Batch(MultiGroupPlan),
 }
 
+/// The items a drag of `active` moves: the distinct `selected` keys when
+/// there are two or more, otherwise `active` alone.
+pub(super) fn batch<'a, K: PartialEq>(active: &'a K, selected: &'a [K]) -> Vec<&'a K> {
+    let mut distinct: Vec<&K> = Vec::with_capacity(selected.len());
+    for key in selected {
+        if !distinct.contains(&key) {
+            distinct.push(key);
+        }
+    }
+    if distinct.len() > 1 {
+        distinct
+    } else {
+        vec![active]
+    }
+}
+
 fn is_batch<K: Eq + Hash>(event: &ReorderEvent<K>) -> bool {
-    dedup_keys_hashed(&event.selected).0.len() > 1
+    batch(&event.active, &event.selected).len() > 1
 }
 
 /// The groups whose keys a plan needs, in search order: only the source and

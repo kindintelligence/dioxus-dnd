@@ -10,6 +10,7 @@ use std::sync::atomic::AtomicU64;
 use crate::core::types::{define_auto_id, AUTO_ID_BASE};
 use crate::core::{Axis, DragMode, Edge, EdgeSet, Point, SettleGeneration, ZoneId};
 
+use super::ops::batch;
 use super::preview::LivePreviewOffset;
 
 static NEXT_GROUP: AtomicU64 = AtomicU64::new(AUTO_ID_BASE);
@@ -82,26 +83,21 @@ impl<K> SortablePayload<K> {
 
     /// Number of items carried by this drag (at least `1`).
     #[must_use]
-    pub const fn count(&self) -> usize {
-        let len = self.selected.len();
-        if len > 1 {
-            len
-        } else {
-            1
-        }
+    pub fn count(&self) -> usize
+    where
+        K: PartialEq,
+    {
+        batch(&self.item, &self.selected).len()
     }
 
-    /// Effective items carried by this drag: `selected` when non-empty, otherwise `[item]`.
+    /// Items carried by this drag: the distinct `selected` keys when there
+    /// are two or more, otherwise `[item]`.
     #[must_use]
     pub fn dragged_items(&self) -> Vec<K>
     where
-        K: Clone,
+        K: Clone + PartialEq,
     {
-        if self.selected.is_empty() {
-            vec![self.item.clone()]
-        } else {
-            self.selected.clone()
-        }
+        batch(&self.item, &self.selected).into_iter().cloned().collect()
     }
 }
 
@@ -278,17 +274,14 @@ impl<K> ReorderEvent<K> {
         self
     }
 
-    /// Effective items moved by this event: `selected` when non-empty, otherwise `[active]`.
+    /// Items this event moves: the distinct `selected` keys when there are
+    /// two or more, otherwise `[active]`.
     #[must_use]
     pub fn moved_items(&self) -> Vec<K>
     where
-        K: Clone,
+        K: Clone + PartialEq,
     {
-        if self.selected.is_empty() {
-            vec![self.active.clone()]
-        } else {
-            self.selected.clone()
-        }
+        batch(&self.active, &self.selected).into_iter().cloned().collect()
     }
 }
 

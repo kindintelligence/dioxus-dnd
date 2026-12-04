@@ -243,9 +243,6 @@ fn const_fn_builders_and_geometry_evaluate_in_const_context() {
 
     const SORTABLE_PAYLOAD: SortablePayload<u32> =
         SortablePayload::new(SortableGroupId::new(1), 1, 0);
-    const fn sortable_payload_count(payload: &SortablePayload<u32>) -> usize {
-        payload.count()
-    }
 
     const fn wrap_selection_single(items: Signal<Vec<u32>>) -> Selection<u32> {
         Selection::from_signal(items)
@@ -319,7 +316,7 @@ fn const_fn_builders_and_geometry_evaluate_in_const_context() {
     assert_eq!(query.payload, 7);
 
     let payload = SORTABLE_PAYLOAD;
-    assert_eq!(sortable_payload_count(&payload), 1);
+    assert_eq!(payload.count(), 1);
 
     let cell = CELL;
     let idx = IDX;

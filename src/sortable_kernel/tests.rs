@@ -1486,7 +1486,14 @@ fn sortable_group_multi_select_emits_data_selected_batches_drag_rejects_self_and
         DropPlacement::Append,
     );
     assert_eq!(ev.moved_items(), vec![10]);
-    assert_eq!(ev.with_selected(vec![10, 20]).moved_items(), vec![10, 20]);
+    assert_eq!(ev.clone().with_selected(vec![10, 20]).moved_items(), vec![10, 20]);
+    // One selected key is no batch: the event moves `active`, as
+    // `apply_reorder` does.
+    let lone = ev.with_selected(vec![20]);
+    assert_eq!(lone.moved_items(), vec![10]);
+    let mut items = vec![10, 20, 30];
+    apply_reorder(&mut items, &lone);
+    assert_eq!(items, [20, 30, 10]);
 
     type MultiBoardState = (
         DndContext<SortablePayload<u32>>,
