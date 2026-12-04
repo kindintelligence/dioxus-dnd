@@ -6,8 +6,8 @@ Stable-ID sortable kernel (`SortableProvider`, `SortableGroup`, `SortableCollect
 
 Concept guide: [docs/concepts/sortable-lists.md](../concepts/sortable-lists.md). `SortableGrid`,
 `GridCell`, `cell_of`, and `index_of` live in `dioxus_dnd::grid`; everything here is in the prelude
-except `GridCell`, `cell_of`, `index_of`, `dioxus_dnd::sortable::{displacement, project_layout}`,
-and `dioxus_dnd::sortable::pointer_target`.
+except `GridCell`, `cell_of`, `index_of`, and
+`dioxus_dnd::sortable::{displacement, project_layout, ItemTransform, pointer_target}`.
 
 ## Stable-ID sortable kernel
 
@@ -22,8 +22,9 @@ batches, opt-in `live_preview`, automatic drop-settle, and cross-group delivery.
 
 Use `use_sortable_dnd::<K>()` / `try_use_sortable_dnd::<K>()`, `SortableOverlay::<K>` (thin
 wrapper over `DragOverlay<SortablePayload<K>>` supporting `settle`, `match_source`, `modifiers`,
-`render`, `render_snapshot`, and `children`), and `SortableLiveRegion::<K>` instead of naming
-`SortablePayload<K>` directly.
+`render`, `render_snapshot`, and `children`), and `SortableLiveRegion::<K>` (takes
+`as_tag: ElementTag`, default `Div`, like `LiveRegion`) instead of naming `SortablePayload<K>`
+directly.
 
 ```rust,no_run
 use dioxus::prelude::*;
@@ -64,7 +65,7 @@ fn SortableBoard() -> Element {
 | `item_key` | `Callback<K, String>` | required | Unique Dioxus render key. Duplicate ids or keys panic in debug builds; release builds log one warning and rename later duplicate keys (`key~2`, `key~3`). |
 | `render` | `Callback<K, Element>` | required | Renders one item by id. |
 | `on_reorder` | `EventHandler<ReorderEvent<K>>` | required | Reports reorder/cross-group intent. |
-| `id` | `Option<SortableGroupId>` | auto (`>= 2^32`) | Group identity; explicit `SortableGroupId::new(u32)` stays `< 2^32` (`try_new(u64)`, `as_u64() -> u64`, `get() -> u64`, `is_auto() -> bool`). |
+| `id` | `Option<SortableGroupId>` | auto (`>= 2^32`) | Group identity; explicit `SortableGroupId::new(u32)` stays `< 2^32` (`try_new(u64)`, `as_u64() -> u64`, `is_auto() -> bool`). |
 | `label` | `Option<String>` | `None` | Human label for screen-reader announcements. |
 | `item_label` | `Option<Callback<K, String>>` | `None` | Optional per-item screen-reader and `DragSim::place_by_label` label. |
 | `strategy` | `SortStrategy` | `LinearVertical` | `LinearVertical`, `LinearHorizontal`, `GridInsert`, or `GridSwap`. |
@@ -81,11 +82,14 @@ fn SortableBoard() -> Element {
 | `item_tag` | `ElementTag` | `Div` | Semantic HTML tag rendered for each item (`SortableCollection`; `SortableItem` uses `as_tag`). |
 
 - `SortablePayload<K>` (`#[non_exhaustive]`; `SortablePayload::new(group, item, position)`): fields
-  `group`, `item`, `position`, and `selected: Vec<K>` (`.with_selected(Vec<K>)`, `count() -> usize`,
-  `dragged_items() -> Vec<K>`).
+  `group`, `item`, `position`, and `selected: Vec<K>` (`.with_selected(Vec<K>)`; with
+  `K: PartialEq`: `count() -> usize` and `dragged_items() -> Vec<K>` return the distinct `selected`
+  batch when there are two or more, otherwise `[item]`). `PartialEq` / `Eq` compares `item` only
+  (ignoring `group`, `position`, and `selected`, so cross-group keyboard drops restore focus).
 - `ReorderEvent<K>` (non-exhaustive; `ReorderEvent::new`) fields: `active: K`,
   `from_group: SortableGroupId`, `to_group: SortableGroupId`, `target: DropPlacement<K>`, and
-  `selected: Vec<K>` (`.with_selected(Vec<K>)`, `moved_items() -> Vec<K>`).
+  `selected: Vec<K>` (`.with_selected(Vec<K>)`, `moved_items() -> Vec<K>` requiring
+  `K: Clone + PartialEq`).
 - `DropPlacement<K>` (non-exhaustive): `Before(K)`, `After(K)`, `On(K)` (`GridSwap` always emits
   `On`), or `Append` (group-background drop, always registered so empty groups stay
   keyboard-reachable). Build from `(item, Placement)` with `DropPlacement::from_item`.

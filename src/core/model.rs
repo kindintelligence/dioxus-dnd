@@ -124,9 +124,9 @@ enum EffectChecking {
 
 /// Apply a drop to a `HashMap<ZoneId, Vec<T>>` model.
 ///
-/// `Move` removes every item in `outcome.from` matching `key(&outcome.payload)`
-/// and appends to `outcome.to` (`from == Some(to)` reorders to the end;
-/// `from: None` appends; missing `to` zones are created). `Copy` leaves the
+/// `Move` removes every item in `outcome.source` matching `key(&outcome.payload)`
+/// and appends to `outcome.to` (`source == Some(to)` reorders to the end;
+/// `source: None` appends; missing `to` zones are created). `Copy` leaves the
 /// source untouched and appends `clone_item(payload)`. Non-`Copy` effects
 /// follow the move path; use [`try_apply_clone_or_move`] to reject unsupported
 /// effects explicitly.
@@ -196,7 +196,7 @@ where
     Ok(())
 }
 
-/// Apply a drop between two `Vec<T>` lists (`outcome.from` and `outcome.to` are
+/// Apply a drop between two `Vec<T>` lists (`outcome.source` and `outcome.to` are
 /// ignored).
 ///
 /// `Move` removes every item in `source` matching `key(&outcome.payload)` (if

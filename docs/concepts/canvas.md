@@ -10,9 +10,9 @@ Live demo: [Workflow](https://kindintelligence.github.io/dioxus-dnd/workflow).
 
 Pair ordinary `Draggable<T>` sources inside `DndProvider<T>` with `CanvasDropZone<T>`. Your
 `on_drop` receives `CanvasDrop<T>` with two canvas-relative points: `pointer` (raw release) and
-`position` (`pointer - grab`, then optional `SnapGrid`, then optional `Bounds`, also exposed as
-`canvas_position`). Subtracting `grab` lands the element where its ghost sat instead of jumping its
-top-left corner to the cursor tip.
+`position` (`pointer - grab`, then optional `SnapGrid`, then optional `Bounds`, also exposed at
+`dioxus_dnd::canvas::canvas_position`). Subtracting `grab` lands the element where its ghost sat
+instead of jumping its top-left corner to the cursor tip.
 
 ## Worked example
 
@@ -61,8 +61,9 @@ fn Board(notes: Signal<Vec<Note>>) -> Element {
   or `Fixed(point)`). Keyboard drops use zero grab and still apply snap and bounds.
 - **Pan/zoom & live preview:** Pass `viewport: CanvasViewport::new(pan, zoom)` on
   `CanvasDropZone` so drop `pointer`, `position`, `snap`, and `bounds` resolve in world units (or
-  convert manually with `dioxus_dnd::core::{screen_to_world, world_to_screen}`). Preview mid-drag via
-  `canvas_position` or `canvas_world_position` from `registry.cached_rect(BOARD)`.
+  convert manually with `dioxus_dnd::core::{screen_to_world, world_to_screen}`). Preview mid-drag
+  via `dioxus_dnd::canvas::{canvas_position, canvas_world_position}` from
+  `registry.cached_rect(BOARD)`.
 
 ## Gotchas
 
@@ -73,7 +74,7 @@ fn Board(notes: Signal<Vec<Note>>) -> Element {
 - **Add `position: relative` to the wrapper** so absolutely positioned children match canvas coords.
 - **`snap`, `bounds`, and `viewport` update live**, taking effect on the next drop even mid-drag.
 - **Native drops need their own zone.** Layer `FileDropZone` or `ExternalDropZone` over the canvas
-  and convert with `client_to_canvas` and `canvas_position`.
+  and convert with `dioxus_dnd::canvas::{client_to_canvas, canvas_position}`.
 
 ## Related
 

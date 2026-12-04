@@ -162,8 +162,8 @@ assert_eq!(dst, vec![Card { id: 10 }]);
 (prefer them when `allowed_effects` is not restricted to Move/Copy).
 
 - `Move` removes **every** item in the source matching `key` and appends `outcome.payload` to the
-  target (creating an unknown `outcome.to` entry in `zones`; same-zone `from == Some(to)` moves the
-  item to the end; `from: None` / `source: None` skips removal).
+  target (creating an unknown `outcome.to` entry in `zones`; same-zone `source == Some(to)` moves
+  the item to the end; `source: None` skips removal).
 - `Copy` leaves source untouched and appends `clone_item(outcome.payload)` (assign fresh ids here).
 - `apply_*` treats any non-`Copy` effect as a move and returns `()`.
 - `*_list_clone_or_move` ignores `outcome.source` and `outcome.to`, reading only `payload` and

@@ -242,7 +242,7 @@ builder methods (`with_source`, `with_drag_id`, `with_effect`, `with_mode`, `wit
 | Field | Type | Meaning |
 |---|---|---|
 | `payload` | `T` | Dragged value. |
-| `from` / `to` | `Option<ZoneId>` / `ZoneId` | Source (`Draggable::zone`) and receiving zone. |
+| `source` / `to` | `Option<ZoneId>` / `ZoneId` | Source (`Draggable::zone`) and receiving zone. |
 | `drag_id` | `Option<DragId>` | The drag's identity, as `accepts` saw it in `DropQuery::drag_id`. |
 | `effect` / `mode` | `DropEffect` / `DragMode` | Resolved effect ([drop-effects.md](drop-effects.md)) and `Pointer(PointerKind)` or `Keyboard` (non-exhaustive). |
 | `client` / `element` / `grab` | `Point` | Viewport drop point, zone-local drop point, and grab offset (`element - grab` = top-left; zero for keyboard). |

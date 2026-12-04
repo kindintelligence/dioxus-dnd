@@ -54,7 +54,7 @@ fn TrashZone(on_trash: EventHandler<DropOutcome<Card>>) -> Element {
     });
     // Unregister this registration, not the id: a remounted zone may have
     // re-registered the same id before this drop runs.
-    use_drop(move || registry.unregister_registration(reg));
+    use_drop(move || registry.unregister(reg));
     let cls = if dnd.over() == Some(id) { "hot" } else if dnd.dragging() { "armed" } else { "" };
     rsx! {
         div {

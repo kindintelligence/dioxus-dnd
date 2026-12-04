@@ -89,7 +89,7 @@ pub struct DraggableOptions<T: DndPayload> {
     pub payload: T,
     /// Stable source identity. Auto-generated once per mounted draggable if `None`.
     pub drag_id: Option<DragId>,
-    /// The zone this item currently lives in (reported in `DropOutcome::from`).
+    /// The zone this item currently lives in (reported in `DropOutcome::source`).
     pub zone: Option<ZoneId>,
     /// Drop effect. Defaults to [`DropEffect::Move`].
     pub effect: DropEffect,

@@ -8,10 +8,10 @@ Concept guide: [docs/concepts/multi-window.md](../concepts/multi-window.md). Pla
 
 - `desktop` feature (`dioxus_dnd::desktop`, pulls `dioxus-desktop`): `MultiWindowProvider` (also in
   prelude when enabled), `use_window_geometry_feed`, `DragBridge`.
-- Core (always compiled, platform-free): `DndWorld`, `use_dnd_world`, `use_dnd_world_with`, `DndScope`,
-  `WindowKey`, `GlobalDrop`, and `Size` are in the prelude; host-level plumbing (`use_joined_window`,
-  `JoinedWindow`, `WindowGeometry`, `FocusStamp`, `WindowRecord`, `ZoneLocation`, `GlobalPoint`,
-  `ScaleFactor`) is imported from `dioxus_dnd::core`.
+- Core (always compiled, platform-free): `DndWorld`, `use_dnd_world`, `use_dnd_world_with`,
+  `DndScope`, `WindowKey`, and `Size` are in the prelude; host-level plumbing (`GlobalDrop`,
+  `use_joined_window`, `JoinedWindow`, `WindowGeometry`, `FocusStamp`, `WindowRecord`,
+  `ZoneLocation`, `GlobalPoint`, `ScaleFactor`) is imported from `dioxus_dnd::core`.
 
 ```rust,no_run
 use dioxus::prelude::*;
@@ -135,6 +135,7 @@ Construction, lookup, and geometry:
 | `vdom(root: fn() -> Element) -> VirtualDom` | Creates a sibling VDOM with this world in root context, keeping the world alive until that VDOM drops; chain `with_root_context(model)` after. |
 | `context() -> DndContext<T>` | Shared context re-provided by every joined provider. |
 | `record(key) -> Option<WindowRecord<T>>` | Non-subscribing lookup of a joined window. |
+| `joined(key) -> Option<JoinedWindow<T>>` | Non-subscribing lookup returning the `JoinedWindow` handle for a joined window. |
 | `windows() -> Vec<WindowRecord<T>>` | All joined windows in join order (subscribing read). |
 | `window_under(global: GlobalPoint) -> Option<WindowRecord<T>>` | Eligible window containing `global` (global desktop coordinates), most recently focused first. |
 | `resolve_global(global: GlobalPoint) -> Option<(WindowRecord<T>, Point)>` | Resolves `GlobalPoint` to `(window, client CSS px)`. |
@@ -189,9 +190,9 @@ Drag metadata, settle routing, and bridging kill switch:
 `fn use_joined_window<T: Clone + 'static>() -> Option<JoinedWindow<T>>`
 
 Returns the enclosing `DndProvider`'s membership (`None` if isolated; shadows with nested
-providers); `world.joined(key)` returns any joined window's. `JoinedWindow<T>` (`Copy`,
-`#[non_exhaustive]`) exposes fields `world: DndWorld<T>`, `key: WindowKey`, and
-`geometry: WindowGeometry`:
+providers). For another joined window, call `world.joined(key) -> Option<JoinedWindow<T>>`.
+`JoinedWindow<T>` (`Copy`, `#[non_exhaustive]`) exposes fields `world: DndWorld<T>`,
+`key: WindowKey`, and `geometry: WindowGeometry`:
 
 | Method | Behavior |
 |---|---|

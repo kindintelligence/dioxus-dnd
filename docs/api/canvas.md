@@ -6,8 +6,10 @@ modifiers (`apply_modifiers`, `DragModifier`).
 
 Concept guide: [docs/concepts/canvas.md](../concepts/canvas.md). `CanvasViewport` and
 `DragModifier` live in `dioxus_dnd::core`; everything here is re-exported in the prelude except the
-viewport functions (`screen_to_world`, `world_to_screen`, `screen_delta_to_world`,
-`world_delta_to_screen`) and `apply_modifiers`, which are imported from `dioxus_dnd::core`.
+position helpers (`canvas_position`, `canvas_world_position`, `canvas_keyboard_pointer`,
+`client_to_canvas`, `canvas_to_client`), imported from `dioxus_dnd::canvas`, and the viewport
+functions (`screen_to_world`, `world_to_screen`, `screen_delta_to_world`, `world_delta_to_screen`)
+and `apply_modifiers`, imported from `dioxus_dnd::core`.
 
 ```rust,no_run
 use dioxus::prelude::*;
@@ -96,6 +98,8 @@ forwarding arbitrary attributes.
   or `Fixed(Point)`. Snap and bounds apply afterwards.
 
 ## Position helpers
+
+Pure helpers at `dioxus_dnd::canvas` (not in the prelude):
 
 | Function | Returns | Behavior |
 |---|---|---|

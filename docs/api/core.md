@@ -13,8 +13,9 @@ instead: geometry and viewport helpers (`edge_of`, `effective_effect`, `apply_mo
 `world_delta_to_screen`), the gesture machine (`transition`, `transition_with`, `GesturePhase`,
 `GestureEvent`, `GestureEffect`, `Promotion`, `PointerId`), collision internals (`Collision`,
 `CollisionRequest`, `ZoneCandidate`, `rank_collisions`), `Step`, `SettleGeneration`, and
-multi-window plumbing (`GlobalPoint`, `ScaleFactor`, `FocusStamp`, `WindowGeometry`,
-`WindowRecord`, `ZoneLocation`, `JoinedWindow`, `use_joined_window`, `BridgeGeometry`).
+multi-window/bridge plumbing (`GlobalPoint`, `GlobalDrop`, `ScaleFactor`, `FocusStamp`,
+`WindowGeometry`, `WindowRecord`, `ZoneLocation`, `JoinedWindow`, `use_joined_window`,
+`use_bridge_world`, `BridgeGeometry`).
 
 ```rust,no_run
 use dioxus::prelude::*;
@@ -134,8 +135,8 @@ Registration and measurement (`ZoneRegistration` tokens expose `const fn`
 | Method | Behavior |
 |---|---|
 | `new()` | Creates an empty registry in the current scope (`Default` delegates to `new`). Prefer `use_dnd_provider`. |
-| `register(record)` | Adds or replaces in place; returns `ZoneRegistration` (`zone_id() -> ZoneId`). |
-| `unregister_registration(reg)` | Removes the zone on unmount; a stale token (a same-id replacement registered since) is ignored. |
+| `register(record)` | Adds or replaces in place; returns a `#[must_use]` `ZoneRegistration` (`zone_id() -> ZoneId`). |
+| `unregister(reg)` | Removes the zone on unmount; a stale token (a same-id replacement registered since) is ignored. |
 | `sync_label(id, label)` | In-place label sync; no-op if unchanged or unknown. |
 | `release_policy()` / `set_release_policy(policy)` | Reads or updates collision detector, recovery radius, and hover retention. |
 | `set_mounted(reg, mounted)` / `set_rect_if_present(reg, rect)` | Updates only if `reg` is still current; never resurrects unmounted zones. |
@@ -154,7 +155,7 @@ Lookups (non-subscribing peeks except `records()`), spatial keyboard navigation 
 | `step_zone(current, &query, step)` | Cyclic `Step::Next` / `Step::Prev` acceptable zone in spatial order. |
 | `parent_of(id)` / `ascend(current)` | Raw parent vs parent present in this registry. |
 | `children_of(parent, &query)` / `first_child(id, &query)` / `step_sibling(current, &query, step)` | Spatially ordered hierarchical queries (`parent: None` = root level; `step` is `Step::Next` / `Step::Prev`). |
-| `hit_test(point)` | Last record in registry order containing `point` (CSS `z-index`, stacking contexts, and portals are not inspected). |
+| `hit_test(point)` | Highest-`priority` record containing `point`, breaking ties by last in registry order (CSS `z-index`, stacking contexts, and portals are not inspected). |
 | `resolve(&query, point, active_rect, max_distance)` | Full target policy + collision detector + effect negotiation. Default `PointerWithin` prefers later containing zone, then nearest edge within `max_distance` (48px default). |
 | `resolve_hover(&query, point, active_rect, current)` | Policy resolution with optional `HoverRetention::Sticky` retention of `current`. |
 

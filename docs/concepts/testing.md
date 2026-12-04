@@ -65,9 +65,9 @@ assert_eq!(sim.release(dom.vdom()), Some(FINISHED)); // runs on_drop; None if ca
 - **Inspecting state & markup:** Query `over`, `dragging`, `payload`, `announcement`, and
   `completions` directly, or call `rerender(&mut dom)` then assert on `dioxus_ssr::render(&dom)`
   (add `dioxus-ssr = "=0.8.0-alpha.1"` as a dev-dependency).
-- **Cross-window tests:** Share a `DndWorld` via `with_root_context` across multiple `VirtualDom`s,
-  feed window geometry, and register foreign rects with `sim.place_in(&dom, window_key, zone, rect)`
-  (see `tests/it/multiwindow.rs`).
+- **Cross-window tests:** Build each window's `VirtualDom` with `world.vdom(root)` (keeps the world
+  alive while those windows do), feed window geometry, and register foreign rects with
+  `sim.place_in(&dom, window_key, zone, rect)` (see `tests/it/multiwindow.rs`).
 - **What still needs a browser:** Pointer capture, auto-scroll, and live DOM re-measure are covered
   by Playwright (`npm ci && npm run test:web`), while `cargo test` covers app logic.
 
