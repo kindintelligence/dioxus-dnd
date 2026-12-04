@@ -5,8 +5,9 @@
 //! The interesting parts:
 //! - `use_dnd_world` creates the shared world; `world.vdom(tray_window)`
 //!   makes it impossible to spawn a tray without seeding that world.
-//! - `use_dnd_model` gives the app-wide board/tray model process-lived
-//!   signal storage, so the board window may close before its trays.
+//! - `use_dnd_model(world, ..)` keeps the app-wide board/tray model in the
+//!   world's storage, so it lives as long as the world (while any window is
+//!   open) and the board window may close before its trays.
 //! - Each tray's reclaimable card list is minted under a `DndScope` and
 //!   retired only after its cards return to the board.
 //! - `MultiWindowProvider` installs the geometry feed, provider and host
@@ -167,7 +168,7 @@ fn main() {
 
 fn board_window() -> Element {
     let world = use_dnd_world::<Card>();
-    let model = use_dnd_model(Model::new);
+    let model = use_dnd_model(world, Model::new);
 
     let mut tray_seq = use_signal(|| 0u32);
     let model_for_open = model.clone();

@@ -33,7 +33,7 @@
 2. **Source -> Target -> Outcome**: `Draggable<T>` starts a gesture -> `ZoneRegistry<T>` tracks mounted `DropZone<T>` rects -> release runs `ReleasePolicy<T>` (collision detector + `priority` + 48px default recovery radius + `DropEffects` negotiation) -> `DropZone::on_drop` receives `DropOutcome<T>` (`payload`, `from`, `to`, `effect`, `mode`, `client`, `element`, `grab`, `edge`) -> `Draggable::on_drag_end` fires once with `DragCompletion`.
 3. **Unified pointer, touch, and keyboard input**: Pointer events drive mouse, touch, and pen (`DragMode::Pointer(PointerKind)`). `TouchSense::Auto` (default) keeps vertical scroll (`touch-action: pan-y`) and promotes on 250ms hold or sideways pull. Every `Draggable` supports keyboard drags (`Space`/`Enter` pick up and drop, arrows navigate spatially, `Right`/`Left` descend/ascend nested `ParentZone`s mirrored under `Direction::Rtl`, `Escape` cancels, focus restores after remount). Pair with `LiveRegion<T>` (or `SortableProvider { live_region: true }`) and `DndStrings`.
 4. **Floating ghost and drop-settle (`DragOverlay<T>` / `SortableOverlay<K>`)**: Renders pinned to the pointer during pointer drags (skipped for keyboard), optionally constrained by `modifiers: Vec<DragModifier>`. Supply content via `render`, `render_snapshot`, or `children`. Passing `settle: SettleConfig::default()` glides the ghost into the receiving zone (or a newly landed `SettleSlot<T> { active: true }` / automatic `SortableItem<K>`) before clearing `payload()`, emitting `data-settling="true"` on both ghost and landing slot.
-5. **Multi-window desktop (`DndWorld<T>` + `MultiWindowProvider<T>`)**: Create one process-lived `DndWorld<T>` with `use_dnd_world::<T>()`, create shared state with `use_dnd_model(...)`, seed sibling windows via `world.vdom(root).with_root_context(model)`, and wrap each window in `MultiWindowProvider<T>` (which installs `use_window_geometry_feed` above `DndProvider<T>` and `DragBridge<T>` inside).
+5. **Multi-window desktop (`DndWorld<T>` + `MultiWindowProvider<T>`)**: Create one `DndWorld<T>` with `use_dnd_world::<T>()` (it lives while its creator or any joined/`vdom` window does), create shared state with `use_dnd_model(world, init)` (it lives in the world's storage, so exactly as long as the world), seed sibling windows via `world.vdom(root).with_root_context(model)`, and wrap each window in `MultiWindowProvider<T>` (which installs `use_window_geometry_feed` above `DndProvider<T>` and `DragBridge<T>` inside).
 6. **Headless styling & semantic HTML contract**: Components ship no visual CSS, support semantic elements via `as_tag: ElementTag` / `item_tag: ElementTag` (or zero-wrapper headless hooks `use_drop_zone_attrs` / `use_draggable_attrs`), forward `class`/`style`/attributes (protecting behavior-critical styles and event handlers), and expose presence-based `data-*` attributes (present as `"true"` or value when active, absent otherwise): `data-dragging`, `data-disabled`, `data-active`, `data-over`, `data-rejected`, `data-edge` (`"top" | "right" | "bottom" | "left"`), `data-drop-target`, `data-intent` (`"before" | "after" | "into"`), `data-target-depth` (`"<n>"`), `data-selected`, `data-settling`, `data-no-drag`, `data-sortable-group`, `data-sortable-item`, `data-reorder` (`"up" | "down"`), `data-dnd-handle`, `data-sort-handle`, `data-sort-content`, `data-sort-overlay`, `data-mode` (`"insert" | "swap"`), `data-dnd-motion`.
 
 ## Module & Type Reference
@@ -410,7 +410,7 @@ struct AppModel { cards: Signal<Vec<Card>> }
 
 fn main_window() -> Element {
     let world = use_dnd_world::<Card>();
-    let model = use_dnd_model(|| AppModel { cards: Signal::new(vec![]) });
+    let model = use_dnd_model(world, || AppModel { cards: Signal::new(vec![]) });
     let tray_model = model.clone();
     let open_tray = move |_| {
         let dom = world.vdom(tray_window).with_root_context(tray_model.clone());
@@ -487,6 +487,8 @@ fn VirtualSlice(first: usize, last: usize, total: usize, mut scroll_top: Signal<
 | `DndWorld::begin_from` before a drag starts | `world.context().start(..)` first, then `begin_from` | `begin_from` anchors the drag in flight and is a no-op without one. |
 | `DndWorld::drag_session()` reporting a retired session | `None` once a replacement drag retired it | Only matters if you read a retired session. |
 | `test::rerender`, `simulate_drag`, `SortSim::sort` / `sort_at`, `simulate_sort` passing over a render panic | They fail on a component that panicked or errored while rendering (`test::assert_rendered_cleanly`) | Dioxus catches render panics, so an `assert!` inside a component never failed a test before. |
+| Process-lived `use_dnd_world` / `DndWorld::new` | Same calls | Lives while its creator or any joined/`vdom` window does. |
+| `use_dnd_model(init)` (process-lived) | `use_dnd_model(world, init)`; one component's state: `use_context_provider(init)` | The model lives exactly as long as `world`, so it cannot be made before the world exists. |
 
 ## Breaking Changes & Replacements (3.x / 4.0.0-alpha.1 -> 4.0)
 

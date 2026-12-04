@@ -13,7 +13,8 @@ and [examples/desktop-multiwindow/](../../examples/desktop-multiwindow/) (board 
 - `DndWorld<T>` shares drag state across multiple desktop `VirtualDom`s on the main thread via
   Dioxus's thread-local signal storage, so a write in window A re-renders window B directly.
 - `use_dnd_world::<T>()` creates and provides the world once; `world.vdom(root)` pre-seeds sibling
-  windows while keeping normal `.with_root_context(...)` chaining.
+  windows while keeping normal `.with_root_context(...)` chaining. The world lives while its
+  creator or any of those windows does.
 - A release picks its zone the same way on every platform: the receiving window's zones are
   re-measured, then an exact hit wins, then the nearest acceptable zone within the recovery
   radius, whether the webview or the host bridge saw the release.
@@ -33,7 +34,7 @@ use dioxus_dnd::prelude::*;
 
 fn board_window() -> Element {
     let world = use_dnd_world::<Card>();
-    let model = use_dnd_model(Model::new);
+    let model = use_dnd_model(world, Model::new);
     let tray_model = model.clone();
     let open_tray = move |_| {
         window().new_window(
@@ -65,8 +66,11 @@ fallback on Wayland. Kill switch: `DndWorld::set_bridging(false)` or `DIOXUS_DND
 (`tracing` `debug` logs legs).
 
 - **Reactive payloads:** Window-scoped signals die with their window. Allocate app-wide
-  `Signal`/`Store` values inside `use_dnd_model(Model::new)` (process-lived), or mint reclaimable
+  `Signal`/`Store` values inside `use_dnd_model(world, Model::new)` (they live in the world's
+  storage, so as long as the world: while its creator or any joined window is open), or mint reclaimable
   state in a retained `DndScope` and drain handles before dropping it.
+- **Lifetime:** The world and its model are freed when the creating component has unmounted and
+  the last joined or `world.vdom` window has closed; nothing is kept for the life of the process.
 - **Invariants:** Targets are window-qualified (`ZoneLocation { window, zone }`); receivers use
   local coords and live modifiers; hidden windows skip hit-tests; receivers own drop-settle
   (`DndWorld::claim_settle`); any close order works (origin close aborts active drag); callbacks

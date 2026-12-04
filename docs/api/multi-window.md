@@ -27,7 +27,7 @@ impl Model {
 
 fn board_window() -> Element {
     let world = use_dnd_world::<Card>();
-    let model = use_dnd_model(Model::new);
+    let model = use_dnd_model(world, Model::new);
     let open = move |_| {
         let dom = world.vdom(popup).with_root_context(model.clone());
         dioxus_desktop::window().new_window(dom, Default::default());
@@ -117,16 +117,22 @@ operates in global desktop coordinates (`GlobalPoint`: physical px on Windows/X1
 points on macOS) using each window's `WindowGeometry`. Without geometry (e.g. Wayland), drags
 degrade to single-window.
 
-State is process-lived so any window close order is safe: closing a window prunes it, aborts any
-drag originating there, and clears hover if it was hovered. Only a window's outermost
-`DndProvider<T>` auto-joins; nested providers shadow normally.
+A world lives while the component that created it (`use_dnd_world`) is mounted, or while any
+window is joined to it or was built with `vdom`, so any window close order is safe: closing a
+window prunes it, aborts any drag originating there, and clears hover if it was hovered. When the
+last of those goes, the world's state is freed. Only a window's outermost `DndProvider<T>`
+auto-joins; nested providers shadow normally.
+
+The world keeps no drag phase of its own: whether its drag is dragging or settling is read from
+its `DndContext`, joined with the anchor `begin_from` recorded. A drag ended through the context
+alone is over for the world too.
 
 Construction, lookup, and geometry:
 
 | Method | Behavior |
 |---|---|
-| `new()` / `Default` | Creates a process-lived world (inside a Dioxus app). Prefer `use_dnd_world`. |
-| `vdom(root: fn() -> Element) -> VirtualDom` | Creates a sibling VDOM with this world in root context; chain `with_root_context(model)` after. |
+| `new()` / `Default` | Creates a world (inside a Dioxus app) that lives while the owner current at the call (normally the calling component) does, or any joined/`vdom` window. Prefer `use_dnd_world`. |
+| `vdom(root: fn() -> Element) -> VirtualDom` | Creates a sibling VDOM with this world in root context, keeping the world alive until that VDOM drops; chain `with_root_context(model)` after. |
 | `context() -> DndContext<T>` | Shared context re-provided by every joined provider. |
 | `record(key) -> Option<WindowRecord<T>>` | Non-subscribing lookup of a joined window. |
 | `windows() -> Vec<WindowRecord<T>>` | All joined windows in join order (subscribing read). |
@@ -162,12 +168,19 @@ Drag metadata, settle routing, and bridging kill switch:
 
 ## `use_dnd_world`, `use_dnd_model`, and `DndScope`
 
-- `use_dnd_world<T: Clone + 'static>() -> DndWorld<T>`: creates a process-lived world and provides
-  it in context. Call once in any window; spawn siblings with `world.vdom(root)`.
-- `use_dnd_model<M: Clone + 'static>(init: impl FnOnce() -> M) -> M`: runs `init` once under
-  process-lived `UnsyncStorage` (signals) and `SyncStorage` (`Store` subscriptions) owners,
-  provides `M` in context, and returns it. Seed `M` into spawned windows after `world.vdom(root)`.
-  Allocate owner-backed values synchronously inside `init`.
+- `use_dnd_world<T: Clone + 'static>() -> DndWorld<T>`: creates a world and provides it in
+  context. Call once in any window; spawn siblings with `world.vdom(root)`. It lives while the
+  calling component is mounted or any joined/`vdom` window is open, then is freed; a remount
+  creates a fresh world.
+- `use_dnd_model<T, M: Clone + 'static>(world: DndWorld<T>, init: impl FnOnce() -> M) -> M`: runs
+  `init` once inside the world's storage, provides `M` in context, and returns it. The model (its
+  `Signal`s and `Store`s, and signals copied out of it) lives exactly as long as `world`: seed `M`
+  into spawned windows after `world.vdom(root)` and any close order is safe. Taking the world as
+  an argument means the model cannot be made before it. Call it once, in the component that called
+  `use_dnd_world` (a remounting component would add a model per mount until the world is freed);
+  panics, naming the call site, if `world` was already freed. Allocate owner-backed values
+  synchronously inside `init`. State for one component needs no world: use Dioxus's
+  `use_context_provider`.
 - `DndScope`: cloneable `Rc`-shared reclaimable owner pair (`DndScope::new()` / `Default`,
   `scope.with(|| ...)` inside a Dioxus runtime) for dynamic per-window state. Remove shared handles
   from the app model and ensure all read/write guards have dropped before dropping the last clone

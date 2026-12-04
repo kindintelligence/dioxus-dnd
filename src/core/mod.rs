@@ -41,7 +41,7 @@ pub use machine::{
 };
 pub use model::{
     apply_clone_or_move, apply_list_clone_or_move, try_apply_clone_or_move,
-    try_apply_list_clone_or_move, use_dnd_model, ApplyDropError, DndScope,
+    try_apply_list_clone_or_move, ApplyDropError, DndScope,
 };
 pub use modifiers::{apply_modifiers, DragModifier, ModifierCtx};
 pub use monitor::{use_dnd_monitor, CancelReason, DndEvent, DragSnapshot, DropReceipt};
@@ -58,6 +58,6 @@ pub use viewport::{
     screen_delta_to_world, screen_to_world, world_delta_to_screen, world_to_screen, CanvasViewport,
 };
 pub use world::{
-    use_dnd_world, use_joined_window, DndWorld, FocusStamp, JoinedWindow, WindowGeometry,
-    WindowKey, WindowRecord, ZoneLocation,
+    use_dnd_model, use_dnd_world, use_joined_window, DndWorld, FocusStamp, GlobalDrop,
+    JoinedWindow, WindowGeometry, WindowKey, WindowRecord, ZoneLocation,
 };

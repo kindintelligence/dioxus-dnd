@@ -28,9 +28,10 @@ fn TargetInspector() -> Element {
 Core, platform-dependency-free lifetime primitives re-exported in the prelude (wiring and teardown:
 [docs/api/multi-window.md](multi-window.md)):
 
-- `use_dnd_model<M>(init)` runs `init` once under process-lived `UnsyncStorage` (signals) and
-  `SyncStorage` (`Store` subscriptions) owners, provides `M` in context, and returns it. Allocate
-  owner-backed values synchronously inside `init`; existing signals/stores cannot be reparented.
+- `use_dnd_model(world, init)` runs `init` once inside `world`'s storage, provides the model in
+  context, and returns it; it lives exactly as long as the world (any joined or `world.vdom` window
+  keeps it). Allocate owner-backed values synchronously inside `init`; existing signals/stores
+  cannot be reparented. For one component's state use Dioxus's `use_context_provider`.
 - `DndScope::new()` creates an `Rc`-shared reclaimable owner pair; `scope.with(|| ...)` allocates
   signals or stores under it inside an active Dioxus runtime. State lives until the last clone
   drops, which must happen only after all owned read/write guards release (recycling borrowed
@@ -294,7 +295,7 @@ Also in `core::types`: `Edge`, `EdgeSet`, `edge_of`, `DropOutcome`
 | `core::hooks` | this file; bridge items in [mixing-payload-types.md](mixing-payload-types.md) |
 | `core::types` | this file, [drag-and-drop.md](drag-and-drop.md), [drop-effects.md](drop-effects.md) |
 | `core::components` | [drag-and-drop.md](drag-and-drop.md); `BridgeDropZone` in [mixing-payload-types.md](mixing-payload-types.md) |
-| `core::model` | this file (`DndScope`, `use_dnd_model`); [drop-effects.md](drop-effects.md) |
+| `core::model` | this file (`DndScope`); [drop-effects.md](drop-effects.md) |
 | `core::modifiers`, `core::viewport` | [canvas.md](canvas.md) |
 | `core::strings` | [localization.md](localization.md) |
-| `core::world` | [multi-window.md](multi-window.md) |
+| `core::world` | [multi-window.md](multi-window.md) (`use_dnd_world`, `use_dnd_model`) |

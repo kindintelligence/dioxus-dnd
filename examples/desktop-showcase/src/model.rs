@@ -114,9 +114,10 @@ pub struct Satellite {
     pub widgets: Signal<Vec<Widget>>,
 }
 
-/// App-wide state created by `use_dnd_model`. Its signals are process-lived;
-/// satellite scopes are reclaimed on close, while scopes for widgets cloned
-/// later are retained by the process-lived `widget_scopes` signal.
+/// App-wide state created by `use_dnd_model(world, ..)`. Its
+/// signals live as long as the world (while any window is open); satellite
+/// scopes are reclaimed on close, while scopes for widgets cloned later are
+/// retained by the world-lived `widget_scopes` signal.
 #[derive(Clone)]
 pub struct Model {
     pub dock: Signal<Vec<Widget>>,
@@ -204,7 +205,7 @@ impl Model {
 
     /// Fork a widget into an independently ticking twin: fresh id, state
     /// seeded from the source's CURRENT values. Its scope is retained inside
-    /// process-lived model state, so the clone outlives whichever window
+    /// the world-lived model state, so the clone outlives whichever window
     /// minted it.
     pub fn clone_widget(&self, widget: &Widget) -> Widget {
         let snapshot = widget.state.peek().clone();
@@ -280,12 +281,19 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
 
-    type ModelSlot = Rc<RefCell<Option<Model>>>;
+    type ModelSlot = Rc<RefCell<Option<(Model, DndWorld<Widget>)>>>;
 
     fn creator_window() -> Element {
         let slot = use_context::<ModelSlot>();
-        let model = use_dnd_model(Model::new);
-        *slot.borrow_mut() = Some(model);
+        // As in `mission_control`: the model lives as long as the world.
+        let world = use_dnd_world::<Widget>();
+        let model = use_dnd_model(world, Model::new);
+        *slot.borrow_mut() = Some((model, world));
+        rsx! {}
+    }
+
+    /// Stands in for another open window keeping the world (and model) alive.
+    fn open_window() -> Element {
         rsx! {}
     }
 
@@ -298,17 +306,18 @@ mod tests {
         rsx! {}
     }
 
-    fn park_model() -> (Model, VirtualDom) {
+    fn park_model() -> (Model, DndWorld<Widget>, VirtualDom) {
         let slot = ModelSlot::default();
         let mut creator = VirtualDom::new(creator_window).with_root_context(slot.clone());
         creator.rebuild_in_place();
-        let model = slot.borrow_mut().take().expect("creator parked the model");
-        (model, creator)
+        let (model, world) = slot.borrow_mut().take().expect("creator parked the model");
+        (model, world, creator)
     }
 
     #[test]
     fn satellite_close_returns_widgets_and_repeats_inert() {
-        let (model, creator) = park_model();
+        let (model, world, creator) = park_model();
+        let _still_open = world.vdom(open_window);
         let initial_count = model.dock.peek().len();
         // Scope-creating and signal-creating calls need a current scope, not
         // just a runtime (Signal::new resolves the current scope id).
@@ -324,7 +333,8 @@ mod tests {
         assert_eq!(model.dock.peek().len(), initial_count - 1);
         assert_eq!(satellite.widgets.peek().len(), 1);
 
-        let mut window = VirtualDom::new(closing_satellite_window)
+        let mut window = world
+            .vdom(closing_satellite_window)
             .with_root_context(model.clone())
             .with_root_context(satellite);
         window.rebuild_in_place();
@@ -340,7 +350,7 @@ mod tests {
 
     #[test]
     fn clone_widget_forks_independent_state() {
-        let (model, creator) = park_model();
+        let (model, _world, creator) = park_model();
         let source = model.dock.peek()[0];
         let clone = creator.in_scope(ScopeId::ROOT, || model.clone_widget(&source));
 
@@ -358,7 +368,7 @@ mod tests {
 
     #[test]
     fn copy_delivery_grows_target_and_keeps_source() {
-        let (model, creator) = park_model();
+        let (model, _world, creator) = park_model();
         let initial_count = model.dock.peek().len();
         let satellite = creator.in_scope(ScopeId::ROOT, || model.new_satellite(1));
         creator.in_scope(ScopeId::ROOT, || {
@@ -390,7 +400,7 @@ mod tests {
 
     #[test]
     fn initial_dashboard_seeds_every_widget_kind() {
-        let (model, _creator) = park_model();
+        let (model, _world, _creator) = park_model();
         let kinds = model
             .dock
             .peek()

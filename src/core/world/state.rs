@@ -1,15 +1,21 @@
-//! World construction and the joined-window table: process-lived state,
+//! World construction and the joined-window table: shared world storage,
 //! join/leave lifecycle, and window lookup.
+//!
+//! Ownership: a world's signals live in one [`DndScope`]. Every holder keeps a
+//! [`WorldShare`] (an `Rc` share of that scope): the owner that was current at
+//! [`DndWorld::new`] (normally the component calling `use_dnd_world`), each
+//! joined provider until it leaves, and each `VirtualDom` built by
+//! [`DndWorld::vdom`]. The last share to drop frees the world, so any window
+//! close order is safe and nothing outlives its last user.
 
-use std::cell::RefCell;
 use std::fmt;
-use std::mem::ManuallyDrop;
+use std::marker::PhantomData;
 
 use dioxus::prelude::*;
 
 use crate::core::access::TryAccess;
 use crate::core::hooks::SettleFlag;
-use crate::core::model::DndScope;
+use crate::core::model::{DndScope, WeakDndScope};
 use crate::core::monitor::CancelReason;
 use crate::core::registry::ZoneRegistry;
 use crate::core::session::DragCompletion;
@@ -20,11 +26,20 @@ use super::drag::{WorldAnchor, WorldPhase};
 use super::geometry::{WindowGeometry, WindowKey};
 use super::settle::SettleClaim;
 
-thread_local! {
-    /// Process-lived owners for every world's signals so any window can close
-    /// first without invalidating surviving windows. `ManuallyDrop` preserves
-    /// this invariant even if the UI thread exits before the process.
-    static WORLD_OWNERS: RefCell<Vec<ManuallyDrop<DndScope>>> = const { RefCell::new(Vec::new()) };
+/// One holder's share of a world's storage; the world is freed when the last
+/// share drops.
+pub(crate) struct WorldShare<T> {
+    _storage: DndScope,
+    _payload: PhantomData<fn() -> T>,
+}
+
+impl<T> Clone for WorldShare<T> {
+    fn clone(&self) -> Self {
+        Self {
+            _storage: self._storage.clone(),
+            _payload: PhantomData,
+        }
+    }
 }
 
 fn default_bridging(no_bridge: Option<&str>) -> bool {
@@ -137,6 +152,8 @@ pub struct DndWorld<T: Clone + 'static> {
     pub(super) settle_claim: Signal<Option<SettleClaim>>,
     /// World-owned kill switch so custom hosts also respect `set_bridging(false)`.
     bridging: Signal<bool>,
+    /// Points back at the scope owning all of the above, without keeping it alive.
+    storage: CopyValue<WeakDndScope>,
 }
 
 impl<T: Clone + 'static> Copy for DndWorld<T> {}
@@ -168,12 +185,17 @@ impl<T: Clone + 'static> fmt::Debug for DndWorld<T> {
 }
 
 impl<T: Clone + 'static> DndWorld<T> {
-    /// Create a process-lived world so windows may close in any order.
-    /// Must run inside a Dioxus app; prefer [`use_dnd_world`](super::use_dnd_world).
+    /// Create a world. Must run inside a Dioxus app; prefer
+    /// [`use_dnd_world`](super::use_dnd_world).
+    ///
+    /// The world lives while the owner current at this call (normally the
+    /// calling component) is alive, or while any window is joined to it or
+    /// was built with [`Self::vdom`], whichever is longer. Windows may close
+    /// in any order.
     #[must_use]
     pub fn new() -> Self {
-        let scope = DndScope::new();
-        let world = scope.with(|| Self {
+        let storage = DndScope::new();
+        let world = storage.with(|| Self {
             ctx: DndContext::from_parts(
                 Store::new(DragState::default()),
                 Signal::new(String::new()),
@@ -189,13 +211,35 @@ impl<T: Clone + 'static> DndWorld<T> {
             bridging: Signal::new(default_bridging(
                 std::env::var("DIOXUS_DND_NO_BRIDGE").ok().as_deref(),
             )),
+            storage: CopyValue::new(storage.downgrade()),
         });
-        WORLD_OWNERS.with_borrow_mut(|owners| owners.push(ManuallyDrop::new(scope)));
+        // The creator's share lives in the current owner and drops with it.
+        let _creator_share = CopyValue::new(WorldShare::<T> {
+            _storage: storage,
+            _payload: PhantomData,
+        });
         world
     }
 
+    /// The scope owning this world's state, without keeping it alive.
+    pub(crate) fn storage(&self) -> Option<WeakDndScope> {
+        self.storage
+            .try_peek()
+            .while_alive()
+            .map(|storage| storage.clone())
+    }
+
+    /// A new share of this world's storage, or `None` once it was freed.
+    pub(crate) fn share(&self) -> Option<WorldShare<T>> {
+        let storage = self.storage()?.upgrade()?;
+        Some(WorldShare {
+            _storage: storage,
+            _payload: PhantomData,
+        })
+    }
+
     /// Create a sibling window's [`VirtualDom`] with this world already in
-    /// its root context.
+    /// its root context. The window keeps the world alive until it is dropped.
     ///
     /// Chain `with_root_context` for the app model and any per-window data:
     ///
@@ -216,7 +260,11 @@ impl<T: Clone + 'static> DndWorld<T> {
     /// ```
     #[must_use]
     pub fn vdom(self, root: fn() -> Element) -> VirtualDom {
-        VirtualDom::new(root).with_root_context(self)
+        let dom = VirtualDom::new(root).with_root_context(self);
+        match self.share() {
+            Some(share) => dom.with_root_context(share),
+            None => dom,
+        }
     }
 
     /// The shared drag context every joined provider re-provides.
@@ -254,23 +302,26 @@ impl<T: Clone + 'static> DndWorld<T> {
             .unwrap_or(true)
     }
 
+    /// Join a window, returning its key and the share of the world it must
+    /// hold until it [leaves](Self::leave). `None` once the world was freed.
     pub(crate) fn join(
         &self,
         geometry: WindowGeometry,
         registry: ZoneRegistry<T>,
         settle: SettleFlag<T>,
         refresh: Callback<()>,
-    ) -> WindowKey {
+    ) -> Option<(WindowKey, WorldShare<T>)> {
+        let share = self.share()?;
         let key = WindowKey::auto();
         let mut windows = self.windows;
-        windows.write().push(WindowRecord {
+        windows.try_write().while_alive()?.push(WindowRecord {
             key,
             geometry,
             registry,
             settle,
             refresh,
         });
-        key
+        Some((key, share))
     }
 
     /// Window-qualified drop zones under the pointer that rejected the active drag.
@@ -499,6 +550,8 @@ impl<T: Clone + 'static> Default for DndWorld<T> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
     use super::*;
     use crate::core::hooks::{use_dnd_provider, SettleFlag};
     use crate::core::registry::ZoneRegistry;
@@ -549,9 +602,9 @@ mod tests {
                 let geom_b = use_hook(WindowGeometry::new);
                 let reg_a = use_hook(ZoneRegistry::<String>::new);
                 let reg_b = use_hook(ZoneRegistry::<String>::new);
-                let key_a = use_hook(|| world.join(geom_a, reg_a, settle, refresh_a));
+                let key_a = use_hook(|| world.join(geom_a, reg_a, settle, refresh_a).unwrap().0);
                 let key_b = use_hook(|| {
-                    let k = world.join(geom_b, reg_b, settle, refresh_b);
+                    let k = world.join(geom_b, reg_b, settle, refresh_b).unwrap().0;
                     *key_b_slot.borrow_mut() = Some(k);
                     k
                 });

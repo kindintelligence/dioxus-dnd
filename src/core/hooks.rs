@@ -85,29 +85,34 @@ pub fn use_dnd_provider<T: Clone + 'static>() -> DndContext<T> {
         marker: std::marker::PhantomData,
     });
     // Publish `None` too so nested providers shadow ancestor membership like contexts.
-    let membership = use_hook(move || {
-        let joined = try_consume_context::<DndWorld<T>>()
+    let joined_share = use_hook(move || {
+        let joined_share = try_consume_context::<DndWorld<T>>()
             .filter(|_| try_consume_context::<WorldMembership<T>>().is_none())
-            .map(|world| {
+            .and_then(|world| {
                 let geometry = try_consume_context::<WindowGeometry>().unwrap_or_default();
-                let key = world.join(
+                let (key, share) = world.join(
                     geometry,
                     registry,
                     settle_flag,
                     Callback::new(move |_| registry.refresh_rects()),
-                );
-                JoinedWindow {
+                )?;
+                let joined = JoinedWindow {
                     world,
                     key,
                     geometry,
-                }
+                };
+                Some((joined, share))
             });
-        provide_context(WorldMembership::<T>(joined));
-        joined
+        provide_context(WorldMembership::<T>(
+            joined_share.as_ref().map(|(joined, _)| *joined),
+        ));
+        joined_share
     });
+    let membership = joined_share.as_ref().map(|(joined, _)| *joined);
+    // The share keeps the world alive until this window has left it.
     use_drop(move || {
-        if let Some(j) = membership {
-            j.world.leave(j.key);
+        if let Some((joined, _share)) = joined_share {
+            joined.world.leave(joined.key);
         }
     });
     let ctx = use_context_provider(move || match membership {

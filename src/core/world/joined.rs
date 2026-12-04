@@ -355,8 +355,8 @@ mod tests {
             let reg_a = use_hook(ZoneRegistry::<String>::new);
             let reg_b = use_hook(ZoneRegistry::<String>::new);
             let noop = use_callback(|_: ()| {});
-            let key_a = use_hook(|| world.join(geom_a, reg_a, settle, noop));
-            let key_b = use_hook(|| world.join(geom_b, reg_b, settle, noop));
+            let key_a = use_hook(|| world.join(geom_a, reg_a, settle, noop).unwrap().0);
+            let key_b = use_hook(|| world.join(geom_b, reg_b, settle, noop).unwrap().0);
 
             // 1x origin -> 2x destination.
             geom_a.set(

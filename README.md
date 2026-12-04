@@ -197,7 +197,7 @@ mod multi_window {
 
     fn board_window() -> Element {
         let world = use_dnd_world::<Card>();
-        let model = use_dnd_model(Model::new);
+        let model = use_dnd_model(world, Model::new);
         let tray_model = model.clone();
         let open_tray = move |_| {
             dioxus_desktop::window().new_window(

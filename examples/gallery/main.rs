@@ -183,7 +183,7 @@ fn nav() -> Vec<(&'static str, Vec<NavItem>)> {
                 NavItem {
                     title: "Workflow",
                     primitive: "CanvasDropZone",
-                    blurb: "Node-graph workflow canvas with zoom viewport, use_dnd_model state, live wires, and palette drops.",
+                    blurb: "Node-graph workflow canvas with zoom viewport, shared signal state, live wires, and palette drops.",
                     route: Route::WorkflowBuilderPage {},
                 },
                 NavItem {

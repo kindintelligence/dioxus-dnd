@@ -30,7 +30,6 @@ pub fn WorkflowBuilderPage() -> Element {
                     ("CanvasKeyboardPlacement", "Center | Origin | Fixed(Point)", "Controls where keyboard drops land on the canvas."),
                     ("canvas_world_position", "fn(pointer, grab, viewport, snap, bounds)", "Drives 60fps live node positions and SVG bezier connector curves mid-drag."),
                     ("DragOverlay<T>", "component", "Renders a lifted node preview when dragging new step templates from the sidebar palette."),
-                    ("use_dnd_model", "fn(|| M) -> M", "Allocates a copyable Signal/Store model inside a process-lived DndScope and provides it in context."),
                     ("DndScope", "DndScope::new().with(|| ...)", "Explicit lifetime owner for Dioxus signals and stores shared outside a single component or window scope."),
                 ],
             }
@@ -44,9 +43,9 @@ enum WorkflowDrag {
     NewNode(NodeKind),
 }
 
-// Allocate shared model signals once at the app root inside a process-lived DndScope.
+// Allocate shared model signals once at the app root; they live as long as `App`.
 fn App() -> Element {
-    let _ = use_dnd_model(|| WorkflowState {
+    let _ = use_context_provider(|| WorkflowState {
         nodes: Signal::new(initial_nodes()),
         edges: Signal::new(initial_edges()),
         selected: Signal::new(Some(2)),
@@ -193,11 +192,11 @@ struct WorkflowState {
     name: Signal<String>,
 }
 
-/// Provide the process-lived workflow graph model once at the gallery root so
-/// edits survive route changes and `Preview <-> Code` tab switches without
-/// allocating new `DndScope` owners on component remount.
+/// Provide the workflow graph model once at the gallery root so edits survive
+/// route changes and `Preview <-> Code` tab switches (it lives as long as the
+/// component that provides it).
 pub fn provide_workflow_model() {
-    let _ = use_dnd_model(|| WorkflowState {
+    let _ = use_context_provider(|| WorkflowState {
         nodes: Signal::new(initial_nodes()),
         edges: Signal::new(initial_edges()),
         selected: Signal::new(Some(2u32)),
