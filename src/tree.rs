@@ -598,7 +598,7 @@ fn resolve_drop_intent<T: Clone + 'static>(
 fn outcome_query<T: Clone>(outcome: &DropOutcome<T>) -> DropQuery<T> {
     DropQuery {
         payload: outcome.payload.clone(),
-        source: outcome.from,
+        source: outcome.source,
         proposed_effect: outcome.effect,
         mode: outcome.mode,
         drag_id: outcome.drag_id,

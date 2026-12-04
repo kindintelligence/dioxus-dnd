@@ -75,7 +75,7 @@ fn Builder() -> Element {
 - **Prefer checked helpers plus `allowed_effects`.** `try_apply_clone_or_move` and
   `try_apply_list_clone_or_move` return `ApplyDropError::UnsupportedEffect` for `Link`/`None`
   without mutating; the unprefixed helpers treat any non-`Copy` as a move.
-- **Set `zone` on `Draggable` for moves.** `apply_clone_or_move` prunes via `DropOutcome::from`;
+- **Set `zone` on `Draggable` for moves.** `apply_clone_or_move` prunes via `DropOutcome::source`;
   without `zone`, moves only append.
 - **Mint a fresh id in the clone hook.** Duplicate ids cause future moves to remove both copies.
 - **Self-drops (`from == to`) append to the end.** Use [Sortable lists](sortable-lists.md) or

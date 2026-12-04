@@ -567,7 +567,7 @@ fn RosterDemo() -> Element {
                         allowed_effects: DropEffects::MOVE,
                         accepts: move |q: DropQuery<RosterDrag>| q.source.is_some(),
                         on_drop: move |o: DropOutcome<RosterDrag>| {
-                            if let (Some(from_zone), Some(entry_id)) = (o.from, o.payload.assignment_id) {
+                            if let (Some(from_zone), Some(entry_id)) = (o.source, o.payload.assignment_id) {
                                 if let Some(slot) = RosterSlot::from_zone(from_zone) {
                                     if let Some(list) = roster.write().get_mut(&slot) {
                                         list.retain(|e| e.id != entry_id);
@@ -834,12 +834,12 @@ fn RosterCalendar(
                                                 .is_none()
                                             },
                                             on_drop: move |o: DropOutcome<RosterDrag>| {
-                                                if slot_rejection(&roster.read(), slot, o.payload, o.from, o.effect).is_some() {
+                                                if slot_rejection(&roster.read(), slot, o.payload, o.source, o.effect).is_some() {
                                                     return;
                                                 }
                                                 let mut r = roster.write();
                                                 let new_id = if o.effect == DropEffect::Move {
-                                                    if let (Some(from_zone), Some(existing_id)) = (o.from, o.payload.assignment_id) {
+                                                    if let (Some(from_zone), Some(existing_id)) = (o.source, o.payload.assignment_id) {
                                                         if let Some(from_slot) = RosterSlot::from_zone(from_zone) {
                                                             if let Some(list) = r.get_mut(&from_slot) {
                                                                 list.retain(|e| e.id != existing_id);

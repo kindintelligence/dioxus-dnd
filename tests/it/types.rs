@@ -211,7 +211,7 @@ fn id_space_safety_boundaries_and_disjoint_auto_ids() {
 #[test]
 fn const_fn_builders_and_geometry_evaluate_in_const_context() {
     const OUTCOME: DropOutcome<u32> = DropOutcome::new(1, ZoneId::new(2))
-        .with_from(Some(ZoneId::new(1)))
+        .with_source(Some(ZoneId::new(1)))
         .with_effect(DropEffect::Copy)
         .with_mode(DragMode::Keyboard)
         .with_client(Point::new(1.0, 2.0))
@@ -276,7 +276,7 @@ fn const_fn_builders_and_geometry_evaluate_in_const_context() {
 
     let outcome = OUTCOME;
     assert_eq!(outcome.payload, 1);
-    assert_eq!(outcome.from, Some(ZoneId::new(1)));
+    assert_eq!(outcome.source, Some(ZoneId::new(1)));
     assert_eq!(outcome.to, ZoneId::new(2));
     assert_eq!(outcome.effect, DropEffect::Copy);
     assert_eq!(outcome.mode, DragMode::Keyboard);

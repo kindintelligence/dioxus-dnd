@@ -1447,7 +1447,7 @@ mod tests {
         let recorded = outcomes.borrow();
         assert_eq!(recorded.len(), 1);
         assert_eq!(recorded[0].payload, KbPayload(42));
-        assert_eq!(recorded[0].from, Some(inbox));
+        assert_eq!(recorded[0].source, Some(inbox));
         assert_eq!(recorded[0].to, done);
         assert_eq!(recorded[0].mode, DragMode::Keyboard);
         assert_eq!(recorded[0].client, done_rect.center());

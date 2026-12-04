@@ -172,7 +172,7 @@ where
 {
     let DropOutcome {
         payload,
-        from,
+        source: from,
         to,
         effect,
         ..
@@ -435,7 +435,7 @@ mod tests {
     ) -> DropOutcome<Card> {
         DropOutcome {
             payload,
-            from,
+            source: from,
             drag_id: None,
             to,
             effect,

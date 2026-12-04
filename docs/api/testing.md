@@ -72,7 +72,7 @@ Drags start at the coordinate origin with zero grab offset and a `Move` base eff
 | `auto_layout_horizontal(&dom, item_size, gap)` | `Vec<(ZoneId, Rect)>` | Flat-stack every registered zone horizontally from `(0, 0)` with pitch `item_size.width + gap` (flattens nested containers; use `place` / `place_by_label` for hierarchies). |
 | `place_in(&dom, window, zone, rect)` | `()` | Set a zone's `Rect` (in **that window's** client px) in another joined window. Panics if no world, unknown window, or unregistered zone. |
 | `pick_up(&dom, payload)` | `()` | Start a pointer drag carrying `payload` with no source zone. |
-| `pick_up_from(&dom, payload, from)` | `()` | Start a pointer drag reporting `from: Option<ZoneId>` in `DropOutcome::from`. |
+| `pick_up_from(&dom, payload, from)` | `()` | Start a pointer drag reporting `from: Option<ZoneId>` in `DropOutcome::source`. |
 | `move_to(&dom, point)` | `()` | Update pointer position and hit-test placed rects (same logic as `pointermove`). |
 | `release(&dom)` | `Option<ZoneId>` | Release at current point with `Move` effect; returns receiving zone or `None` on cancel. |
 | `release_as(&dom, effect)` | `Option<ZoneId>` | Release with an explicit `DropEffect` (e.g. `DropEffect::Copy`). |

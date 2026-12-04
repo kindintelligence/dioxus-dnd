@@ -29,7 +29,7 @@ use dioxus_dnd::external::TypedPayloadError;
 
 fn outcome(payload: u32) -> DropOutcome<u32> {
     DropOutcome::new(payload, ZoneId::new(2))
-        .with_from(Some(ZoneId::new(1)))
+        .with_source(Some(ZoneId::new(1)))
         .with_effect(DropEffect::Move)
         .with_mode(DragMode::Pointer(PointerKind::Mouse))
         .with_client(Point::default())
@@ -327,7 +327,7 @@ fn drag_snapshot_and_drop_receipt_expose_version_four_fields() {
     assert_eq!(receipt.drag.over, Some(ZoneId::new(10)));
     assert_eq!(receipt.outcome.payload, 55);
     assert_eq!(receipt.outcome.to, ZoneId::new(10));
-    assert_eq!(receipt.outcome.from, Some(ZoneId::new(1)));
+    assert_eq!(receipt.outcome.source, Some(ZoneId::new(1)));
 }
 
 #[cfg(feature = "serde")]

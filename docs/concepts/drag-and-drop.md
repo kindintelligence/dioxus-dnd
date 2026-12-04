@@ -47,7 +47,7 @@ fn App() -> Element {
 
 ## Core capabilities
 
-- **`DropOutcome<T>`:** Delivers `payload`, `from` (`Draggable::zone`), `drag_id`, `to`, `effect`
+- **`DropOutcome<T>`:** Delivers `payload`, `source` (`Draggable::zone`), `drag_id`, `to`, `effect`
   ([Drop effects](drop-effects.md)), `mode` (`Pointer(PointerKind)`/`Keyboard`),
   `client`/`element`/`grab` coordinates (`element - grab` is top-left placement), and `edge`.
 - **`accepts`:** Cheap, pure filter over a `DropQuery<T>` (`payload`, `source` zone,
@@ -71,7 +71,7 @@ fn App() -> Element {
 - **Wrapper elements are real:** Forwarded `class`/`style` targets the wrapper (default `div`; set
   `as_tag: ElementTag` or use `use_drop_zone_attrs` / `use_draggable_attrs` for semantic HTML; see
   [Styling](styling.md)).
-- **Set `zone` to populate `from`:** `DropOutcome::from` is `None` unless `Draggable` sets `zone`.
+- **Set `zone` to populate `source`:** `DropOutcome::source` is `None` unless `Draggable` sets `zone`.
 - **Mount one `LiveRegion` per provider:** Without it, keyboard drags work silently
   ([Accessibility](accessibility.md)).
 - **Overlaps follow `priority`, then registry order:** Higher `priority` wins first, breaking ties

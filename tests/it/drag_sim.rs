@@ -613,7 +613,7 @@ fn drag_sim_auto_layout_vertical_and_keyboard_traversal_over_nested_zones() {
     let recorded = outcomes.borrow();
     assert_eq!(recorded.len(), 1);
     assert_eq!(recorded[0].payload, KbTask(99));
-    assert_eq!(recorded[0].from, Some(backlog));
+    assert_eq!(recorded[0].source, Some(backlog));
     assert_eq!(recorded[0].to, review);
     assert_eq!(recorded[0].mode, DragMode::Keyboard);
 }

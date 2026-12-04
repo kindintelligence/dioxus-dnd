@@ -2068,7 +2068,7 @@ fn drop_zone_accepts_refuses_a_drop_from_the_zone_it_names_as_source() {
                     id: BIN,
                     accepts: move |query: DropQuery<u8>| query.source != Some(BIN),
                     on_drop: move |o: DropOutcome<u8>| {
-                        BIN_DROPS.with_borrow_mut(|drops| drops.push((o.payload, o.from)));
+                        BIN_DROPS.with_borrow_mut(|drops| drops.push((o.payload, o.source)));
                     },
                     "bin"
                 }
@@ -3607,7 +3607,7 @@ fn drag_sim_drives_a_full_pointer_arc() {
                     id: ZoneId::new(71),
                     label: "Reading",
                     on_drop: move |o: DropOutcome<String>| {
-                        LANDED.lock().unwrap().push((o.payload, o.from))
+                        LANDED.lock().unwrap().push((o.payload, o.source))
                     },
                     "reading"
                 }
@@ -3615,7 +3615,7 @@ fn drag_sim_drives_a_full_pointer_arc() {
                     id: ZoneId::new(72),
                     label: "Finished",
                     on_drop: move |o: DropOutcome<String>| {
-                        LANDED.lock().unwrap().push((o.payload, o.from))
+                        LANDED.lock().unwrap().push((o.payload, o.source))
                     },
                     "finished"
                 }

@@ -56,7 +56,7 @@ Focusable pointer and keyboard drag source.
 |---|---|---|---|
 | `payload` | `T` | required | Value delivered on drop. |
 | `drag_id` | `Option<DragId>` | auto | Stable identity across remounts; HTML `id` stays forwarded. |
-| `zone` | `Option<ZoneId>` | `None` | Origin zone reported in `DropOutcome::from`. |
+| `zone` | `Option<ZoneId>` | `None` | Origin zone reported in `DropOutcome::source`. |
 | `effect` | `DropEffect` | `Move` | Base drop effect (modifiers override at release). |
 | `disabled` | `bool` | `false` | Disables dragging; sets `data-disabled`. |
 | `activation` | `ActivationPolicy` | `Surface(Distance(8.0))` | Composable surface, handle, or manual policy with distance, delay, or disjunction constraints. |
@@ -236,7 +236,7 @@ near-instantly while still firing `transitionend` cleanup.
 ## `DropOutcome` and edge primitives
 
 `#[non_exhaustive]`; construct in tests or custom targets via `DropOutcome::new(payload, to)` and
-builder methods (`with_from`, `with_drag_id`, `with_effect`, `with_mode`, `with_client`,
+builder methods (`with_source`, `with_drag_id`, `with_effect`, `with_mode`, `with_client`,
 `with_element`, `with_grab`, `with_edge`).
 
 | Field | Type | Meaning |

@@ -63,7 +63,7 @@ on first render without an ancestor `DndProvider::<Vec<K>>`.
 | `item` | `K` | required | Item key (`DndPayload`: `Clone + PartialEq + 'static`). |
 | `selection` | `Selection<K>` | required | Shared selection handle from `use_selection`. |
 | `ordered` | `Option<SelectionOrder<K>>` | `None` | Shared `O(1)` visual item order enabling Shift-click contiguous range selection via `Selection::click_in_order` (also accepts `Vec<K>` via `Into`). |
-| `zone` | `Option<ZoneId>` | `None` | Source zone reported in `DropOutcome::from`. |
+| `zone` | `Option<ZoneId>` | `None` | Source zone reported in `DropOutcome::source`. |
 | `effect` | `DropEffect` | `Move` | Base drop effect; modifier keys can override at release. |
 | `disabled` | `bool` | `false` | Disables dragging when `true`. |
 | `touch` | `TouchSense` | `TouchSense::Auto` | Touch activation policy. |

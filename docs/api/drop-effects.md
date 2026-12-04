@@ -143,7 +143,7 @@ let mut zones = HashMap::from([
 ]);
 
 let copy_drop = DropOutcome::new(Card { id: 1 }, to)
-    .with_from(Some(from))
+    .with_source(Some(from))
     .with_effect(DropEffect::Copy);
 try_apply_clone_or_move(&mut zones, copy_drop, |c| c.id, |_| Card { id: 2 }).unwrap();
 assert_eq!(zones[&from], vec![Card { id: 1 }]);
@@ -166,7 +166,7 @@ assert_eq!(dst, vec![Card { id: 10 }]);
   item to the end; `from: None` / `source: None` skips removal).
 - `Copy` leaves source untouched and appends `clone_item(outcome.payload)` (assign fresh ids here).
 - `apply_*` treats any non-`Copy` effect as a move and returns `()`.
-- `*_list_clone_or_move` ignores `outcome.from` and `outcome.to`, reading only `payload` and
+- `*_list_clone_or_move` ignores `outcome.source` and `outcome.to`, reading only `payload` and
   `effect`.
 
 ## Related references

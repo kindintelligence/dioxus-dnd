@@ -840,7 +840,7 @@ pub struct DropOutcome<T> {
     /// The payload that was being dragged.
     pub payload: T,
     /// The zone the drag originated from, if the `Draggable` declared one.
-    pub from: Option<ZoneId>,
+    pub source: Option<ZoneId>,
     /// The drag's identity, as the zone's `accepts` filter saw it in
     /// [`DropQuery::drag_id`](crate::core::DropQuery::drag_id).
     pub drag_id: Option<DragId>,
@@ -868,7 +868,7 @@ impl<T> DropOutcome<T> {
     pub const fn new(payload: T, to: ZoneId) -> Self {
         Self {
             payload,
-            from: None,
+            source: None,
             drag_id: None,
             to,
             effect: DropEffect::Move,
@@ -881,8 +881,8 @@ impl<T> DropOutcome<T> {
     }
 
     #[must_use]
-    pub const fn with_from(mut self, from: Option<ZoneId>) -> Self {
-        self.from = from;
+    pub const fn with_source(mut self, source: Option<ZoneId>) -> Self {
+        self.source = source;
         self
     }
 
