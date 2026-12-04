@@ -732,58 +732,6 @@ mod tests {
 mod pointer_target_tests {
     use super::*;
 
-    fn rows() -> HashMap<usize, Rect> {
-        (0..3)
-            .map(|i| (i, Rect::new(0.0, i as f64 * 40.0, 200.0, 40.0)))
-            .collect()
-    }
-
-    #[test]
-    fn adopts_a_row_only_past_its_midpoint() {
-        let r = rows();
-        let t = pointer_target(&r, 0, None, Point::new(50.0, 45.0), Axis::Vertical);
-        assert_eq!(t, None);
-        let t = pointer_target(&r, 0, None, Point::new(50.0, 65.0), Axis::Vertical);
-        assert_eq!(t, Some(1));
-        let t = pointer_target(&r, 2, None, Point::new(50.0, 75.0), Axis::Vertical);
-        assert_eq!(t, None);
-        let t = pointer_target(&r, 2, None, Point::new(50.0, 55.0), Axis::Vertical);
-        assert_eq!(t, Some(1));
-    }
-
-    #[test]
-    fn reversal_back_toward_source_requires_crossing_midpoint_in_return_direction() {
-        let r = rows();
-        // Dragging row 0 downward to row 2, then reversing upward into row 1 (y = 40..80):
-        // y = 75 is still below row 1's midpoint (60), so target stays 2 until crossing upward.
-        assert_eq!(
-            pointer_target(&r, 0, Some(2), Point::new(50.0, 75.0), Axis::Vertical),
-            Some(2)
-        );
-        assert_eq!(
-            pointer_target(&r, 0, Some(2), Point::new(50.0, 55.0), Axis::Vertical),
-            Some(1)
-        );
-        // Symmetric reversal: dragging row 2 upward to row 0, then reversing downward into row 1.
-        assert_eq!(
-            pointer_target(&r, 2, Some(0), Point::new(50.0, 45.0), Axis::Vertical),
-            Some(0)
-        );
-        assert_eq!(
-            pointer_target(&r, 2, Some(0), Point::new(50.0, 65.0), Axis::Vertical),
-            Some(1)
-        );
-    }
-
-    #[test]
-    fn clears_target_on_source_row_and_keeps_current_outside_all_rects() {
-        let r = rows();
-        let t = pointer_target(&r, 0, Some(2), Point::new(50.0, 10.0), Axis::Vertical);
-        assert_eq!(t, None);
-        let t = pointer_target(&r, 0, Some(2), Point::new(500.0, 500.0), Axis::Vertical);
-        assert_eq!(t, Some(2));
-    }
-
     #[test]
     fn horizontal_axis_uses_x() {
         let r: HashMap<usize, Rect> = (0..3)

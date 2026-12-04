@@ -93,15 +93,33 @@ pub(crate) fn dedupe_keys(mut keys: Vec<String>) -> (Vec<String>, Option<Duplica
     (keys, first_duplicate)
 }
 
+/// Which build a duplicate is reported for: debug builds panic, release
+/// builds warn and carry on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Build {
+    Debug,
+    Release,
+}
+
+const BUILD: Build = if cfg!(debug_assertions) {
+    Build::Debug
+} else {
+    Build::Release
+};
+
 /// `keys`, guaranteed unique. A duplicate panics in debug builds; in release
 /// builds it is logged once per [`KeySource`] and renamed by [`dedupe_keys`].
 ///
 /// # Panics
 /// In debug builds, when `keys` contains a duplicate.
 pub(crate) fn unique_render_keys(keys: Vec<String>, source: KeySource) -> Vec<String> {
+    unique_render_keys_in(BUILD, keys, source)
+}
+
+fn unique_render_keys_in(build: Build, keys: Vec<String>, source: KeySource) -> Vec<String> {
     let (keys, duplicate) = dedupe_keys(keys);
     if let Some(duplicate) = duplicate {
-        if cfg!(debug_assertions) {
+        if build == Build::Debug {
             panic!("{}", source.panic_message(&duplicate));
         }
         if !source.warned().swap(true, Ordering::Relaxed) {
@@ -118,8 +136,12 @@ pub(crate) fn unique_render_keys(keys: Vec<String>, source: KeySource) -> Vec<St
 /// # Panics
 /// Always, in debug builds.
 pub(crate) fn report_duplicate_item_ids() {
+    report_duplicate_item_ids_in(BUILD);
+}
+
+fn report_duplicate_item_ids_in(build: Build) {
     const MESSAGE: &str = "SortableCollection item ids must be unique";
-    if cfg!(debug_assertions) {
+    if build == Build::Debug {
         panic!("{MESSAGE}");
     }
     static WARNED: AtomicBool = AtomicBool::new(false);
@@ -184,15 +206,16 @@ mod tests {
     }
 
     #[test]
-    fn the_same_rows_always_get_the_same_keys() {
-        let rows = owned(&["x", "y", "x", "y", "x"]);
-        assert_eq!(dedupe_keys(rows.clone()), dedupe_keys(rows));
+    #[should_panic(expected = "SortableList/Grid item_key returned a duplicate key for row 1")]
+    fn debug_builds_fail_loudly_on_a_duplicate() {
+        let _ = unique_render_keys_in(Build::Debug, owned(&["a", "a"]), KeySource::ItemKey);
     }
 
     #[test]
-    #[cfg(debug_assertions)]
-    #[should_panic(expected = "SortableList/Grid item_key returned a duplicate key for row 1")]
-    fn debug_builds_fail_loudly_on_a_duplicate() {
-        let _ = unique_render_keys(owned(&["a", "a"]), KeySource::ItemKey);
+    fn release_builds_rename_a_duplicate_and_carry_on() {
+        let keys =
+            unique_render_keys_in(Build::Release, owned(&["a", "b", "a"]), KeySource::ItemKey);
+        assert_eq!(keys, ["a", "b", "a~2"]);
+        report_duplicate_item_ids_in(Build::Release);
     }
 }

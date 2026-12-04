@@ -608,3 +608,44 @@ fn drag_sim_auto_layout_vertical_and_keyboard_traversal_over_nested_zones() {
     assert_eq!(recorded[0].to, review);
     assert_eq!(recorded[0].mode, DragMode::Keyboard);
 }
+
+#[test]
+fn a_drop_carries_the_drag_id_its_accepts_filter_saw() {
+    thread_local! {
+        static SEEN: RefCell<Vec<Option<DragId>>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn app() -> Element {
+        rsx! {
+            DndProvider::<u32> {
+                DragSimProbe::<u32> {}
+                DropZone::<u32> {
+                    id: ZoneId::new(1),
+                    accepts: move |q: DropQuery<u32>| {
+                        SEEN.with_borrow_mut(|seen| seen.push(q.drag_id));
+                        true
+                    },
+                    on_drop: move |o: DropOutcome<u32>| SEEN.with_borrow_mut(|seen| seen.push(o.drag_id)),
+                    "zone"
+                }
+            }
+        }
+    }
+
+    let mut dom = TestDom::new(app);
+    dom.rebuild_in_place();
+    let mut sim = drag_sim::<u32>();
+    sim.place(
+        dom.vdom(),
+        ZoneId::new(1),
+        Rect::new(0.0, 0.0, 100.0, 100.0),
+    );
+    sim.pick_up(dom.vdom(), 7);
+    sim.move_to(dom.vdom(), Point::new(50.0, 50.0));
+    assert_eq!(sim.release(dom.vdom()), Some(ZoneId::new(1)));
+
+    let seen = SEEN.with_borrow(Clone::clone);
+    let dropped = seen.last().copied().flatten();
+    assert!(dropped.is_some(), "the drop carries an id: {seen:?}");
+    assert!(seen.iter().all(|id| *id == dropped), "{seen:?}");
+}

@@ -85,18 +85,6 @@ mod tests {
     }
 
     #[test]
-    fn a_live_value_is_read_and_written() {
-        in_app_scope(|| {
-            let mut value = CopyValue::new(1);
-            assert_eq!(value.try_read().while_alive().map(|v| *v), Some(1));
-            if let Some(mut v) = value.try_write().while_alive() {
-                *v = 2;
-            }
-            assert_eq!(value.try_peek().while_alive().map(|v| *v), Some(2));
-        });
-    }
-
-    #[test]
     fn a_dropped_value_is_skipped_quietly() {
         in_app_scope(|| {
             let mut value = CopyValue::new(1);

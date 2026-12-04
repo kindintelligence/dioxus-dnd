@@ -8572,3 +8572,101 @@ fn update_drag_hover_fences_reentrant_replacement_drag() {
         failures.join("\n")
     );
 }
+
+#[test]
+fn an_err_an_event_handler_returns_fails_the_test_that_dispatched_it() {
+    fn app() -> Element {
+        rsx! {
+            button {
+                onclick: move |_| -> Result<()> {
+                    "x".parse::<u32>()?;
+                    Ok(())
+                },
+                "parse"
+            }
+        }
+    }
+
+    let mut dom = TestDom::new(app);
+    let mut ids = ElementIdTracker::default();
+    dom.rebuild(&mut ids);
+    let (_, button) = *ids
+        .listeners
+        .iter()
+        .find(|(name, _)| *name == "click")
+        .expect("the button listens for clicks");
+    let report = expect_panic(move || dispatch_click(&mut dom, button, Modifiers::empty()));
+    assert!(report.contains("invalid digit"), "{report}");
+}
+
+#[test]
+fn a_pointer_release_lands_on_where_zones_are_now_not_where_they_were() {
+    thread_local! {
+        static LANDED: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn app() -> Element {
+        rsx! {
+            DndProvider::<u32> {
+                Draggable::<u32> { payload: 1, "card" }
+                DropZone::<u32> {
+                    on_drop: move |_: DropOutcome<u32>| LANDED.with_borrow_mut(|l| l.push("left")),
+                    "left"
+                }
+                DropZone::<u32> {
+                    on_drop: move |_: DropOutcome<u32>| LANDED.with_borrow_mut(|l| l.push("right")),
+                    "right"
+                }
+            }
+        }
+    }
+
+    let mut dom = TestDom::new(app);
+    let mut ids = ElementIdTracker::default();
+    dom.rebuild(&mut ids);
+    let mounted: Vec<ElementId> = ids
+        .listeners
+        .iter()
+        .filter(|(name, _)| *name == "mounted")
+        .map(|(_, id)| *id)
+        .collect();
+    let [card, left, right] = mounted[..] else {
+        panic!("a card and two zones mount: {mounted:?}");
+    };
+    let rect = |x: f64| std::rc::Rc::new(Cell::new(Rect::new(x, 200.0, 100.0, 100.0)));
+    let (left_at, right_at) = (rect(0.0), rect(200.0));
+    let card_at = std::rc::Rc::new(Cell::new(Rect::new(0.0, 0.0, 50.0, 50.0)));
+    for (element, at) in [(card, &card_at), (left, &left_at), (right, &right_at)] {
+        dispatch_mounted(
+            &mut dom,
+            element,
+            TestMounted::tracking(at.clone(), std::rc::Rc::default()),
+        );
+    }
+    flush_dom(&mut dom, &mut ids);
+
+    dispatch_pointer(
+        &mut dom,
+        card,
+        "pointerdown",
+        TestPointer::down(Point::new(10.0, 10.0), 1),
+    );
+    dispatch_pointer(
+        &mut dom,
+        card,
+        "pointermove",
+        TestPointer::moved(Point::new(50.0, 250.0), 1),
+    );
+    // The zones swap places mid-drag: the cache still has "left" here.
+    left_at.set(Rect::new(200.0, 200.0, 100.0, 100.0));
+    right_at.set(Rect::new(0.0, 200.0, 100.0, 100.0));
+    dispatch_pointer(
+        &mut dom,
+        card,
+        "pointerup",
+        TestPointer::up(Point::new(50.0, 250.0), 1),
+    );
+    flush_dom(&mut dom, &mut ids);
+
+    assert_eq!(LANDED.with_borrow(Clone::clone), ["right"]);
+}

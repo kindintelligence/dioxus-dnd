@@ -591,7 +591,7 @@ fn VirtualSlice(first: usize, last: usize, total: usize, mut scroll_top: Signal<
 - [docs/api/multi-window.md](docs/api/multi-window.md): `DndWorld`, `MultiWindowProvider`, `use_dnd_world`, `use_dnd_world_with`, `DndScope`, `WindowGeometry`
 - [docs/api/accessibility.md](docs/api/accessibility.md): `LiveRegion`, `ReorderButtons`, reduced motion
 - [docs/api/localization.md](docs/api/localization.md): `DndStrings`, `use_dnd_strings`
-- [docs/api/testing.md](docs/api/testing.md): `DragSimProbe`, `DragSim`, `drag_sim`, `rerender`, `simulate_drag`, `SortSimProbe`, `SortSim`, `sort_sim`, `simulate_sort`, `TestDom`, `render_error`, `assert_rendered_cleanly`
+- [docs/api/testing.md](docs/api/testing.md): `DragSimProbe`, `DragSim`, `drag_sim`, `rerender`, `simulate_drag`, `SortSimProbe`, `SortSim`, `sort_sim`, `simulate_sort`, `TestDom`, `expect_panic`, `render_error`, `assert_rendered_cleanly`
 - [docs/api/debugging.md](docs/api/debugging.md): `DndDebugOverlay`
 
 ### Concept Guides (`docs/concepts/`)

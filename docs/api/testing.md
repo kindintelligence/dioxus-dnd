@@ -133,6 +133,7 @@ render wiring rather than internal pointer gestures or live-preview mechanics.
 | `drag_sim` | `pub fn drag_sim<T: DndPayload>() -> DragSim<T>` | Returns the handle captured by the most recent `DragSimProbe<T>`. Panics if none mounted after `rebuild_in_place`. |
 | `rerender` | `pub fn rerender(dom: &mut VirtualDom)` | Flushes pending reactivity so markup assertions (`dioxus_ssr::render`) see simulated state, then `assert_rendered_cleanly`. |
 | `TestDom` | `TestDom::new(app)`, `new_with_props`, `with_root_context`, `rebuild_in_place`, `rerender`, `render_immediate`, `process_events`, `handle_event`, `in_runtime`, `vdom()`, `with_vdom_mut` | Owns the `VirtualDom`; every method that renders, and dropping it, calls `assert_rendered_cleanly`. |
+| `expect_panic` | `pub fn expect_panic<R>(f: impl FnOnce() -> R) -> String` | Runs `f`, which must panic, and returns its message without printing it. |
 | `render_error` | `pub fn render_error(dom: &VirtualDom) -> Option<CapturedError>` | The error a component's render left at the root `ErrorBoundary` (a panic, or an `Err` it returned), if any. |
 | `assert_rendered_cleanly` | `pub fn assert_rendered_cleanly(dom: &VirtualDom)` | Panics when `render_error` holds an error. Call it after `rebuild_in_place` and after every render you trigger yourself. |
 | `capture_render_panics` | `pub fn capture_render_panics()` | Installs (once per process) a panic hook that records each panic's message and location, so `assert_rendered_cleanly` quotes them; `drag_sim`, `sort_sim`, `rerender` and the simulators call it for you. |

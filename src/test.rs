@@ -26,10 +26,12 @@ use crate::core::{
 use crate::sortable::{checked_sort_event, SortSimRegistry};
 
 mod dom;
+mod expect;
 #[cfg(test)]
 pub(crate) mod harness;
 
 pub use dom::TestDom;
+pub use expect::expect_panic;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ProbeGeneration(u64);
@@ -775,7 +777,6 @@ pub(crate) fn record_panic(info: &std::panic::PanicHookInfo<'_>) {
 }
 
 /// Forget the recorded panic (one a test caught on purpose).
-#[cfg(test)]
 pub(crate) fn forget_last_panic() {
     LAST_PANIC.with_borrow_mut(|last| *last = None);
 }
