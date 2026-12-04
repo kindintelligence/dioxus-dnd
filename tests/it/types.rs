@@ -17,8 +17,6 @@ use dioxus_dnd::test::{drag_sim, DragSimProbe};
 
 use super::harness::*;
 
-// --- Generic `<T: DndPayload>` bounds across components and hooks -----------
-
 #[derive(Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 struct MinimalPayload(u32);
@@ -128,8 +126,6 @@ fn remaining_components_and_hooks_accept_dnd_payload_bounds() {
         assert!(html.contains("typed-zone-ok"), "{html}");
     }
 }
-
-// --- ID-space safety (`ZoneId`, `DragId`, `WindowKey`, `NodeId`) -------------
 
 #[test]
 fn id_space_safety_boundaries_and_disjoint_auto_ids() {
@@ -499,8 +495,6 @@ fn settle_generations_are_globally_unique_across_local_and_world_providers() {
             "duplicate world SettleGeneration {g_world} on round {round}"
         );
 
-        // Standalone `world.claim_settle` must draw from the same global monotonic
-        // `SettleGeneration` counter as local `DndContext::take_settling`.
         world_dom.in_runtime(|| world.claim_settle(world_rec.key));
         let g_after_claim = local_dom.in_runtime(|| {
             local_ctx.start(DragStart::new(round, Point::new(10.0, 10.0)));

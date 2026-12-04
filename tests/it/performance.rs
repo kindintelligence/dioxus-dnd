@@ -14,8 +14,6 @@ use dioxus_dnd::test::{drag_sim, DragSimProbe};
 
 use super::harness::*;
 
-// --- 1. Geometric pre-filtering over 200 zones ---------------------------
-
 #[test]
 fn zone_registry_resolve_hover_skips_distant_callbacks_over_200_zones() {
     #[derive(Clone, Props)]
@@ -77,7 +75,7 @@ fn zone_registry_resolve_hover_skips_distant_callbacks_over_200_zones() {
 
     sim.pick_up(dom.vdom(), 7);
     dom.rerender();
-    // Count only resolve_hover invocations during the pointer sweep.
+    // Count only the accepts calls the sweep makes.
     accepts_calls.set(0);
 
     let mut hits = 0usize;
@@ -115,8 +113,6 @@ fn zone_registry_resolve_hover_skips_distant_callbacks_over_200_zones() {
         "expected <= 50 total callbacks across 50 moves over 200 zones, got {total_calls}"
     );
 }
-
-// --- 2. Sticky retention skips callbacks beyond recovery_radius ----------
 
 #[test]
 fn zone_registry_sticky_retention_skips_callbacks_beyond_recovery_radius() {
@@ -179,7 +175,7 @@ fn zone_registry_sticky_retention_skips_callbacks_beyond_recovery_radius() {
         "sticky retention should hold hover inside recovery_radius"
     );
 
-    // Move 200px beyond the right edge; distance check must short-circuit before callbacks.
+    // 200px past the right edge, far beyond recovery_radius.
     accepts_calls.set(0);
     sim.move_to(dom.vdom(), Point::new(300.0, 50.0));
     assert_eq!(
@@ -193,8 +189,6 @@ fn zone_registry_sticky_retention_skips_callbacks_beyond_recovery_radius() {
         "accepts must not be called on a far miss beyond recovery_radius"
     );
 }
-
-// --- 3. SelectionOrder O(1) clone and pointer-identity equality ----------
 
 #[test]
 fn selection_order_clone_and_equality_do_not_clone_elements_over_10k_items() {
@@ -269,8 +263,6 @@ fn selection_order_clone_and_equality_do_not_clone_elements_over_10k_items() {
     assert!(order != unequal_distinct);
     assert_eq!(comparisons.get(), 10_000);
 }
-
-// --- 4. DndMonitor single- and multi-listener FIFO burst -----------------
 
 #[test]
 fn dnd_monitor_single_and_multi_listener_burst_preserves_fifo_order() {
@@ -401,7 +393,6 @@ fn dnd_monitor_single_and_multi_listener_burst_preserves_fifo_order() {
             );
         }
 
-        // Each event must fan out to listeners 0..listener_count in FIFO order.
         let global = global_order.borrow();
         assert_eq!(global.len(), expected.len() * listener_count);
         for (ev_ix, ev_tag) in expected.iter().enumerate() {
@@ -414,8 +405,6 @@ fn dnd_monitor_single_and_multi_listener_burst_preserves_fifo_order() {
         }
     }
 }
-
-// --- 5. Proposed effect toggles do not re-render dragging-only readers ---
 
 #[test]
 fn proposed_effect_updates_do_not_rerender_dragging_only_subscribers() {
@@ -584,8 +573,6 @@ fn proposed_effect_updates_do_not_rerender_dragging_only_subscribers() {
     );
 }
 
-// --- 6. TreeNodeTarget without accepts registers no filter ---------------
-
 #[test]
 fn tree_node_target_100_nodes_without_accepts_registers_no_filter() {
     #[derive(Clone, Props)]
@@ -681,8 +668,6 @@ fn tree_node_target_100_nodes_without_accepts_registers_no_filter() {
     );
 }
 
-// --- 7. SortableList 64 items: deterministic boundaries & reversal -------
-
 fn active_drop_target_index(html: &str) -> Option<usize> {
     let marker = r#"data-drop-target="true""#;
     let start = html.find(marker)?;
@@ -767,7 +752,6 @@ fn sortable_list_64_items_deterministic_boundaries_and_direction_reversal() {
         dioxus::html::input_data::MouseButton::Primary,
     );
 
-    // Press row 0 at its center.
     dispatch_pointer(
         &mut dom,
         row_ids[0],
@@ -802,26 +786,18 @@ fn sortable_list_64_items_deterministic_boundaries_and_direction_reversal() {
     flush_dom(&mut dom, &mut ids);
     let reads_after_pickup = total_reads.get();
 
-    // Sweep downward across exact shared boundaries, midpoint hysteresis,
-    // bottom edge, and then reverse direction upward.
+    // Rows are 40px: row n spans [40n, 40n + 40] with its midpoint at 40n + 20.
     let trajectory: &[(f64, Option<usize>, &str)] = &[
-        // Exact boundary between row 29 [1160, 1200] and row 30 [1200, 1240] -> lower index 29.
         (1200.0, Some(29), "exact downward boundary 29|30"),
-        // Upper half of row 30 (before midpoint 1220) holds at 29.
         (1210.0, Some(29), "downward midpoint hysteresis on row 30"),
-        // Lower half of row 30 crosses midpoint -> 30.
         (1230.0, Some(30), "cross row 30 midpoint"),
-        // Exact boundary between row 62 [2480, 2520] and row 63 [2520, 2560] -> lower index 62.
         (2520.0, Some(62), "exact downward boundary 62|63"),
-        // Lower half of final row 63 -> 63.
         (2545.0, Some(63), "final row 63"),
         // Upward reversal jump: lower half of row 10 [400, 440] settles at adjacent slot 11 until midpoint 420.
         (430.0, Some(11), "upward midpoint hysteresis on row 10"),
-        // Upper half of row 10 crosses midpoint -> 10.
         (410.0, Some(10), "upward cross row 10 midpoint"),
         // Exact boundary 9|10 (y=400): row 9 owns boundary with pos=40 (not < 20), holds 10.
         (400.0, Some(10), "exact upward boundary 9|10 holds 10"),
-        // Upper half of row 9 -> 9.
         (370.0, Some(9), "upward cross row 9 midpoint"),
     ];
 
@@ -990,8 +966,6 @@ impl dioxus::core::WriteMutations for CountingMutations {
     fn remove_node(&mut self, _id: ElementId) {}
     fn push_root(&mut self, _id: ElementId) {}
 }
-
-// --- 8. Multi-window DragOverlay skips non-presenting windows ------------
 
 #[test]
 fn drag_overlay_non_presenting_world_windows_do_not_rerender_on_pointer_moves() {
@@ -1166,8 +1140,6 @@ fn drag_overlay_non_presenting_world_windows_do_not_rerender_on_pointer_moves() 
     dom_a.in_runtime(|| world.cancel_drag());
 }
 
-// --- 9. SortableGroup live_preview intra-slot & slot-crossing work -------
-
 #[test]
 fn sortable_group_live_preview_intra_slot_and_slot_crossing_minimize_work() {
     const GROUP: SortableGroupId = SortableGroupId::new(10);
@@ -1280,8 +1252,6 @@ fn sortable_group_live_preview_intra_slot_and_slot_crossing_minimize_work() {
     sim.cancel(dom.vdom());
 }
 
-// --- 10. SortableItem GridSwap skips pointer subscription & data-edge ----
-
 #[test]
 fn sortable_item_grid_swap_does_not_subscribe_to_pointer_moves_or_emit_data_edge() {
     const GROUP: SortableGroupId = SortableGroupId::new(20);
@@ -1362,8 +1332,6 @@ fn sortable_item_grid_swap_does_not_subscribe_to_pointer_moves_or_emit_data_edge
 
     sim.cancel(dom.vdom());
 }
-
-// --- 11. Sortable multi-select avoids cubic batch recomputation ----------
 
 #[test]
 fn sortable_select_all_and_unselected_sibling_mutation_avoid_cubic_batch_recomputation() {
@@ -1592,8 +1560,6 @@ fn sortable_select_all_and_unselected_sibling_mutation_avoid_cubic_batch_recompu
     }
 }
 
-// --- 12. apply_tree_drop scales linearly over 1000-node deep tree --------
-
 #[test]
 fn apply_tree_drop_scales_linearly_over_1000_node_deep_tree() {
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1628,10 +1594,9 @@ fn apply_tree_drop_scales_linearly_over_1000_node_deep_tree() {
         ids
     }
 
-    // Build a 1,000-node forest in DFS pre-order:
-    // - Depth-200 chain: NodeId(1)..=NodeId(200) (NodeId(1) is depth 0, NodeId(200) is depth 199)
-    // - 300 branching descendants attached at depths 20, 50, and 200
-    // - 500-node second root subtree rooted at NodeId(501) containing 10-node branches to move
+    // 1,000 nodes in DFS pre-order: a 200-node chain NodeId(1..=200), ten
+    // 10-node branches under each of 20, 50 and 200, and a 500-node second
+    // root NodeId(501) holding the movable 10-node branches.
     let mut nodes: Vec<Node> = Vec::with_capacity(1_000);
     let mut next_branch_id = 201u64;
     for id in 1..=200u64 {
@@ -1765,8 +1730,6 @@ fn apply_tree_drop_scales_linearly_over_1000_node_deep_tree() {
     );
 }
 
-// --- 13. apply_reorder & apply_group_reorder_by scaling ------
-
 #[test]
 fn batch_apply_reorder_and_group_reorder_scale_without_cubic_scans() {
     {
@@ -1888,8 +1851,6 @@ fn batch_apply_reorder_and_group_reorder_scale_without_cubic_scans() {
         );
     }
 }
-
-// --- 14. DropZone, BridgeDropZone & TreeNodeTarget subscription isolation -
 
 #[test]
 fn rejecting_and_accepting_zones_isolate_over_and_rejected_over_subscriptions() {
@@ -2237,8 +2198,6 @@ fn rejecting_and_accepting_zones_isolate_over_and_rejected_over_subscriptions() 
     }
 }
 
-// --- 15. TreeNodeTarget spring expand avoids double re-render ------------
-
 #[test]
 fn tree_node_target_spring_expand_does_not_double_rerender_expanding_node() {
     use std::time::Duration;
@@ -2382,8 +2341,6 @@ fn tree_node_target_spring_expand_does_not_double_rerender_expanding_node() {
 
     sim.cancel(dom.vdom());
 }
-
-// --- 16. SelectableDraggable & SelectionCount isolation / zero-clone -----
 
 #[test]
 fn selectable_draggable_and_selection_count_avoid_broadcast_rerenders_and_clones() {
@@ -2552,8 +2509,6 @@ fn selectable_draggable_and_selection_count_avoid_broadcast_rerenders_and_clones
     }
 }
 
-// --- 17. Multi-window settle retarget skips sibling SortableItems --------
-
 #[test]
 fn multiwindow_settle_retarget_does_not_rerender_sibling_sortable_items() {
     const GROUP: SortableGroupId = SortableGroupId::new(50);
@@ -2700,8 +2655,6 @@ fn multiwindow_settle_retarget_does_not_rerender_sibling_sortable_items() {
 
     assert!(dom_a.in_runtime(|| world.finish_settle_from(key_a)));
 }
-
-// --- 18. FirstMatch collision dedup, SortableProvider monitor, 0-clone ---
 
 #[test]
 fn first_match_collision_dedups_rejects_and_skips_distant_callbacks_over_200_zones() {
@@ -2937,8 +2890,6 @@ fn first_match_collision_dedups_rejects_and_skips_distant_callbacks_over_200_zon
     }
 }
 
-// --- 19. SortableList intra-slot moves do not re-render all rows ---------
-
 #[test]
 fn sortable_list_intra_slot_pointer_moves_do_not_rerender_all_rows() {
     const ITEM_COUNT: usize = 32;
@@ -3130,8 +3081,6 @@ impl Hash for CloneCountedKey {
         self.id.hash(state);
     }
 }
-
-// --- Reactivity, clone scaling, refocus guard, and modifier edge cases ------
 
 #[test]
 fn drop_zone_stable_accepts_selectable_lazy_payload_refocus_guard_overlay_clones_and_modifier_neg_size(

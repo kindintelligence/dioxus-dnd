@@ -1,6 +1,5 @@
-//! dioxus-dnd's integration tests: one binary, one module per thing tested.
-//! Render through [`harness::TestDom`], never a bare `VirtualDom`, so a
-//! panicking render fails the test.
+//! dioxus-dnd's integration tests, one module per area. Render through
+//! [`harness::TestDom`], never a bare `VirtualDom`, so a render panic fails the test.
 
 mod harness;
 

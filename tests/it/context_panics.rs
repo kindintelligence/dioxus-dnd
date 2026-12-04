@@ -9,8 +9,6 @@ use dioxus_dnd::prelude::*;
 
 use super::harness::*;
 
-// --- use_sortable_dnd reverse probe panic inside DndProvider ----------------
-
 #[test]
 fn use_sortable_dnd_reverse_probe_panics_mentioning_dnd_provider() {
     #[derive(Clone, Props)]
@@ -59,8 +57,6 @@ fn use_sortable_dnd_reverse_probe_panics_mentioning_dnd_provider() {
         );
     }
 }
-
-// --- Actionable Context Panics (`#[should_panic(expected = ...)]`) ----------
 
 #[test]
 #[should_panic(

@@ -12,8 +12,6 @@ use dioxus_dnd::test::{drag_sim, DragSimProbe};
 
 use super::harness::*;
 
-// --- SortableItem preserves caller onclick handler ------------------------
-
 #[test]
 fn sortable_item_preserves_caller_onclick_handler() {
     #[derive(Clone, Props)]
@@ -98,8 +96,6 @@ fn sortable_item_preserves_caller_onclick_handler() {
     );
 }
 
-// --- SortableItem does not inject visibility: inherit when idle -----------
-
 #[test]
 fn sortable_item_does_not_inject_visibility_inherit_or_strip_caller_visibility_when_not_settling() {
     fn app() -> Element {
@@ -141,8 +137,6 @@ fn sortable_item_does_not_inject_visibility_inherit_or_strip_caller_visibility_w
         "idle SortableItem must preserve caller `visibility: hidden`: {hidden_tag}"
     );
 }
-
-// --- SortableItem auto-settle with duplicate key across groups ------------
 
 #[test]
 fn sortable_item_auto_settle_with_duplicate_key_across_groups_only_hides_target_group() {
@@ -202,7 +196,6 @@ fn sortable_item_auto_settle_with_duplicate_key_across_groups_only_hides_target_
     sim.place_by_label(dom.vdom(), "group-2", Rect::new(200.0, 0.0, 120.0, 120.0));
     sim.place_by_label(dom.vdom(), "g2-10", Rect::new(200.0, 0.0, 120.0, 40.0));
 
-    // Copy/mirror scenario: G1 retains item 42 while G2 also mounts item 42.
     sim.pick_up(dom.vdom(), SortablePayload::new(G1, 42, 0));
     sim.move_to(dom.vdom(), Point::new(260.0, 35.0));
     assert!(
@@ -224,8 +217,6 @@ fn sortable_item_auto_settle_with_duplicate_key_across_groups_only_hides_target_
         "non-target group G1's copy of item 42 must not be marked settling or hidden: {g1_42}"
     );
 }
-
-// --- SortableGroup live_preview gap hover does not flash Append -----------
 
 #[test]
 fn sortable_group_live_preview_gap_hover_does_not_flash_append() {
@@ -400,8 +391,6 @@ fn a_slot_source_preview_opens_its_slot_without_live_preview() {
     assert_eq!(translate_y(neighbour), Some(-48.0), "{neighbour}");
 }
 
-// --- SortableGroup live_preview survives mid-drag RectRefresh -------------
-
 #[test]
 fn sortable_group_live_preview_survives_mid_drag_rect_refresh_without_corrupting_offsets() {
     const GROUP: SortableGroupId = SortableGroupId::new(1);
@@ -513,8 +502,6 @@ fn sortable_group_live_preview_survives_mid_drag_rect_refresh_without_corrupting
     );
 }
 
-// --- apply_reorder dedups singleton & checks MissingActive first ----
-
 #[test]
 fn apply_reorder_dedups_a_batch_before_falling_back_to_one_item_and_checks_missing_active_first() {
     let g = SortableGroupId::new(1);
@@ -536,8 +523,6 @@ fn apply_reorder_dedups_a_batch_before_falling_back_to_one_item_and_checks_missi
     );
     assert_eq!(items_b, vec![1, 2]);
 }
-
-// --- SortableGroup and SortableCollection priority inheritance ---------------
 
 #[test]
 fn sortable_group_and_collection_priority_inherited_by_items() {
@@ -747,8 +732,6 @@ fn sortable_group_and_collection_priority_inherited_by_items() {
         failures.join("\n")
     );
 }
-
-// --- live_preview late-measured rect backfill & cross-group selection -------
 
 #[test]
 fn live_preview_backfills_late_measured_rect_and_selected_batch_tracks_cross_group_reorder() {
@@ -987,8 +970,6 @@ fn live_preview_backfills_late_measured_rect_and_selected_batch_tracks_cross_gro
     );
 }
 
-// --- SortableGroupId::as_u64 and is_auto ------------------------------------
-
 #[test]
 fn sortable_group_id_exposes_as_u64_and_is_auto() {
     let explicit = SortableGroupId::new(42);
@@ -1000,8 +981,6 @@ fn sortable_group_id_exposes_as_u64_and_is_auto() {
     assert!(auto.is_auto());
     assert!(auto.as_u64() >= (1u64 << 32));
 }
-
-// --- Sortable Unification ---------------------------------------------------
 
 #[test]
 fn sortable_item_single_dom_element_state_attrs_and_wip_cap_rejection() {
@@ -1851,7 +1830,7 @@ fn slot_targeting_horizontal_follows_provider_direction_ltr_and_rtl() {
                 Rect::new(70.0, 0.0, 120.0, 40.0),
                 Rect::new(200.0, 0.0, 80.0, 40.0),
             ],
-            // before mid(130), past mid, into tab 3, turning back before mid, turning back past mid
+            // Tab 2's midpoint is x = 130.
             (90.0, 150.0, 250.0, 170.0, 110.0),
             -70.0,
         ),
@@ -1862,7 +1841,7 @@ fn slot_targeting_horizontal_follows_provider_direction_ltr_and_rtl() {
                 Rect::new(90.0, 0.0, 120.0, 40.0),
                 Rect::new(0.0, 0.0, 80.0, 40.0),
             ],
-            // before mid(150), past mid, into tab 3, turning back before mid, turning back past mid
+            // Tab 2's midpoint is x = 150.
             (190.0, 140.0, 20.0, 110.0, 160.0),
             70.0,
         ),

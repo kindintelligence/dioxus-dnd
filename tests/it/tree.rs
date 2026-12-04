@@ -11,8 +11,6 @@ use dioxus_dnd::test::{drag_sim, DragSimProbe};
 
 use super::harness::*;
 
-// --- apply_tree_drop preserves DFS pre-order subtrees & sibling no-ops ----
-
 #[test]
 fn apply_tree_drop_preserves_dfs_preorder_subtrees_and_detects_sibling_noops() {
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,7 +113,7 @@ fn apply_tree_drop_preserves_dfs_preorder_subtrees_and_detects_sibling_noops() {
     assert_eq!(nodes[3].parent, Some(NodeId(2)));
     assert_eq!(nodes[4].parent, Some(NodeId(2)));
 
-    // Depth-1 ancestor of 4 is 2 (parent 1), placing 3 after 2's remaining subtree [2, 4].
+    // 4's depth-1 ancestor is 2.
     let mut nodes = base_tree();
     assert_eq!(
         run_drop(
@@ -133,8 +131,6 @@ fn apply_tree_drop_preserves_dfs_preorder_subtrees_and_detects_sibling_noops() {
     assert_eq!(nodes[3].id, NodeId(3));
     assert_eq!(nodes[3].parent, Some(NodeId(1)));
 }
-
-// --- TreeNodeTarget RTL X-offset, ExpandTimer order, post-render refresh --
 
 #[test]
 fn tree_node_target_rtl_x_offset_and_expand_timer_ordering_and_post_render_refresh() {
@@ -343,8 +339,6 @@ fn tree_node_target_rtl_x_offset_and_expand_timer_ordering_and_post_render_refre
         "RectRefresh must run AFTER expanded child mounts, got sequence: {log:?}"
     );
 }
-
-// --- Tree Primitives (`TreeNodeTarget`, spring expand, X-offset outdent) ----
 
 #[test]
 fn tree_node_target_cycle_rejection_spring_expand_x_offset_outdent_and_apply_tree_drop() {

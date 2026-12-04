@@ -1,19 +1,5 @@
-//! Cross-window drag tests: two headless `VirtualDom`s joined
-//! to one `DndWorld`, standing in for two desktop windows. Geometry is fed
-//! by hand (the headless stand-in for the desktop glue), zone rects are
-//! placed per window in that window's client px, and drags run through the
-//! world-aware `DragSim` - the same resolution and delivery paths as the
-//! live pointer gesture.
-//!
-//! Layout used throughout (global desktop physical px):
-//!   window A: origin (0, 0),    client 800x600, scale 1.0
-//!   window B: origin (1000, 0), client 800x600 physical, scale 2.0
-//!            (so B's client space is 400x300 CSS px)
-//!   zone A1 in A at client (0, 100, 200, 80)
-//!   zone B1 in B at client (50, 50, 100, 100)
-//!
-//! A-client coords double as global coords (origin 0, scale 1), which keeps
-//! the arithmetic in tests readable.
+//! Cross-window drags: two headless `VirtualDom`s joined to one `DndWorld`
+//! stand in for two desktop windows, with window geometry fed by hand.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -30,8 +16,6 @@ use dioxus_dnd::test::{drag_sim, DragSim, DragSimProbe};
 use super::harness::*;
 
 mod seam;
-
-// --- DndWorld track_global / update_modifiers sync rejected_locations -----
 
 #[test]
 fn dnd_world_track_global_and_update_modifiers_sync_rejected_locations_and_clear_on_lifecycle() {
@@ -380,8 +364,8 @@ fn window_b_with_overlapping_rejector() -> Element {
     }
 }
 
-/// Window B with its own sim probe, for tests that keep driving after
-/// window A is gone (mounted second, so `drag_sim` returns ITS handle).
+/// Window B with its own sim probe, mounted second so `drag_sim` returns its
+/// handle, for tests that keep driving after window A is gone.
 fn window_b_probed() -> Element {
     rsx! {
         DndProvider::<String> {
@@ -397,7 +381,7 @@ fn window_b_probed() -> Element {
     }
 }
 
-/// Window B with a settle-enabled overlay, for the cross-window settle test.
+/// Window B with a settle-enabled overlay.
 fn window_b_settling() -> Element {
     rsx! {
         DndProvider::<String> {
@@ -472,9 +456,8 @@ fn window_b_observes_committed_source() -> Element {
                         world.source_location().is_some(),
                         "source window metadata cleared before receiver"
                     );
-                    // Simulate source cleanup during receiver user code. A
-                    // committed success must remain true, not become a
-                    // cancellation.
+                    // Source cleanup inside receiver code must not turn a
+                    // committed drop into a cancellation.
                     world.cancel_drag();
                     log_drop("B", &o);
                 },
@@ -520,7 +503,9 @@ struct TwoWindows {
     key_b: WindowKey,
 }
 
-/// Build both windows, feed the standard geometry, place both zones.
+/// Window A at global (0, 0), scale 1, so A-client px are global px, holding
+/// zone A1 at (0, 100, 200, 80); window B at global (1000, 0), scale 2, so
+/// B-local = (global - (1000, 0)) / 2, holding zone B1 at (50, 50, 100, 100).
 fn two_windows(b_app: fn() -> Element) -> TwoWindows {
     two_windows_from(window_a, b_app)
 }
@@ -590,7 +575,6 @@ fn a_drag_ended_through_the_context_alone_is_over_for_the_world_too() {
         assert!(tw.world.source_location().is_some());
         assert!(tw.world.global_pointer().is_some());
 
-        // A context transition with no matching world call.
         ctx.cancel();
 
         assert_eq!(tw.world.active_record(), None);
@@ -600,8 +584,6 @@ fn a_drag_ended_through_the_context_alone_is_over_for_the_world_too() {
         assert_eq!(tw.world.global_pointer(), None);
     });
 }
-
-// --- One release order on every path ---------------------------------------
 
 /// Window B's real layout (B-local CSS px): B2 on the left, B1 on the right.
 const B1_LAID_OUT: Rect = Rect::new(200.0, 50.0, 100.0, 100.0);
@@ -829,7 +811,6 @@ fn a_release_waiting_on_a_window_that_closes_cancels_instead_of_hanging() {
         sim.completions(dom_a.vdom()),
         vec![DragCompletion::Cancelled(CancelReason::NoTarget)]
     );
-    // The aborted measurement task finishes without landing anything.
     flush(&mut dom_a);
     DROPS.with_borrow(|drops| assert!(drops.is_empty(), "nothing landed: {drops:?}"));
     sim.pick_up(dom_a.vdom(), "next".to_string());
@@ -1094,21 +1075,18 @@ fn drag_crosses_from_a_into_b_and_drops_in_b_local_coords() {
     sim.pick_up(tw.dom_a.vdom(), "card".to_string());
     assert_eq!(tw.sim.window_key(), Some(tw.key_a));
 
-    // Over A's own zone first: the classic in-window arc still works.
     sim.move_to(tw.dom_a.vdom(), Point::new(100.0, 140.0));
     assert_eq!(sim.over(tw.dom_a.vdom()), Some(ZONE_A1));
     rerender_both(&mut tw);
     assert!(dioxus_ssr::render(tw.dom_a.vdom()).contains("data-over"));
 
-    // Global (1200, 200) = B-local (100, 100): inside zone B1. The zone in
-    // the OTHER window lights up through the shared context.
+    // Global (1200, 200) = B-local (100, 100), inside zone B1.
     sim.move_to(tw.dom_a.vdom(), Point::new(1200.0, 200.0));
     assert_eq!(sim.over(tw.dom_a.vdom()), Some(ZONE_B1));
     rerender_both(&mut tw);
     assert!(!dioxus_ssr::render(tw.dom_a.vdom()).contains("data-over"));
     assert!(dioxus_ssr::render(tw.dom_b.vdom()).contains("data-over"));
 
-    // Release delivers in B, with client coords in B's OWN space.
     assert_eq!(sim.release(tw.dom_a.vdom()), Some(ZONE_B1));
     assert!(!sim.dragging(tw.dom_a.vdom()));
     assert_eq!(
@@ -1131,9 +1109,8 @@ fn foreign_release_snaps_within_the_target_windows_css_px() {
     let mut sim = tw.sim;
 
     sim.pick_up(tw.dom_a.vdom(), "card".to_string());
-    // Global (1320, 200) = B-local (160, 100): 10 CSS px right of zone B1
-    // (which ends at x=150) - inside the 48px snap, in B's OWN css px
-    // (that's 20 physical px, so a global-space snap would compute 20).
+    // Global (1320, 200) = B-local (160, 100): 10 CSS px (20 physical px)
+    // right of zone B1, which ends at x = 150.
     sim.move_to(tw.dom_a.vdom(), Point::new(1320.0, 200.0));
     assert_eq!(
         sim.over(tw.dom_a.vdom()),
@@ -1177,9 +1154,7 @@ fn overlapping_windows_resolve_to_the_most_recently_focused() {
     let tw = two_windows(window_b);
     let mut sim = tw.sim;
 
-    // Overlap B onto A: both now contain global (400, 200). A zone in each
-    // window sits under that point (B-local (150, 50) with B at scale 2.0
-    // moved to (100, 100)... keep it simple: same scale for this test).
+    // B moves to (100, 100) at scale 1, so both windows contain global (400, 200).
     let rec_b = tw.dom_a.in_runtime(|| tw.world.record(tw.key_b)).unwrap();
     tw.dom_b.in_runtime(|| {
         rec_b.geometry.set(
@@ -1195,8 +1170,7 @@ fn overlapping_windows_resolve_to_the_most_recently_focused() {
         ZONE_B1,
         Rect::new(250.0, 50.0, 100.0, 100.0),
     );
-    // A's zone also contains global/A-local (400, 200)... it doesn't (A1 is
-    // at (0,100,200,80)) - re-place it so the point is genuinely contested.
+    // A1 moves under the same point, so the two zones contest it.
     sim.place(
         tw.dom_a.vdom(),
         ZONE_A1,
@@ -1244,7 +1218,6 @@ fn hovered_window_closing_clears_hover_and_the_drag_survives() {
     );
     closed_geometry.set_eligible(false);
 
-    // And the drag can still land at home.
     sim.move_to(tw.dom_a.vdom(), Point::new(100.0, 140.0));
     assert_eq!(sim.release(tw.dom_a.vdom()), Some(ZONE_A1));
     DROPS.with_borrow(|d| assert_eq!(d[0].0, "A"));
@@ -1254,8 +1227,7 @@ fn hovered_window_closing_clears_hover_and_the_drag_survives() {
 fn origin_window_closing_aborts_its_drag() {
     let tw = two_windows(window_b);
 
-    // A drag that ORIGINATES in window B, driven through the world's
-    // custom-source API (begin_from is what Draggable calls at pickup).
+    // A drag that originates in window B.
     let world = tw.world;
     let key_b = tw.key_b;
     tw.dom_b.in_runtime(|| {
@@ -1325,7 +1297,6 @@ fn cross_window_settle_presents_in_the_receiving_window() {
         vec![DragCompletion::Dropped]
     );
 
-    // The RECEIVING window presents the glide.
     rerender_both(&mut tw);
     assert!(!dioxus_ssr::render(tw.dom_a.vdom()).contains("GHOST"));
     assert!(dioxus_ssr::render(tw.dom_b.vdom()).contains("GHOST"));
@@ -1534,7 +1505,6 @@ fn world_creator_closing_first_leaves_survivors_fully_functional() {
     drop(dom_a);
     assert_eq!(dom_b.in_runtime(|| world.windows().len()), 1);
 
-    // B still renders, and a full drag arc inside B still works.
     dom_b.rerender();
     let mut sim = sim;
     sim.pick_up(dom_b.vdom(), "card".to_string());
@@ -1555,9 +1525,8 @@ fn host_side_tracking_drives_the_drag_where_webviews_are_blind() {
 
     sim.pick_up(tw.dom_a.vdom(), "card".to_string());
 
-    // The glue's poller feeds global cursor positions: over window B's
-    // zone (global (1200,200) = B-local (100,100)) the shared state
-    // updates exactly as webview moves would have.
+    // The glue's poller feeds global cursor positions; global (1200, 200) is
+    // B-local (100, 100), inside B1.
     tw.dom_a
         .in_runtime(|| tw.world.track_global(GlobalPoint::new(1200.0, 200.0)));
     assert_eq!(sim.over(tw.dom_a.vdom()), Some(ZONE_B1));
@@ -1773,8 +1742,7 @@ fn local_completion_is_idempotent_with_a_late_host_echo() {
 fn foreign_and_host_releases_fall_through_overlapping_rejector() {
     let tw = two_windows(window_b_with_overlapping_rejector);
     let mut sim = tw.sim;
-    // The later registry record occupies the exact same rect but rejects every
-    // payload. Hover may name it geometrically; release must select B1.
+    // B2, registered later, covers B1's exact rect but rejects every payload.
     sim.place_in(
         tw.dom_a.vdom(),
         tw.key_b,
@@ -2151,7 +2119,7 @@ fn host_side_drop_outside_every_window_cancels() {
 
 #[test]
 fn without_geometry_the_world_degrades_to_single_window_drags() {
-    // Build both windows but never feed geometry: the Wayland story.
+    // Both windows, with no geometry ever fed: the Wayland case.
     DROPS.with_borrow_mut(|d| d.clear());
     let mut dom_a = TestDom::new(window_a);
     dom_a.rebuild_in_place();
@@ -2216,9 +2184,8 @@ fn origin_window_closing_preserves_monitor_started_replacement_drag() {
         );
     });
 
-    // Closing origin window A cancels its drag; Window B's monitor
-    // synchronously starts a replacement drag. `DndWorld::leave` must not
-    // wipe the replacement drag's world state.
+    // Closing window A cancels its drag, and B's monitor synchronously starts
+    // a replacement.
     drop(tw.dom_a);
     assert!(tw.dom_b.in_runtime(|| ctx.dragging()));
     assert_eq!(
@@ -2254,8 +2221,7 @@ fn origin_window_closing_finishes_settle_claimed_by_unknown_presenter() {
     });
     assert_eq!(tw.world.settling_in(), Some(unknown_presenter));
 
-    // Unknown presenter is not joined; closing the origin must finish the
-    // settle instead of stranding it forever.
+    // `unknown_presenter` never joined, so no window would finish its settle.
     drop(tw.dom_a);
     assert!(tw.dom_b.in_runtime(|| ctx.settling().is_none()));
     assert!(tw.dom_b.in_runtime(|| ctx.payload().is_none()));
@@ -2387,7 +2353,6 @@ fn world_metadata_readers_intersect_with_live_drag_state() {
     );
     assert!(joined_b.is_over(ZONE_B1));
 
-    // Direct context leave immediately clears world `over_location` and `is_over`.
     tw.dom_a.in_runtime(|| {
         let mut ctx = tw.world.context();
         ctx.leave(ZONE_B1);
@@ -2395,8 +2360,7 @@ fn world_metadata_readers_intersect_with_live_drag_state() {
     assert_eq!(tw.world.over_location(), None);
     assert!(!joined_b.is_over(ZONE_B1));
 
-    // Re-enter and drop into settling window B: modifiers, source_location, and
-    // over_location must all clear when transitioning into settle.
+    // Re-enter, then drop into settle-enabled window B.
     tw.dom_a
         .in_runtime(|| tw.world.track_global(GlobalPoint::new(1200.0, 200.0)));
     assert_eq!(
@@ -2418,8 +2382,7 @@ fn world_metadata_readers_intersect_with_live_drag_state() {
         .dom_b
         .in_runtime(|| tw.world.finish_settle_from(tw.key_b)));
 
-    // Direct `ctx.cancel()` without calling `world.cancel_drag()` must also
-    // make all world metadata readers return empty/None.
+    // A bare `ctx.cancel()`, with no `world.cancel_drag()`.
     sim.pick_up_from(tw.dom_a.vdom(), "card-2".to_string(), Some(ZONE_A1));
     tw.dom_a.in_runtime(|| {
         tw.world.update_modifiers(Modifiers::ALT);
@@ -2444,13 +2407,10 @@ fn stationary_modifier_change_updates_hover_and_proposed_effect() {
         .in_runtime(|| tw.world.track_global(GlobalPoint::new(1200.0, 200.0)));
     assert_eq!(sim.over(tw.dom_a.vdom()), None);
 
-    // Press Ctrl with stationary cursor: hover and proposed effect update
-    // immediately without waiting for another pointer move.
     tw.dom_a
         .in_runtime(|| tw.world.update_modifiers(Modifiers::CONTROL));
     assert_eq!(sim.over(tw.dom_a.vdom()), Some(ZONE_B1));
 
-    // Release Ctrl with stationary cursor: hover clears immediately.
     tw.dom_a
         .in_runtime(|| tw.world.update_modifiers(Modifiers::empty()));
     assert_eq!(sim.over(tw.dom_a.vdom()), None);

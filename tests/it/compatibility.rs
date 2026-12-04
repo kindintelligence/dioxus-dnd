@@ -1,5 +1,5 @@
 //! The 4.x public records stay constructible and keep their fields and
-//! return types (guards against accidental breaking changes).
+//! return types.
 
 use std::cell::RefCell;
 use std::collections::HashMap;

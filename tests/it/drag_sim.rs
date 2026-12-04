@@ -13,8 +13,6 @@ use dioxus_dnd::test::{drag_sim, DragSimProbe};
 
 use super::harness::*;
 
-// --- DragSim lights up data-dragging on mounted sources -------------------
-
 #[test]
 fn drag_sim_lights_up_data_dragging_on_mounted_sources() {
     fn app() -> Element {
@@ -55,8 +53,6 @@ fn drag_sim_lights_up_data_dragging_on_mounted_sources() {
         "DragSim::pick_up_keyboard must light up data-dragging=\"true\" on matching mounted source: {tag_kb}"
     );
 }
-
-// --- warn_if_unmounted fires in DragSim and DndWorld::drop_at_global ------
 
 struct RegistryWarnCounter {
     count: Arc<AtomicUsize>,
@@ -209,8 +205,6 @@ fn warn_if_unmounted_fires_in_drag_sim_and_world_drop_at_global() {
     });
 }
 
-// --- SortableCollection `item_label` prop -----------------------------------
-
 #[test]
 fn sortable_collection_item_label_enables_drag_sim_place_by_label() {
     const BOARD_GROUP: SortableGroupId = SortableGroupId::new(301);
@@ -253,8 +247,6 @@ fn sortable_collection_item_label_enables_drag_sim_place_by_label() {
     let pos1 = html.find("Item-1").expect("Item-1 rendered");
     assert!(pos2 < pos1, "expected [2, 1] after reorder: {html}");
 }
-
-// --- DragSim keyboard effect, refocus, RTL, DndWorld, SortableGroup ---------
 
 #[test]
 fn drag_sim_keyboard_effect_refocus_rtl_world_and_sortable_group() {
@@ -476,8 +468,6 @@ fn drag_sim_keyboard_effect_refocus_rtl_world_and_sortable_group() {
         assert_eq!(sim.completions(dom.vdom()), vec![DragCompletion::Dropped]);
     }
 }
-
-// --- `DragSim` label/auto-layout + keyboard traversal -----------------------
 
 #[derive(Debug, Clone, PartialEq)]
 struct KbTask(u32);

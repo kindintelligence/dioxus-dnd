@@ -562,7 +562,7 @@ impl DomSimulator {
             }
 
             if let Some(pos) = styles.get("position") {
-                // Hidden zero-sized semantic table/list aux shells use `position: absolute` with `width: 0`.
+                // Hidden aux shells (`width: 0` or `1px`) are positioned on purpose.
                 let is_aux_shell = styles.get("width").map(String::as_str) == Some("0")
                     || styles.get("width").map(String::as_str) == Some("1px");
                 if pos != "static" && pos != "revert-layer" && !is_aux_shell {
@@ -836,7 +836,7 @@ fn simulator_self_test_catches_omitted_style_leak_and_foster_parented_table_chil
         let style = if active() {
             "touch-action: none; transform: translate3d(0px, -44px, 0); transition: transform 200ms ease;"
         } else {
-            // Bug: omits `transform` and `transition` instead of resetting to `none`.
+            // Deliberately omits `transform` and `transition` instead of resetting them to `none`.
             "touch-action: none;"
         };
         rsx! {
@@ -1097,7 +1097,6 @@ fn semantic_table_sortable_groups_clean_styles_and_valid_html5_across_multi_drag
             Some("translate3d(0px, -44px, 0)")
         );
 
-        // Toggling `live_preview` off mid-drag must immediately clear sticky transforms.
         dom.in_runtime(|| handles.live.set(false));
         sim.flush(&mut dom);
         assert_eq!(sim.style_prop(tr2, "transform"), Some("none"));
@@ -1133,7 +1132,6 @@ fn semantic_table_sortable_groups_clean_styles_and_valid_html5_across_multi_drag
         assert!(dsim.release(dom.vdom()).is_some());
         sim.flush(&mut dom);
 
-        // Both batch members (`tr-1` and `tr-3`) hide during settle and reveal cleanly after.
         let tr1 = sim.find_by_attr("id", "tr-1");
         let tr3 = sim.find_by_attr("id", "tr-3");
         assert_eq!(sim.style_prop(tr1, "visibility"), Some("hidden"));
@@ -1240,7 +1238,7 @@ fn sortable_list_and_grid_consecutive_pointer_drags_reset_z_index_position_and_n
     );
     sim.assert_clean_at_rest(false);
 
-    // Drag 2 on `SortableList`: drag "B" (now row 0) over "A" (now row 1); "A" must stay `z-index: auto`.
+    // Drag 2 on `SortableList`: drag "B" (now row 0) over "A" (now row 1).
     let tr_nodes_2 = sim.find_all_by_tag("tr");
     let tr_b = tr_nodes_2[0];
     let tr_a_after = tr_nodes_2[1];
@@ -1387,19 +1385,18 @@ fn tree_selectable_draggable_and_flip_item_semantic_tags_clean_across_transition
         let folder = sim.find_by_attr("id", "tree-folder");
         assert_eq!(sim.attr(folder, "data-rejected"), Some("true"));
 
-        // Accepted hover into center band mounts valid `<ul> > <li>` spring-expand sentinel without foster parenting.
         dsim.move_to(dom.vdom(), Point::new(9000.0, 9000.0));
         let _ = dsim.release(dom.vdom());
         sim.flush(&mut dom);
         sim.assert_clean_at_rest(true);
 
+        // An accepted hover into the center band mounts the spring-expand sentinel.
         dsim.pick_up(dom.vdom(), vec![1]);
         sim.flush(&mut dom);
         dsim.move_to(dom.vdom(), Point::new(80.0, 16.0));
         sim.flush(&mut dom);
         assert_eq!(sim.attr(folder, "data-intent"), Some("into"));
 
-        // Fire spring-expand CSS sentinel animationend and release.
         let sentinels = sim.find_all_with_attr("aria-hidden");
         for s in sentinels {
             sim.dispatch_animation_end(&mut dom, s, "dnd-tree-expand");
@@ -1528,8 +1525,6 @@ fn touch_hold_capture_shield_autoscroll_file_drop_and_settle_slot_preserve_html5
         dsim.place_by_label(dom.vdom(), "target-tr", Rect::new(0.0, 500.0, 240.0, 40.0));
     }
 
-    // Touch-press each semantic draggable (`th`, `tr`, `td`, `li`) to mount `HoldTimer`
-    // and promote to `CaptureShield`, verifying HTML5 nesting on every intermediate frame.
     for (idx, html_id) in ["touch-th", "touch-tr", "touch-td", "touch-li"]
         .into_iter()
         .enumerate()
@@ -1775,7 +1770,6 @@ fn deterministic_multi_step_sortable_fuzz_sequences_never_leak_styles_or_violate
     let mut rng = Rng(0xD10C_55DD_2026_0004);
 
     for _round in 0..120 {
-        // Place current rects for both groups and their items.
         let snapshot = dom.in_runtime(|| h.board.read().clone());
         let dsim = drag_sim::<SortablePayload<u32>>();
         let top_zone =
@@ -1858,7 +1852,6 @@ fn deterministic_multi_step_sortable_fuzz_sequences_never_leak_styles_or_violate
         }
         sim.assert_clean_at_rest(false);
 
-        // Total item conservation across both groups.
         let mut all: Vec<u32> = dom.in_runtime(|| {
             let b = h.board.read();
             b[&G_TOP].iter().chain(b[&G_BOT].iter()).copied().collect()

@@ -1,6 +1,5 @@
-//! The headless harness every integration test renders through: [`TestDom`]
-//! fails the test when a render panics (catch an expected panic with
-//! [`expect_panic`]), and the `dispatch_*` functions deliver synthetic events.
+//! The headless harness: [`TestDom`] fails the test when a render panics
+//! (catch an expected one with [`expect_panic`]); `dispatch_*` delivers events.
 
 use std::any::Any;
 use std::cell::Cell;

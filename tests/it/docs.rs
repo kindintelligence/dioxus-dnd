@@ -5,8 +5,6 @@ use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::Path;
 
-// --- Docs, styling, testing, pages.yml, and llms.txt parity ---------------
-
 fn strip_rust_comments(source: &str) -> String {
     let bytes = source.as_bytes();
     let mut out = String::with_capacity(source.len());
@@ -226,8 +224,6 @@ fn styling_testing_pages_and_llms_docs_match_the_code() {
     );
 }
 
-// --- Docs, llms.txt, and mailbox gallery parity -----------------------------
-
 #[test]
 fn llms_api_docs_and_mailbox_gallery_match_the_code() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -410,7 +406,7 @@ fn llms_txt_documents_every_prelude_export() {
     let llms_txt = include_str!("../../llms.txt");
 
     let extracted = parse_prelude_exports(lib_rs);
-    // Sanity-check cfg-gated and macro exports are extracted regardless of feature flags.
+    // cfg-gated and macro exports must be found whatever features are enabled.
     for required in [
         "MultiWindowProvider",
         "TypedDragSource",

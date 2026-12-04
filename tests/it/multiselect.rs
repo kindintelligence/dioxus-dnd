@@ -10,8 +10,6 @@ use dioxus_dnd::test::{drag_sim, DragSimProbe};
 
 use super::harness::*;
 
-// --- SortableGroup live_preview multi-select batch displacement -----------
-
 #[test]
 fn sortable_group_live_preview_multi_select_projects_full_batch_displacement() {
     const GROUP: SortableGroupId = SortableGroupId::new(1);
@@ -70,8 +68,6 @@ fn sortable_group_live_preview_multi_select_projects_full_batch_displacement() {
         "multi-select batch [1, 2] After(3) must shift item 3 up by 2 slots (-100px), not 1 slot (-50px): {item3}"
     );
 }
-
-// --- Multi-select pointer drop on selected peer does not Append -----------
 
 #[test]
 fn multi_select_sortable_pointer_drop_on_selected_peer_does_not_fall_through_to_append() {
@@ -170,8 +166,6 @@ fn multi_select_sortable_pointer_drop_on_selected_peer_does_not_fall_through_to_
     );
 }
 
-// --- Multi-select refreshes batch order after unmoved item's siblings -----
-
 #[test]
 fn multi_select_sortable_refreshes_batch_order_when_siblings_reorder_after_unmoved_item() {
     #[derive(Clone, Props)]
@@ -263,8 +257,6 @@ fn multi_select_sortable_refreshes_batch_order_when_siblings_reorder_after_unmov
         "batch order must reflect updated visual order [1, 4, 2], not stale [1, 2, 4]"
     );
 }
-
-// --- SelectionCount inside SortableProvider and SortableOverlay -------------
 
 #[test]
 fn selection_count_works_inside_sortable_provider_and_sortable_overlay() {

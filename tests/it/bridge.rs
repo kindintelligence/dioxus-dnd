@@ -1,6 +1,5 @@
 //! `BridgeDropZone`, `bridge_drop_zone!` and `use_bridge_world`: one box
-//! registered in several payload worlds, with per-world rejection, priority
-//! and semantic tags.
+//! registered in several payload worlds.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -11,8 +10,6 @@ use dioxus_dnd::prelude::*;
 use dioxus_dnd::test::{drag_sim, DragSimProbe};
 
 use super::harness::*;
-
-// --- BridgeDropZone, bridge_drop_zone!, and use_bridge_world ----------------
 
 dioxus_dnd::bridge_drop_zone!(pub ParityBridge {
     (u32, accepts_a, on_drop_a),

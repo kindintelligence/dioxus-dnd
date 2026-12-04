@@ -153,7 +153,6 @@ fn strip_rust_comments_and_strings(src: &str) -> String {
     let mut i = 0;
 
     while i < n {
-        // Line comment.
         if i + 1 < n && bytes[i] == b'/' && bytes[i + 1] == b'/' {
             while i < n && bytes[i] != b'\n' {
                 out.push(' ');
@@ -161,7 +160,6 @@ fn strip_rust_comments_and_strings(src: &str) -> String {
             }
             continue;
         }
-        // Nested block comment.
         if i + 1 < n && bytes[i] == b'/' && bytes[i + 1] == b'*' {
             let mut depth = 1usize;
             out.push_str("  ");
@@ -226,7 +224,6 @@ fn strip_rust_comments_and_strings(src: &str) -> String {
                 continue;
             }
         }
-        // Standard string literal (`"..."` or `b"..."`).
         if bytes[i] == b'"' {
             out.push(' ');
             i += 1;
@@ -295,7 +292,6 @@ fn extract_public_component_names(src: &str) -> Vec<String> {
             break;
         }
 
-        // Parse outer attribute `#[...]`, skipping inner `#![...]`.
         if bytes[i] == b'#' {
             if i + 1 < n && bytes[i + 1] == b'[' {
                 let start = i + 2;
@@ -337,7 +333,6 @@ fn extract_public_component_names(src: &str) -> Vec<String> {
             }
         }
 
-        // Skip only the item immediately annotated by `#[cfg(test)]`.
         if skip_cfg_test {
             skip_cfg_test = false;
             saw_component = false;
@@ -371,7 +366,6 @@ fn extract_public_component_names(src: &str) -> Vec<String> {
         saw_component = false;
         saw_doc_hidden = false;
 
-        // Skip past current top-level item body (`{ ... }` or `;`).
         while i < n && bytes[i] != b';' && bytes[i] != b'{' {
             i += 1;
         }

@@ -157,8 +157,6 @@ test("sortable overlay matches the source row and cleans up after drop", async (
   await page.mouse.move(sourceBox.x + sourceBox.width / 2, targetBox.y + targetBox.height * 0.75, {
     steps: 24,
   });
-  // Wait for the drag to actually register before inspecting the overlay,
-  // rather than a fixed timeout that can lose the race under load.
   await expect(sortable.locator("[data-dragging]").first()).toBeVisible();
   await page.waitForTimeout(100);
 
@@ -180,9 +178,6 @@ test("sortable overlay matches the source row and cleans up after drop", async (
   }
 });
 
-// A pointer drag released outside the list/grid must commit no reorder.
-// (Regression for the pointer path previously snapping to the last-hovered
-// target.)
 test("sortable release outside the list commits no reorder", async ({ page }) => {
   await openFixtures(page);
 
@@ -196,10 +191,9 @@ test("sortable release outside the list commits no reorder", async ({ page }) =>
 
   await page.mouse.move(source.x + source.width / 2, source.y + source.height / 2);
   await page.mouse.down();
-  // cross the threshold and confirm the drag actually started...
   await page.mouse.move(source.x + source.width / 2, source.y + source.height * 1.6, { steps: 6 });
   await expect(sortable.locator("[data-dragging]").first()).toBeVisible();
-  // ...then release at the top-left corner, clearly outside the list bounds.
+  // Release at the top-left corner, clearly outside the list bounds.
   await page.mouse.move(5, 5, { steps: 24 });
   await page.waitForTimeout(100);
   await page.mouse.up();
@@ -229,7 +223,6 @@ test("sortable release inside the list still reorders (control)", async ({ page 
   await page.mouse.up();
   await page.waitForTimeout(300);
 
-  // Research moved down past Revise.
   await expect
     .poll(() => sortableRowTexts(page))
     .toEqual(["Draft", "Review", "Revise", "Research", "Publish"]);
@@ -491,9 +484,7 @@ test("autoscroll follows default mouse pointer drags near the edge", async ({ pa
   await page.mouse.up();
 });
 
-// Autoscroll must not run away: once the pointer leaves the container,
-// scrolling stops even though (under pointer capture) move events keep
-// bubbling in.
+// Pointer capture keeps move events arriving after the pointer leaves.
 test("autoscroll stops when the pointer leaves the container", async ({ page }) => {
   await openFixtures(page);
 
@@ -508,7 +499,6 @@ test("autoscroll stops when the pointer leaves the container", async ({ page }) 
   const box = await scroll.boundingBox();
   expect(box).not.toBeNull();
 
-  // Start a real pointer drag from the grip.
   const handle = scroll.locator("[data-sort-handle]").first();
   const handleBox = await handle.boundingBox();
   expect(handleBox).not.toBeNull();
@@ -523,8 +513,7 @@ test("autoscroll stops when the pointer leaves the container", async ({ page }) 
     scroll.locator('[data-dragging="true"]').filter({ hasText: "Unload the truck" }).first(),
   ).toBeVisible();
 
-  // Move the pointer far ABOVE the container (outside it) and keep nudging it
-  // there. Pre-fix this pinned the delta to full speed and scrolled anyway.
+  // Keep nudging the pointer far above the container.
   const outsideX = box.x + box.width / 2;
   const outsideY = box.y - 200;
   for (let i = 0; i < 12; i += 1) {
@@ -599,9 +588,6 @@ test("canvas pointer drop uses the recorded grab offset", async ({ page }) => {
   expect(Math.abs(after.y - before.y)).toBeGreaterThan(30);
 });
 
-// A pointer drop over a zone that rejects the payload must fall through to an
-// accepting zone stacked underneath, not cancel. (Regression for finish_drop
-// cancelling when the geometric-topmost zone rejected.)
 test("pointer drop falls through a rejecting zone to the accepting one under it", async ({
   page,
 }) => {
@@ -624,12 +610,9 @@ test("pointer drop falls through a rejecting zone to the accepting one under it"
   await page.waitForTimeout(100);
   await page.mouse.up();
 
-  // The drop reached the accepting zone under the rejecting one.
   await expect(status).toHaveAttribute("data-landed", "accept", { timeout: 5_000 });
 });
 
-// The pointer path must honor the modifier-key convention (Ctrl/Cmd = copy),
-// so a Ctrl-drag leaves the source in place.
 test("ctrl-drag on the pointer path copies instead of moving", async ({ page }) => {
   await openFixtures(page);
 
@@ -656,14 +639,11 @@ test("ctrl-drag on the pointer path copies instead of moving", async ({ page }) 
   await page.keyboard.up("Control");
   await page.waitForTimeout(300);
 
-  // Copy: the source stays in the palette AND a copy lands on the stage.
   expect(await paletteCount()).toBe(3);
   await expect(stage.getByText("Button", { exact: true })).toBeVisible();
 });
 
-// ReorderButtons rendered inside a SortableList row must still receive
-// clicks: pressing one must not let the row grab pointer capture and swallow
-// the click.
+// The row must not take pointer capture and swallow the button's click.
 test("reorder buttons reorder from inside a sortable row", async ({ page }) => {
   await openFixtures(page);
 
@@ -748,11 +728,7 @@ test("native DataTransfer paths handle files, external drops, and drag-out", asy
   });
 });
 
-// The bridge pattern (README "Mixing payload types"), shipped as
-// `BridgeDropZone<A, B>`: one box registered in two payload worlds. Each
-// world's drag lights and lands on the shared zone through its own typed
-// callback, while the other world's zones stay dark and unreachable for the
-// foreign drag.
+// `BridgeDropZone<A, B>`: one box registered in two payload worlds.
 test("bridge zone receives typed drops from both payload worlds", async ({ page }) => {
   await openFixtures(page);
 
@@ -770,7 +746,6 @@ test("bridge zone receives typed drops from both payload worlds", async ({ page 
     await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 20 });
   };
 
-  // A ticket drag activates its own world: the ticket zone AND the bridge.
   await dragTo("#bridge-ticket", zone);
   await expect(zone).toHaveAttribute("data-active", "true");
   await expect(zone).toHaveAttribute("data-over", "true");
@@ -778,23 +753,19 @@ test("bridge zone receives typed drops from both payload worlds", async ({ page 
   await page.mouse.up();
   await expect(status).toHaveAttribute("data-log", "ticket:DND-41");
 
-  // A person drag activates the bridge but NOT the ticket-only zone.
   await dragTo("#bridge-person", zone);
   await expect(zone).toHaveAttribute("data-active", "true");
   await expect(ticketOnly).not.toHaveAttribute("data-active", "true");
   await page.mouse.up();
   await expect(status).toHaveAttribute("data-log", "ticket:DND-41,person:7");
 
-  // A person dropped on the ticket-only zone cancels: wrong world entirely.
+  // A person is the wrong world for the ticket-only zone, so this cancels.
   await dragTo("#bridge-person", ticketOnly);
   await page.mouse.up();
   await expect(status).toHaveAttribute("data-log", "ticket:DND-41,person:7");
 });
 
-// Zone rects are cached at drag start; autoscroll moves the zones mid-drag.
-// The rect-refresh channel re-measures after every scroll, so both the hover
-// highlight and the drop must target the zone the user actually sees at the
-// pointer - not the one whose stale rect still covers that point.
+// Zone rects are cached at drag start, and autoscroll moves the zones mid-drag.
 test("drops land on the zone that auto-scrolled into place", async ({ page }) => {
   await openFixtures(page);
 
@@ -847,17 +818,11 @@ test("drops land on the zone that auto-scrolled into place", async ({ page }) =>
   const target = sec.locator(".stale-zone").filter({ hasText: new RegExp(`^${expected}$`) });
   await expect(target).toHaveAttribute("data-over", "true");
 
-  // ...and the drop must land there.
   await page.mouse.up();
   await expect(sec.locator("#stale-status")).toHaveAttribute("data-landed", expected);
 });
 
-// SortableList's row rects are measured at drag start; autoscroll shifts
-// the rows under the pointer mid-drag. The compensated re-measure (base
-// slot = transformed measurement minus the preview displacement we applied)
-// must make the drop land where the user sees it: dropping at 70% depth of
-// slot t - computed from the live scroll offset - puts the dragged row at
-// index t, not at the slot that USED to be there before scrolling.
+// Row rects are measured at drag start, and autoscroll shifts the rows mid-drag.
 test("sortable reorders against rows that auto-scrolled into place", async ({ page }) => {
   await openFixtures(page);
 
@@ -916,10 +881,6 @@ test("sortable reorders against rows that auto-scrolled into place", async ({ pa
   expect(after[t]).toBe("Unload the truck");
 });
 
-// Drop-settle (DragOverlay { settle: true }): a successful pointer drop keeps
-// the ghost alive and glides it into the receiving zone, then unmounts it on
-// transitionend. The drag itself is already over - the zone unlights and the
-// drop handler ran at release. A cancelled drag never settles.
 test("drop-settle glides the ghost into the zone then unmounts it", async ({ page }) => {
   await openFixtures(page);
 
@@ -938,14 +899,10 @@ test("drop-settle glides the ghost into the zone then unmounts it", async ({ pag
   await page.mouse.move(to.x + 15, to.y + 10, { steps: 20 });
   await page.mouse.up();
 
-  // The ghost survives the drop to run the glide, marked for the
-  // reduced-motion override...
   await expect(ghost).toBeVisible();
   await expect(ghost).toHaveAttribute("data-dnd-motion", "true");
-  // ...while the drag itself ended at release: handler ran, zone unlit.
   await expect(status).toHaveAttribute("data-landed", "landed:5");
   await expect(zone).not.toHaveAttribute("data-active", "true");
-  // The transition ends and the ghost unmounts.
   await expect(ghost).toHaveCount(0, { timeout: 3000 });
 
   // A cancelled drag (released over nothing) vanishes without settling.
@@ -958,9 +915,6 @@ test("drop-settle glides the ghost into the zone then unmounts it", async ({ pag
   await expect(status).toHaveAttribute("data-landed", "landed:5");
 });
 
-// Closest edge (DropZone { edge }): data-edge follows the pointer live within
-// the hovered zone, restricted to the allowed edge set, and the drop outcome
-// delivers the edge held at release. The attribute leaves with the drag.
 test("data-edge tracks the pointer and the drop carries the edge", async ({ page }) => {
   await openFixtures(page);
 
@@ -977,20 +931,15 @@ test("data-edge tracks the pointer and the drop carries the edge", async ({ page
   // nearest-of-four would say "left".
   await page.mouse.move(to.x + 10, to.y + to.height * 0.25, { steps: 15 });
   await expect(zone).toHaveAttribute("data-edge", "top");
-  // Crossing the midline flips it to bottom, live.
   await page.mouse.move(to.x + to.width / 2, to.y + to.height * 0.8, { steps: 8 });
   await expect(zone).toHaveAttribute("data-edge", "bottom");
   await page.mouse.up();
 
-  // The handler received the edge held at release, and the attribute left
-  // with the drag.
   await expect(status).toHaveAttribute("data-landed", "edge:bottom");
   await expect(zone).not.toHaveAttribute("data-edge", /.+/);
 });
 
-// Localized voice (DndStrings): the keyboard announcements read the provided
-// context, and a live locale switch changes the very next phrase - the
-// components capture the struct once but the closures read the locale.
+// Components capture `DndStrings` once, but its closures read the locale per call.
 test("keyboard announcements speak the provided DndStrings locale", async ({ page }) => {
   await openFixtures(page);
 
@@ -999,7 +948,6 @@ test("keyboard announcements speak the provided DndStrings locale", async ({ pag
   const voice = sec.locator('[role="status"]');
   const drag = sec.locator("#voice-drag");
 
-  // English pickup, arrow to the shelf, drop.
   await drag.focus();
   await page.keyboard.press("Enter");
   await expect(voice).toHaveText("Picked up parcel. Use arrow keys, Enter to drop.");
@@ -1008,7 +956,7 @@ test("keyboard announcements speak the provided DndStrings locale", async ({ pag
   await page.keyboard.press("Enter");
   await expect(voice).toHaveText("Dropped in shelf.");
 
-  // Switch to Spanish mid-session: the next drag speaks it.
+  // Switch to Spanish mid-session.
   await sec.locator("#voice-toggle").click();
   await drag.focus();
   await page.keyboard.press("Enter");
@@ -1017,10 +965,8 @@ test("keyboard announcements speak the provided DndStrings locale", async ({ pag
   await expect(voice).toHaveText("Arrastre cancelado.");
 });
 
-// Virtualized list: rows mount and unmount as the window scrolls. A row that
-// mounts MID-DRAG (recycled in by a wheel scroll while the payload is in
-// flight) missed both the pickup measurement and the last scroll ping - it
-// must still take the drop, because zones measure themselves on mount.
+// A row recycled in mid-drag missed the pickup measurement and the last
+// scroll ping; it takes the drop because zones measure themselves on mount.
 test("drops land on virtual rows recycled in mid-drag", async ({ page }) => {
   await openFixtures(page);
 
@@ -1032,16 +978,13 @@ test("drops land on virtual rows recycled in mid-drag", async ({ page }) => {
   const from = await sec.locator("#virtual-drag").boundingBox();
   const box = await scroll.boundingBox();
 
-  // Pick the tag up and enter the list.
   await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
   await page.mouse.down();
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 15 });
 
-  // Scroll deep into the list mid-drag (wheel or scroll-to-index): the
-  // entire visible window is now rows that did not exist at pickup. The
-  // rows crossing the container's clip fire onvisible, which recovers the
-  // offset - scroll events never reach dioxus-web, and pointer events
-  // retarget to the captured drag source.
+  // Every visible row now mounted after pickup. Rows crossing the clip fire
+  // onvisible, which recovers the offset: scroll events never reach
+  // dioxus-web, and pointer events retarget to the captured drag source.
   await scroll.evaluate((node) => {
     node.scrollTop = 3000;
   });
@@ -1055,12 +998,10 @@ test("drops land on virtual rows recycled in mid-drag", async ({ page }) => {
   await expect(scroll.getByText(`Row ${midRow}`, { exact: true })).toBeVisible();
   await page.mouse.up();
 
-  // The drop landed on the recycled row under the pointer.
   await expect(status).toHaveAttribute("data-landed", `row:${midRow}:tag`);
 });
 
-// Keyboard drags reach virtual rows too: only the mounted window is
-// registered, and arrows walk it in spatial order.
+// Only the mounted window of rows is registered.
 test("keyboard drop lands on a mounted virtual row", async ({ page }) => {
   await openFixtures(page);
 

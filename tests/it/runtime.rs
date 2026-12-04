@@ -1,5 +1,5 @@
-//! Runtime tests: the state machines, zone registry and components, driven
-//! inside a headless `TestDom`; a panic in a test component fails the test.
+//! The state machines, zone registry and components, driven inside a
+//! headless `TestDom`.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -44,20 +44,17 @@ fn dnd_context_lifecycle() {
         assert_eq!(dnd.grab(), Point::new(1.0, 1.0));
         assert_eq!(dnd.mode(), DragMode::Pointer(PointerKind::Mouse));
 
-        // An exact (0,0) is accepted when it continues the previous sample:
-        // a real approach to the viewport corner tracks exactly...
+        // (0, 0) continuing the previous sample is a real approach to the corner.
         dnd.update_pointer(Point::new(0.0, 0.0));
         assert_eq!(dnd.pointer(), Point::new(0.0, 0.0));
-        // ...while the same value arriving as a jump from across the
-        // viewport is the synthetic-event artifact some webviews emit, and
-        // is dropped so the overlay never flashes to the corner.
+        // (0, 0) as a jump across the viewport is a synthetic event some
+        // webviews emit; it is dropped so the overlay never flashes to the corner.
         dnd.update_pointer(Point::new(400.0, 300.0));
         dnd.update_pointer(Point::new(0.0, 0.0));
         assert_eq!(dnd.pointer(), Point::new(400.0, 300.0));
         dnd.update_pointer(Point::new(9.0, 9.0));
         assert_eq!(dnd.pointer(), Point::new(9.0, 9.0));
 
-        // leave() only clears the hover if that zone is still hovered.
         dnd.enter(ZoneId::new(1));
         dnd.enter(ZoneId::new(2)); // moved to an adjacent zone…
         dnd.leave(ZoneId::new(1)); // …then the stale leave for zone 1 arrives
@@ -65,7 +62,6 @@ fn dnd_context_lifecycle() {
         dnd.leave(ZoneId::new(2));
         assert_eq!(dnd.over(), None);
 
-        // take() hands back payload+source and resets everything.
         dnd.enter(ZoneId::new(2));
         let (payload, source) = dnd.take().expect("payload present");
         assert_eq!(payload, "cargo");
@@ -74,7 +70,6 @@ fn dnd_context_lifecycle() {
         assert_eq!(dnd.over(), None);
         assert!(dnd.take().is_none(), "second take yields nothing");
 
-        // cancel() from mid-drag also resets.
         dnd.start(
             DragStart::new("x".into(), Point::default())
                 .with_effect(DropEffect::Copy)
@@ -83,7 +78,6 @@ fn dnd_context_lifecycle() {
         dnd.cancel();
         assert!(!dnd.dragging());
 
-        // announcements flow through their own channel
         dnd.announce("hello");
         assert_eq!(dnd.announcement(), "hello");
 
@@ -119,7 +113,6 @@ fn registry_register_replace_unregister_and_labels() {
             Some(Rect::new(0.0, 0.0, 100.0, 40.0))
         );
 
-        // re-registering the same id replaces, not duplicates
         let replacement = reg.register(record(1, "uno"));
         assert_eq!(
             reg.acceptable(&DropQuery::new(0))
@@ -144,7 +137,6 @@ fn registry_register_replace_unregister_and_labels() {
             Some(Rect::new(5.0, 6.0, 70.0, 30.0))
         );
 
-        // sync_label updates in place, and is a no-op for unknown ids
         reg.sync_label(ZoneId::new(2), Some("zwei".into()));
         assert_eq!(
             reg.get(ZoneId::new(2)).unwrap().label.as_deref(),
@@ -206,13 +198,11 @@ fn registry_spatial_step_accepts_and_hit_test() {
             reg.step_zone(Some(ZoneId::new(1)), &DropQuery::new(0), Step::Next),
             Some(ZoneId::new(3))
         );
-        // and backwards
         assert_eq!(
             reg.step_zone(Some(ZoneId::new(3)), &DropQuery::new(0), Step::Prev),
             Some(ZoneId::new(1))
         );
 
-        // acceptance filtering removes zones from the cycle
         let _ = reg.register(record(
             4,
             None,
@@ -225,30 +215,25 @@ fn registry_spatial_step_accepts_and_hit_test() {
         );
         assert_eq!(reg.acceptable(&DropQuery::new(10)).len(), 4);
 
-        // hit_test: point inside C only
+        // (10, 10) is inside C only.
         assert_eq!(reg.hit_test(Point::new(10.0, 10.0)), Some(ZoneId::new(3)));
         // overlapping zones: the later registry record wins
         let _ = reg.register(record(5, Some(Rect::new(0.0, 0.0, 40.0, 40.0)), None));
         assert_eq!(reg.hit_test(Point::new(10.0, 10.0)), Some(ZoneId::new(5)));
-        // outside everything
         assert_eq!(reg.hit_test(Point::new(500.0, 500.0)), None);
 
-        // hit_test_closest is acceptance-aware: a rejecting zone (id 6) on top
-        // of the point is skipped in favor of the accepting zone under it.
+        // Zone 6 covers zone 5 but rejects payloads under 10.
         let _ = reg.register(record(
             6,
             Some(Rect::new(0.0, 0.0, 40.0, 40.0)),
             Some(Callback::new(|q: DropQuery<u32>| q.payload >= 10)),
         ));
-        // Topmost by geometry is the rejecting zone 6...
         assert_eq!(reg.hit_test(Point::new(10.0, 10.0)), Some(ZoneId::new(6)));
-        // ...but a small payload falls through to accepting zone 5 beneath it.
         assert_eq!(
             reg.resolve(&DropQuery::new(5), Point::new(10.0, 10.0), None, 48.0)
                 .map(|(zone, _)| zone),
             Some(ZoneId::new(5))
         );
-        // A large payload is accepted by zone 6 directly.
         assert_eq!(
             reg.resolve(&DropQuery::new(10), Point::new(10.0, 10.0), None, 48.0)
                 .map(|(zone, _)| zone),
@@ -279,9 +264,6 @@ fn registry_spatial_step_accepts_and_hit_test() {
     run(app);
 }
 
-/// A near-miss asks each acceptance predicate at most once and gives
-/// equal-distance ties to the later record in registry order (matching the
-/// overlap contract).
 #[test]
 fn registry_resolve_miss_evaluates_once_and_breaks_ties_to_later_record() {
     fn app() -> Element {
@@ -336,8 +318,7 @@ fn registry_resolve_miss_evaluates_once_and_breaks_ties_to_later_record() {
     run(app);
 }
 
-/// Fractional layout tops within one CSS pixel are one visual row, so their
-/// x positions decide reading order instead of sub-pixel y jitter.
+/// Tops within one CSS pixel count as one row.
 #[test]
 fn registry_spatial_rows_tolerate_subpixel_jitter() {
     fn app() -> Element {
@@ -407,12 +388,10 @@ fn selection_click_semantics() {
         let mut sel = use_selection::<u32>();
         assert!(sel.is_empty());
 
-        // plain click: exclusive select
         sel.click(1, Modifiers::empty());
         sel.click(2, Modifiers::empty());
         assert_eq!(sel.items(), vec![2]);
 
-        // ctrl/cmd click: toggle in and out
         sel.click(3, Modifiers::CONTROL);
         assert_eq!(sel.items(), vec![2, 3]);
         sel.click(2, Modifiers::META);
@@ -988,8 +967,6 @@ fn nested_zone_traversal() {
             Some(ZoneId::new(1))
         );
 
-        // Descend into board A → first column spatially; siblings cycle
-        // within the level; ascend returns to the board.
         assert_eq!(
             reg.first_child(ZoneId::new(1), &DropQuery::new(0)),
             Some(ZoneId::new(10))
@@ -1004,13 +981,11 @@ fn nested_zone_traversal() {
         );
         assert_eq!(reg.parent_of(ZoneId::new(11)), Some(ZoneId::new(1)));
 
-        // Leaves and roots have no further depth.
         assert_eq!(reg.first_child(ZoneId::new(10), &DropQuery::new(0)), None);
         assert_eq!(reg.parent_of(ZoneId::new(1)), None);
 
-        // ascend resolves a registered parent, and refuses one that only
-        // exists in another type's registry (the parent context is shared
-        // across payload types, so records can carry foreign parent ids).
+        // The parent context is shared across payload types, so records can
+        // carry parent ids from another type's registry.
         assert_eq!(reg.ascend(ZoneId::new(11)), Some(ZoneId::new(1)));
         assert_eq!(reg.ascend(ZoneId::new(1)), None, "roots have nowhere to go");
         let _ = reg.register(record(20, Some(99), 300.0)); // parent 99 lives elsewhere
@@ -1030,10 +1005,8 @@ fn nested_zone_traversal() {
     run(app);
 }
 
-/// A `DropZone<A>` nested inside a `DropZone<B>` records B's id as its
-/// parent - `ParentZone` is one context shared across payload types. That
-/// foreign id must never be *entered* by keyboard ascent, or Enter would
-/// silently no-op on a zone this world can't resolve.
+/// `ParentZone` is shared across payload types, so a `DropZone<A>` inside a
+/// `DropZone<B>` records B's id as its parent.
 #[test]
 fn cross_type_nested_zone_ascend_stays_in_its_own_world() {
     fn app() -> Element {
@@ -1053,12 +1026,9 @@ fn cross_type_nested_zone_ascend_stays_in_its_own_world() {
     fn CrossWorldProbe() -> Element {
         let reg8 = use_zone_registry::<u8>();
         let reg16 = use_zone_registry::<u16>();
-        // The u16 zone discovered the u8 zone as its parent...
         assert_eq!(reg16.parent_of(ZoneId::new(2)), Some(ZoneId::new(1)));
-        // ...but that parent lives in the other world's registry,
         assert!(reg8.contains(ZoneId::new(1)));
         assert!(!reg16.contains(ZoneId::new(1)));
-        // ...so ascent refuses it (the Draggable then falls back to a sibling).
         assert_eq!(reg16.ascend(ZoneId::new(2)), None);
         rsx! { div {} }
     }
@@ -1081,7 +1051,6 @@ fn nested_dropzones_discover_parents_from_context() {
     #[component]
     fn NestingProbe() -> Element {
         let reg = use_zone_registry::<u8>();
-        // The inner zone should have registered with the outer as parent.
         assert_eq!(reg.parent_of(ZoneId::new(2)), Some(ZoneId::new(1)));
         assert_eq!(reg.parent_of(ZoneId::new(1)), None);
         rsx! { div {} }
@@ -1595,11 +1564,8 @@ fn sortable_items_follow_live_group_acceptance_policy() {
 
 // --- Tree targets join the zone registry ---------------------------------
 
-/// TreeNodeTargets register themselves as zones (that's what makes them
-/// reachable by touch hit-testing and keyboard navigation), honoring the
-/// permissive any-intent filter at the registry level. Registration runs
-/// in `use_hook` during first render, so a probe sibling rendered *after*
-/// the targets observes them synchronously.
+/// Registration runs in `use_hook` on first render, so a probe rendered
+/// after the targets sees them synchronously.
 #[test]
 fn tree_targets_register_as_zones() {
     fn app() -> Element {
@@ -1849,9 +1815,8 @@ fn tree_target_registered_callback_reads_latest_props() {
 
 // --- state data-attributes (the Tailwind contract) -----------------------
 //
-// State attributes must be *absent* when inactive - not `="false"` - so
-// presence-based selectors (CSS `[data-dragging]`, Tailwind
-// `data-dragging:opacity-50`) never match idle elements.
+// Inactive state attributes are absent, not `="false"`, so presence
+// selectors like `[data-dragging]` never match idle elements.
 
 #[test]
 fn state_attributes_absent_when_idle() {
@@ -2040,7 +2005,6 @@ fn monitor_observes_shared_delivery_lifecycle() {
     MONITOR_EDGES.with_borrow(|edges| assert_eq!(edges, &[Some(Edge::Top)]));
 }
 
-/// A bin that refuses drags from itself still takes one from a shelf.
 #[test]
 fn drop_zone_accepts_refuses_a_drop_from_the_zone_it_names_as_source() {
     const SHELF: ZoneId = ZoneId::new(9_100);
@@ -2097,7 +2061,6 @@ fn drop_zone_accepts_refuses_a_drop_from_the_zone_it_names_as_source() {
     BIN_DROPS.with_borrow(|drops| assert_eq!(drops, &[(2, Some(SHELF))]));
 }
 
-/// An exact miss that recovers within the radius asks the rejecting zone once.
 #[test]
 fn release_runs_each_zone_filter_at_most_once() {
     const REJECTS: ZoneId = ZoneId::new(9_110);
@@ -2376,13 +2339,10 @@ fn state_attributes_present_mid_drag() {
         dnd.start(DragStart::new("x".to_string(), Point::new(1.0, 1.0)));
         dnd.enter(ZoneId::new(9));
         rsx! {
-            // the dragged payload lights up; the other one doesn't
             Draggable::<String> { payload: "x".to_string(), "dragged" }
             Draggable::<String> { payload: "y".to_string(), "bystander" }
-            // hovered zone: data-active + data-over; other zone: active only
             DropZone::<String> { id: ZoneId::new(9), on_drop: move |_: DropOutcome<String>| {}, "over" }
             DropZone::<String> { id: ZoneId::new(10), on_drop: move |_: DropOutcome<String>| {}, "idle" }
-            // a zone that rejects the payload stays dark entirely
             DropZone::<String> {
                 id: ZoneId::new(11),
                 accepts: move |_: DropQuery<String>| false,
@@ -2627,11 +2587,6 @@ fn sortable_and_selectable_draggables_do_not_render_native_attrs() {
 }
 
 // --- Rect refresh channel --------------------------------------------------
-//
-// One type-erased "re-measure your zones" channel per provider *tree*:
-// nested providers inherit the outermost channel instead of creating their
-// own, so a scroll surface anywhere below reaches every registry with one
-// handle - and a provider unmounting takes its thunk with it.
 
 #[derive(Clone, Props)]
 struct RefreshChannelProps {
@@ -2713,7 +2668,7 @@ fn rect_refresh_channel_is_shared_and_unregisters_on_unmount() {
         "both providers registered on one channel"
     );
 
-    // Unmount the inner provider; its thunk must leave the channel.
+    // Phase 1 unmounts the inner provider.
     *phase.lock().unwrap() = 1;
     dom.mark_dirty(ScopeId::APP);
     dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
@@ -2730,10 +2685,6 @@ fn rect_refresh_channel_is_shared_and_unregisters_on_unmount() {
 
 // --- Reduced motion: animated components honor the OS preference -----------
 
-/// Every component that animates via inline transitions marks its moving
-/// element with `data-dnd-motion` and renders (once per subtree) a
-/// stylesheet that collapses those transitions under
-/// `prefers-reduced-motion: reduce`.
 #[test]
 fn animated_components_ship_the_reduced_motion_override() {
     fn app() -> Element {
@@ -2751,10 +2702,8 @@ fn animated_components_ship_the_reduced_motion_override() {
         1,
         "one override stylesheet: {html}"
     );
-    // The sheet must hide itself inline: the UA's `style { display: none }`
-    // has zero specificity, so an app rule like `.list > * { display: flex }`
-    // would otherwise paint the CSS source as visible text (seen in the
-    // gallery). An inline declaration outranks any selector.
+    // The UA's `style { display: none }` has zero specificity, so an app rule
+    // like `.list > * { display: flex }` would show the CSS as text; inline wins.
     assert!(
         html.contains(r#"<style style="display: none;">"#),
         "stylesheet must be inline-hidden: {html}"
@@ -2803,9 +2752,6 @@ fn animated_components_ship_the_reduced_motion_override() {
 
 // --- RTL: keyboard order follows the visual right-to-left flow -------------
 
-/// With `Direction::Rtl`, spatial ordering within a row runs right-to-left,
-/// so keyboard stepping visits zones in the order an RTL reader sees them.
-/// The vertical order (top rows first) never changes.
 #[test]
 fn rtl_spatial_order_follows_reading_direction() {
     fn app() -> Element {
@@ -2823,7 +2769,6 @@ fn rtl_spatial_order_follows_reading_direction() {
         let _ = reg.register(record(3, 100.0, 0.0));
         let _ = reg.register(record(4, 0.0, 100.0));
 
-        // LTR: left-to-right within the row, then the next row.
         assert_eq!(reg.direction(), Direction::Ltr);
         assert_eq!(
             reg.step_zone(None, &DropQuery::new(0), Step::Next),
@@ -2838,7 +2783,6 @@ fn rtl_spatial_order_follows_reading_direction() {
             Some(ZoneId::new(4))
         );
 
-        // RTL: the rightmost zone comes first; rows still top-to-bottom.
         reg.set_direction(Direction::Rtl);
         assert_eq!(
             reg.step_zone(None, &DropQuery::new(0), Step::Next),
@@ -2867,7 +2811,6 @@ fn rtl_spatial_order_follows_reading_direction() {
     run(app);
 }
 
-/// The `dir` prop on `DndProvider` reaches the registry.
 #[test]
 fn provider_dir_prop_sets_registry_direction() {
     fn app() -> Element {
@@ -2886,10 +2829,7 @@ fn provider_dir_prop_sets_registry_direction() {
     run(app);
 }
 
-/// Self-contained components need no DndProvider, so `AutoScroll` anchors
-/// the rect-refresh channel itself when it's the outermost participant -
-/// a `SortableList` (and `SortableGrid`) inside joins it, which is what
-/// lets autoscrolled sortables re-measure mid-drag.
+/// No `DndProvider` here: `AutoScroll` is the outermost participant.
 #[test]
 fn autoscroll_anchors_the_refresh_channel_for_sortables() {
     thread_local! {
@@ -2941,11 +2881,8 @@ fn autoscroll_anchors_the_refresh_channel_for_sortables() {
 
 // --- Bridge zones: one box registered in two type-worlds ------------------
 //
-// The documented cross-type pattern (README "Mixing payload types", the
-// gallery's Standup page): zone ids are process-global while registries are
-// per-type, so one element registers the *same* ZoneId in two registries
-// and fans one DOM measurement into both provider-owned geometry records.
-// These tests pin the crate invariants that pattern depends on.
+// Zone ids are process-global and registries per-type, so one element can
+// register the same `ZoneId` in two registries.
 
 #[derive(Clone, Props)]
 struct BridgeProps {
@@ -2998,11 +2935,9 @@ fn BridgeProbe() -> Element {
     let mut reg_b = use_zone_registry::<u32>();
     let id = ZoneId::new(500);
 
-    // The same id resolves in both worlds.
     assert!(reg_a.contains(id) && reg_b.contains(id));
 
-    // The element's mount callback fans one measurement into both worlds;
-    // each registry owns its copy and both hit-test the same box.
+    // The element's mount callback fans one measurement into both worlds.
     let rect = Rect::new(0.0, 0.0, 100.0, 50.0);
     reg_a.set_rect(id, rect);
     reg_b.set_rect(id, rect);
@@ -3026,7 +2961,6 @@ fn BridgeProbe() -> Element {
         Some(id)
     );
 
-    // Keyboard navigation lists the bridge among each world's own zones.
     assert_eq!(
         reg_a.step_zone(None, &DropQuery::new("ticket"), Step::Next),
         Some(id)
@@ -3036,7 +2970,6 @@ fn BridgeProbe() -> Element {
         Some(id)
     );
 
-    // Each drop is delivered through its own typed callback.
     let outcome_a = DropOutcome::new("ship it", id)
         .with_client(p)
         .with_element(p);
@@ -3047,8 +2980,6 @@ fn BridgeProbe() -> Element {
         .with_element(p);
     reg_b.get(id).unwrap().on_drop.call(outcome_b);
 
-    // The registrations are independent: leaving one world doesn't touch
-    // the other.
     reg_a.unregister(use_context::<ZoneRegistration>());
     assert!(!reg_a.contains(id));
     assert!(reg_b.contains(id));
@@ -3069,13 +3000,11 @@ fn bridge_zone_same_id_in_two_registries_stays_typed() {
     );
     dom.rebuild_in_place();
 
-    // One drop per world, each through its own callback - no crossover.
     assert_eq!(*ticket_drops.lock().unwrap(), vec!["ship it"]);
     assert_eq!(*person_drops.lock().unwrap(), vec![7]);
 }
 
-// The packaged form of the same pattern: `BridgeDropZone<A, B>` registers
-// itself in both worlds with per-world acceptance and typed callbacks.
+// `BridgeDropZone<A, B>`: the same pattern as one component.
 
 fn bridge_component_app(props: BridgeProps) -> Element {
     let ticket_drops = props.ticket_drops.clone();
@@ -3115,18 +3044,15 @@ fn BridgeComponentProbe() -> Element {
     let reg_b = use_zone_registry::<u32>();
     let id = ZoneId::new(600);
 
-    // One component, registered in both worlds, label synced to each.
     assert!(reg_a.contains(id) && reg_b.contains(id));
     let rec_a = reg_a.get(id).expect("registered in world A");
     let rec_b = reg_b.get(id).expect("registered in world B");
     assert_eq!(rec_a.label.as_deref(), Some("agenda"));
     assert_eq!(rec_b.label.as_deref(), Some("agenda"));
 
-    // Per-world acceptance: world A filters, world B takes everything.
     assert!(zone_accepts(reg_a, id, "fix the ghost"));
     assert!(!zone_accepts(reg_a, id, "done"));
     assert!(zone_accepts(reg_b, id, 7));
-    // Keyboard navigation honors it too: a rejected payload finds no zone.
     assert_eq!(
         reg_a.step_zone(None, &DropQuery::new("fix the ghost"), Step::Next),
         Some(id)
@@ -3136,7 +3062,6 @@ fn BridgeComponentProbe() -> Element {
         None
     );
 
-    // Each drop is delivered through its own typed callback.
     let p = Point::new(5.0, 5.0);
     rec_a.on_drop.call(
         DropOutcome::new("fix the ghost", id)
@@ -3169,7 +3094,6 @@ fn bridge_drop_zone_component_registers_both_worlds_with_per_world_accepts() {
 
     assert_eq!(*ticket_drops.lock().unwrap(), vec!["fix the ghost"]);
     assert_eq!(*person_drops.lock().unwrap(), vec![7]);
-    // Idle: neither styling hook is present.
     assert!(
         !html.contains("data-active"),
         "idle zone must not be active: {html}"
@@ -3253,9 +3177,7 @@ fn bridge_registry_delivery_follows_live_acceptance_policy() {
     assert_eq!(*observed.lock().unwrap(), vec![false, true]);
 }
 
-// The generated form for N > 2: `bridge_drop_zone!` expands the same recipe
-// to any list of payload worlds - here three - with per-world acceptance
-// and typed callbacks, no `dyn Any` anywhere.
+// `bridge_drop_zone!`: the same pattern for any number of worlds, here three.
 
 dioxus_dnd::bridge_drop_zone!(TriBridgeZone {
     (&'static str, accepts_ticket, on_drop_ticket),
@@ -3309,7 +3231,6 @@ fn TriBridgeProbe() -> Element {
     let mut reg_c = use_zone_registry::<i8>();
     let id = ZoneId::new(700);
 
-    // One component, registered in all three worlds, label synced to each.
     assert!(reg_a.contains(id) && reg_b.contains(id) && reg_c.contains(id));
     for label in [
         reg_a.get(id).unwrap().label.clone(),
@@ -3319,14 +3240,12 @@ fn TriBridgeProbe() -> Element {
         assert_eq!(label.as_deref(), Some("agenda"));
     }
 
-    // Per-world acceptance: the ticket world filters, the others take all.
     let rec_a = reg_a.get(id).unwrap();
     assert!(zone_accepts(reg_a, id, "fix the ghost"));
     assert!(!zone_accepts(reg_a, id, "done"));
     assert!(zone_accepts(reg_c, id, -3i8));
 
-    // The element's mount callback fans one measurement into all three
-    // provider-owned records.
+    // The element's mount callback fans one measurement into all three worlds.
     let rect = Rect::new(0.0, 0.0, 80.0, 40.0);
     reg_a.set_rect(id, rect);
     reg_b.set_rect(id, rect);
@@ -3336,7 +3255,6 @@ fn TriBridgeProbe() -> Element {
     assert_eq!(reg_b.hit_test(p), Some(id));
     assert_eq!(reg_c.hit_test(p), Some(id));
 
-    // Each drop is delivered through its own typed callback.
     rec_a.on_drop.call(
         DropOutcome::new("fix the ghost", id)
             .with_client(p)
@@ -3369,7 +3287,6 @@ fn bridge_drop_zone_macro_registers_three_worlds_with_typed_callbacks() {
     assert_eq!(*TRI_TICKETS.lock().unwrap(), vec!["fix the ghost"]);
     assert_eq!(*TRI_PEOPLE.lock().unwrap(), vec![7]);
     assert_eq!(*TRI_ALERTS.lock().unwrap(), vec![-3]);
-    // Idle: neither styling hook is present.
     assert!(
         !html.contains("data-active"),
         "idle zone must not be active: {html}"
@@ -3549,9 +3466,6 @@ fn public_identity_props_replace_their_keyed_dioxus_instances() {
 
 // --- Headless test driver: dioxus_dnd::test ---------------------------------
 
-/// The full pointer arc through the driver: pick up, hover (with the
-/// data-attributes users style reacting mid-flight), release, handler runs
-/// with the production outcome.
 #[test]
 fn drag_sim_drives_a_full_pointer_arc() {
     static LANDED: Mutex<Vec<(String, Option<ZoneId>)>> = Mutex::new(Vec::new());
@@ -3585,7 +3499,6 @@ fn drag_sim_drives_a_full_pointer_arc() {
     dom.rebuild_in_place();
     let mut sim = drag_sim::<String>();
 
-    // Headless layout: the test owns the geometry.
     sim.place(
         dom.vdom(),
         ZoneId::new(71),
@@ -3626,9 +3539,6 @@ fn drag_sim_drives_a_full_pointer_arc() {
     );
 }
 
-/// Releases mirror the pointer gesture's forgiveness: a rejecting zone
-/// under the pointer doesn't take the drop, a near miss within 48px snaps
-/// to the closest acceptable zone, and a far miss cancels.
 #[test]
 fn drag_sim_release_respects_acceptance_and_snap() {
     static TAKEN: Mutex<Vec<u32>> = Mutex::new(Vec::new());
@@ -3682,8 +3592,6 @@ fn drag_sim_release_respects_acceptance_and_snap() {
     assert_eq!(*TAKEN.lock().unwrap(), vec![5]);
 }
 
-/// Release selection is acceptance-aware before delivery: a rejecting zone
-/// later in registry order cannot mask an accepting overlapping target.
 #[test]
 fn drag_sim_release_falls_through_overlapping_rejector() {
     static TAKEN: Mutex<Vec<ZoneId>> = Mutex::new(Vec::new());
@@ -3723,9 +3631,6 @@ fn drag_sim_release_falls_through_overlapping_rejector() {
     assert_eq!(*TAKEN.lock().unwrap(), vec![ZoneId::new(83)]);
 }
 
-/// The one-line arc, and proof the driver ends in the production drop
-/// path: the receiving zone's closest-edge enrichment and an explicit
-/// copy effect both arrive in the outcome.
 #[test]
 fn simulate_drag_delivers_production_outcomes() {
     static GOT: Mutex<Vec<(u32, Option<Edge>, DropEffect)>> = Mutex::new(Vec::new());
@@ -3756,12 +3661,11 @@ fn simulate_drag_delivers_production_outcomes() {
         Rect::new(0.0, 0.0, 200.0, 50.0),
     );
 
-    // One line, low in the zone: lands with the edge the zone computed.
+    // Low in the zone, so the zone computes the bottom edge.
     let landed =
         dom.with_vdom_mut(|vdom| simulate_drag(vdom, 9u32, None, &[Point::new(100.0, 45.0)]));
     assert_eq!(landed, Some(ZoneId::new(75)));
 
-    // Granular arc with a forced copy effect.
     sim.pick_up(dom.vdom(), 10);
     sim.move_to(dom.vdom(), Point::new(100.0, 5.0));
     assert_eq!(
@@ -3780,9 +3684,6 @@ fn simulate_drag_delivers_production_outcomes() {
 
 // --- Debug overlay: the registry, drawn -------------------------------------
 
-/// The overlay draws one outline per *measured* zone with its label and id,
-/// marks the hovered zone and per-zone acceptance live during a drag, and
-/// counts unmeasured zones in the status chip so absence is visible too.
 #[test]
 fn debug_overlay_draws_measured_zones_with_live_state() {
     fn app() -> Element {
@@ -3831,13 +3732,11 @@ fn debug_overlay_draws_measured_zones_with_live_state() {
     }
 
     let html = run(app);
-    // Hovered, accepting zone: outlined, marked over.
     assert!(
         html.contains(r#"data-debug-zone="61" data-over="true" data-accepts="true""#),
         "zone 61 over + accepting: {html}"
     );
     assert!(html.contains("Inbox #61 - over"), "labeled tag: {html}");
-    // Rejecting zone: outlined, no over, acceptance false.
     assert!(
         html.contains(r#"data-debug-zone="62" data-accepts="false""#),
         "zone 62 rejects: {html}"
@@ -3846,7 +3745,6 @@ fn debug_overlay_draws_measured_zones_with_live_state() {
         html.contains("Archive #62 - rejects"),
         "rejects tag: {html}"
     );
-    // Unmeasured zone draws no outline but is counted.
     assert!(
         !html.contains(r#"data-debug-zone="63""#),
         "no rect, no outline: {html}"
@@ -3857,7 +3755,6 @@ fn debug_overlay_draws_measured_zones_with_live_state() {
     );
 }
 
-/// Idle: no acceptance markers, and the status chip reports the census.
 #[test]
 fn debug_overlay_idle_reports_census() {
     fn app() -> Element {
@@ -3887,10 +3784,6 @@ fn debug_overlay_idle_reports_census() {
 
 // --- Localizable strings: the DndStrings context ---------------------------
 
-/// Components read every phrase from the `DndStrings` context; providing
-/// one whose closures read a locale swaps the whole voice. English stays
-/// the built-in fallback when nothing is provided (pinned by the existing
-/// `reorder_buttons_render_labels_and_edge_disabling` test).
 #[test]
 fn dnd_strings_context_swaps_the_locale() {
     use std::rc::Rc;
@@ -3962,8 +3855,6 @@ fn dnd_strings_context_swaps_the_locale() {
 
 // --- Closest edge: data-edge + DropOutcome::edge ---------------------------
 
-/// Production delivery applies a target's edge policy before both the
-/// monitor receipt and the target callback observe the outcome.
 #[test]
 fn drop_zone_edge_prop_enriches_pointer_outcomes() {
     static RECEIVED: Mutex<Vec<Option<Edge>>> = Mutex::new(Vec::new());
@@ -4013,7 +3904,6 @@ fn drop_zone_edge_prop_enriches_pointer_outcomes() {
     assert_eq!(*RECEIVED.lock().unwrap(), vec![Some(Edge::Bottom), None]);
 }
 
-/// `data-edge` never renders while idle, even with the prop set.
 #[test]
 fn edge_attribute_absent_when_idle() {
     fn app() -> Element {
@@ -4036,9 +3926,6 @@ fn edge_attribute_absent_when_idle() {
 
 // --- Drop-settle: the overlay glides home after a successful drop ---------
 
-/// The settling phase between "drop delivered" and "ghost gone": the payload
-/// stays readable for the ghost's content, but the drag is over for every
-/// zone and draggable.
 #[test]
 fn drop_settle_state_machine() {
     fn app() -> Element {
@@ -4050,8 +3937,6 @@ fn drop_settle_state_machine() {
         );
         dnd.enter(ZoneId::new(2));
 
-        // A settling take hands the payload to the drop handler but keeps
-        // it readable, records the destination, and ends the drag.
         let to = Rect::new(100.0, 100.0, 80.0, 40.0);
         let (p, from) = dnd.take_settling(to).expect("payload present");
         assert_eq!(p, "book");
@@ -4069,26 +3954,22 @@ fn drop_settle_state_machine() {
         assert_eq!(dnd.pointer(), Point::new(50.0, 60.0));
         assert_eq!(dnd.grab(), Point::new(5.0, 5.0));
 
-        // finish_settle resets everything...
         dnd.finish_settle();
         assert_eq!(dnd.payload(), None);
         assert_eq!(dnd.settling(), None);
 
-        // ...and is a guarded no-op otherwise: a late transitionend can't
-        // clobber a drag that started after the glide.
+        // A late transitionend must not clobber a drag that started after the glide.
         dnd.start(DragStart::new("next".to_string(), Point::new(1.0, 1.0)));
         dnd.finish_settle();
         assert!(dnd.dragging());
         assert_eq!(dnd.payload().as_deref(), Some("next"));
 
-        // Starting a new drag mid-settle interrupts the glide.
         dnd.take_settling(to).expect("second drop");
         assert!(dnd.settling().is_some());
         dnd.start(DragStart::new("third".to_string(), Point::new(1.0, 1.0)));
         assert_eq!(dnd.settling(), None);
         assert!(dnd.dragging());
 
-        // With no payload in flight there is nothing to settle.
         dnd.cancel();
         assert!(dnd.take_settling(to).is_none());
 
@@ -4099,9 +3980,6 @@ fn drop_settle_state_machine() {
     run(app);
 }
 
-/// Mid-settle markup: the ghost renders at the release point with the
-/// transition armed, marked for the reduced-motion override, with the
-/// override sheet in the subtree.
 #[test]
 fn settle_overlay_renders_armed_ghost_with_motion_marker() {
     fn app() -> Element {
@@ -4140,8 +4018,6 @@ fn settle_overlay_renders_armed_ghost_with_motion_marker() {
     );
 }
 
-/// Without `settle`, a completed drop unmounts the overlay immediately -
-/// the pre-settle behavior stays the default.
 #[test]
 fn overlay_without_settle_vanishes_on_drop() {
     fn app() -> Element {
@@ -4171,9 +4047,6 @@ fn overlay_without_settle_vanishes_on_drop() {
     );
 }
 
-/// `match_source: true` dresses the ghost in the grabbed element's measured
-/// rect (border-box), and stays content-sized while the measurement is
-/// still pending.
 #[test]
 fn overlay_match_source_sizes_ghost_to_the_measured_rect() {
     fn app() -> Element {
@@ -4208,9 +4081,7 @@ fn overlay_match_source_sizes_ghost_to_the_measured_rect() {
     );
 }
 
-/// Without a measured rect (measurement pending, or a custom source that
-/// never set one), a `match_source` ghost renders nothing - showing it
-/// content-sized would pop to the matched size a frame later.
+/// A content-sized ghost would pop to the matched size a frame later.
 #[test]
 fn overlay_match_source_without_rect_renders_nothing() {
     fn app() -> Element {
@@ -4239,10 +4110,6 @@ fn overlay_match_source_without_rect_renders_nothing() {
     );
 }
 
-/// While a drop settles, a `SettleSlot` marked active holds its space
-/// invisibly (no second copy beside the gliding ghost) and reveals once the
-/// settle finishes; `retarget_settle` re-aims the stored rect for the
-/// overlay to pick up. Inactive slots and idle providers are untouched.
 #[test]
 fn settle_slot_hides_while_settling_and_retargets() {
     fn app() -> Element {
@@ -4290,9 +4157,6 @@ fn settle_slot_hides_while_settling_and_retargets() {
     );
 }
 
-/// Keyboard-drop focus continuity: the drop records the payload as a
-/// refocus request; the matching mount claims it exactly once, a foreign
-/// payload never does, and a new drag clears any unclaimed request.
 #[test]
 fn refocus_request_is_claimed_once_by_the_matching_payload() {
     fn app() -> Element {
@@ -4308,13 +4172,10 @@ fn refocus_request_is_claimed_once_by_the_matching_payload() {
         let mut dnd = use_dnd::<u32>();
         use_hook(move || {
             dnd.request_refocus(7);
-            // A foreign payload doesn't claim (or consume) the request.
             assert!(!dnd.claim_refocus(&9));
-            // The landing element does - exactly once.
             assert!(dnd.claim_refocus(&7));
             assert!(!dnd.claim_refocus(&7));
 
-            // An unclaimed request dies with the next drag.
             dnd.request_refocus(7);
             dnd.start(DragStart::new(8, Point::default()));
             assert!(!dnd.claim_refocus(&7));
@@ -4326,8 +4187,7 @@ fn refocus_request_is_claimed_once_by_the_matching_payload() {
     let _ = run(app);
 }
 
-/// `retarget_settle` outside a settle is a no-op, so a stale landing
-/// element can never plant a rect into a fresh drag.
+/// A stale landing element must never plant a rect into a fresh drag.
 #[test]
 fn retarget_settle_is_inert_when_not_settling() {
     fn app() -> Element {
@@ -4351,9 +4211,7 @@ fn retarget_settle_is_inert_when_not_settling() {
     let _ = run(app);
 }
 
-/// A keyboard drag has no meaningful pointer, so the overlay renders
-/// nothing (it used to pin the ghost to the viewport corner). Zones
-/// highlight and the LiveRegion narrates instead.
+/// A keyboard drag has no pointer to anchor the ghost to.
 #[test]
 fn overlay_skips_keyboard_drags() {
     fn app() -> Element {
@@ -4416,7 +4274,7 @@ fn grid_merges_user_style_after_layout_default() {
     );
 }
 
-// --- Core review regression tests -----------------------------------------
+// --- Regressions ---------------------------------------------------------
 
 #[test]
 fn session_id_is_in_the_prelude_and_window_types_import_from_core() {
@@ -4444,7 +4302,6 @@ fn settling_blocks_double_consume_and_mints_monotonic_generations() {
         assert_eq!(from, Some(ZoneId::new(1)));
         let gen1 = dnd.settle_generation().expect("generation minted");
 
-        // Double-consume attempts during settle must fail and leave settle intact.
         assert!(
             dnd.take().is_none(),
             "take() during settle must return None"
@@ -4460,13 +4317,11 @@ fn settling_blocks_double_consume_and_mints_monotonic_generations() {
             "snapshot() must be None while settling"
         );
 
-        // Start a second drag and settle it: generation strictly increases.
         dnd.start(DragStart::new("item-2".to_string(), Point::new(30.0, 30.0)));
         assert!(dnd.take_settling(to_b).is_some());
         let gen2 = dnd.settle_generation().expect("second generation minted");
         assert!(gen2 > gen1, "generations must be strictly increasing");
 
-        // Stale generation cannot finish the newer settle.
         assert!(!dnd.finish_settle_generation(gen1));
         assert_eq!(dnd.settling(), Some(to_b));
         assert!(dnd.finish_settle_generation(gen2));
@@ -4509,7 +4364,6 @@ fn settling_and_idle_suppress_late_hover_pointer_dupes_and_preserve_refocus() {
             events_for_monitor.borrow_mut().push(tag);
         });
         use_hook(move || {
-            // Idle enter/leave are no-ops and idle cancel preserves refocus.
             dnd.request_refocus("keep-me".to_string());
             dnd.enter(ZoneId::new(1));
             assert_eq!(dnd.over(), None);
@@ -4519,13 +4373,11 @@ fn settling_and_idle_suppress_late_hover_pointer_dupes_and_preserve_refocus() {
                 "idle cancel must not wipe pending refocus"
             );
 
-            // Start drag, verify duplicate update_pointer does not emit twice.
             dnd.start(DragStart::new("card".to_string(), Point::new(10.0, 10.0)));
             dnd.update_pointer(Point::new(10.0, 10.0));
             dnd.update_pointer(Point::new(25.0, 25.0));
             dnd.update_pointer(Point::new(25.0, 25.0));
 
-            // Enter settle: late pointer moves and enter/leave emit nothing.
             assert!(dnd.take_settling(Rect::new(0.0, 0.0, 50.0, 50.0)).is_some());
             dnd.update_pointer(Point::new(99.0, 99.0));
             dnd.enter(ZoneId::new(2));
@@ -4588,9 +4440,8 @@ fn deliver_drop_rejects_second_delivery_during_settle_and_reentrant_replacement(
                 accepts: move |query: DropQuery<String>| {
                     let count = calls.get() + 1;
                     calls.set(count);
-                    // Call #1 is `resolve_drag_target`; call #2 is `negotiate_zone`
-                    // inside `deliver_drop`. Replace the drag on call #2 so we
-                    // directly test `deliver_drop`'s post-negotiation identity check.
+                    // Call 1 is `release_target`, call 2 is `deliver_drop`'s
+                    // `negotiate_zone`: replacing on call 2 hits its identity check.
                     if replace && query.payload == "first" && count == 2 {
                         dnd.start(DragStart::new("replacement".to_string(), Point::new(5.0, 5.0)));
                     }
@@ -4658,8 +4509,8 @@ fn deliver_drop_rejects_second_delivery_during_settle_and_reentrant_replacement(
         Rect::new(0.0, 0.0, 100.0, 100.0),
     );
     sim.pick_up(dom.vdom(), "first".to_string());
-    // Release directly at (0, 0) (inside ZoneId::new(1)) without calling `move_to`,
-    // so call #1 is resolve_drag_target and call #2 is deliver_drop's negotiate_zone.
+    // Release at (0, 0), inside zone 1, with no `move_to`, so accepts call 1 is
+    // `release_target` and call 2 is `negotiate_zone`.
     assert_eq!(
         sim.release(dom.vdom()),
         None,
@@ -4717,7 +4568,7 @@ fn draggable_activation_prop_updates_reactively_and_roledescription_is_surface_o
         "DragHandle must include WebKit callout/selection guards: {surface_html}"
     );
 
-    // Flip to Handle without remounting DraggableInstance: must update immediately.
+    // Flip to Handle without remounting `DraggableInstance`.
     mode.set(1);
     dom.mark_dirty(ScopeId::APP);
     dom.render_immediate(&mut dioxus::core::NoOpMutations);
@@ -4729,7 +4580,7 @@ fn draggable_activation_prop_updates_reactively_and_roledescription_is_surface_o
         "Handle mode must not emit aria-roledescription without a role: {handle_html}"
     );
 
-    // Flip to Manual: stays out of tab order with no role/roledescription.
+    // Flip to Manual.
     mode.set(2);
     dom.mark_dirty(ScopeId::APP);
     dom.render_immediate(&mut dioxus::core::NoOpMutations);
@@ -5134,7 +4985,6 @@ fn rect_refresh_does_not_clobber_keyboard_hover_and_bridge_skips_accepts_while_s
                 Some(ZoneId::new(2)),
                 "rect refresh during keyboard drag must not clobber keyboard hover"
             );
-            // Transition to settling: bridge zone must not invoke accepts while settling.
             let _ = dnd.take_settling(Rect::new(200.0, 0.0, 100.0, 100.0));
         });
         let calls = bridge_accepts_calls.clone();
@@ -5268,7 +5118,7 @@ fn keyboard_drag_cancels_on_focusout() {
     let drag = *ids.by_id.get("kb-focus-drag").expect("drag id");
     let dnd = dnd_slot.get().expect("dnd");
 
-    // Keydown without focus on the Draggable (e.g., from a nested input) must not start a drag.
+    // A keydown without focus on the Draggable, e.g. bubbled from a nested input.
     dispatch_key(&mut dom, drag, Key::Enter);
     dom.render_immediate(&mut ids);
     assert!(!dom.in_runtime(|| dnd.dragging()));
@@ -5278,7 +5128,6 @@ fn keyboard_drag_cancels_on_focusout() {
     dom.render_immediate(&mut ids);
     assert!(dom.in_runtime(|| dnd.dragging() && dnd.mode() == DragMode::Keyboard));
 
-    // Focus moving away mid-keyboard-drag cancels cleanly instead of stranding.
     dispatch_focusout(&mut dom, drag);
     dom.render_immediate(&mut ids);
     assert!(!dom.in_runtime(|| dnd.dragging()));
@@ -5341,7 +5190,6 @@ fn reorder_buttons_inside_draggable_stop_keydown_activation() {
     let outer = *ids.by_id.get("outer-drag").expect("outer-drag id");
     let dnd = dnd_slot.get().expect("dnd");
 
-    // Enter and Space on ReorderButtons must stop propagation before Draggable.
     dispatch_key(&mut dom, wrap, Key::Enter);
     dispatch_key(&mut dom, wrap, Key::Character(" ".into()));
     dom.render_immediate(&mut ids);
@@ -5350,7 +5198,7 @@ fn reorder_buttons_inside_draggable_stop_keydown_activation() {
         "Enter/Space on ReorderButtons must not start a drag on the enclosing Draggable"
     );
 
-    // Sanity check: pressing Enter directly on the focused Draggable still starts a drag.
+    // Control: Enter on the focused Draggable itself still starts a drag.
     dispatch_focus(&mut dom, outer);
     dispatch_key(&mut dom, outer, Key::Enter);
     dom.render_immediate(&mut ids);
@@ -5504,7 +5352,7 @@ fn flip_item_captures_initial_mount_baseline_and_animates_first_epoch() {
 
     let rect = std::rc::Rc::new(Cell::new(Rect::new(0.0, 10.0, 100.0, 40.0)));
     let reads = std::rc::Rc::new(Cell::new(0usize));
-    // Mount fires: must capture initial baseline rect (y = 10) into `prev`.
+    // The mount captures the baseline rect (y = 10).
     dispatch_mounted(
         &mut dom,
         row_id,
@@ -5517,7 +5365,7 @@ fn flip_item_captures_initial_mount_baseline_and_animates_first_epoch() {
         "onmounted must measure initial baseline rect so the first reorder animates"
     );
 
-    // Move item to y = 90 and bump epoch for the VERY FIRST time.
+    // Move the item to y = 90 and bump the epoch for the first time.
     rect.set(Rect::new(0.0, 90.0, 100.0, 40.0));
     epoch.set(1);
     dom.mark_dirty(ScopeId::APP);
@@ -5722,13 +5570,11 @@ fn nested_draggables_do_not_double_fire_keyboard_pickup_or_drop() {
     let inner = *ids.by_id.get("inner-item").expect("inner-item id");
     let dnd = dnd_slot.get().expect("dnd");
 
-    // Pick up inner via Enter -> must NOT pick up outer.
     dispatch_focus(&mut dom, inner);
     dispatch_key(&mut dom, inner, Key::Enter);
     dom.render_immediate(&mut ids);
     assert!(dom.in_runtime(|| dnd.dragging() && dnd.drag_id() == Some(DragId::new(2))));
 
-    // Drop inner via Enter -> must drop inner and stay idle (NOT immediately pick up outer).
     dispatch_key(&mut dom, inner, Key::Enter);
     dom.render_immediate(&mut ids);
     assert_eq!(drops.borrow().as_slice(), &["inner".to_string()]);
@@ -7054,8 +6900,6 @@ fn cross_group_grid_swap_emits_drop_placement_on_and_swaps_in_place() {
         "item 1 swapped into RIGHT: {html}"
     );
 }
-
-// --- Reentrant replacement drag fencing in `update_drag_hover` --------------
 
 #[test]
 fn update_drag_hover_fences_reentrant_replacement_drag() {

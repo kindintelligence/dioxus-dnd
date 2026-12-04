@@ -11,8 +11,6 @@ use dioxus_dnd::test::{drag_sim, DragSimProbe};
 
 use super::harness::*;
 
-// --- FirstMatch prefers strategy-2 exact hit over strategy-1 recovery ------
-
 #[test]
 fn first_match_with_default_recovery_radius_prefers_strategy_two_exact_hit_over_strategy_one_recovery(
 ) {
@@ -110,8 +108,6 @@ fn first_match_with_default_recovery_radius_prefers_strategy_two_exact_hit_over_
     assert_eq!(dropped_to.get(), Some(ZoneId::new(2)));
 }
 
-// --- FirstMatch([PointerWithin, ClosestCorners]) recovery routing -----------
-
 #[test]
 fn first_match_pointer_within_closest_corners_uses_closest_corners_in_recovery() {
     const ZONE_A: ZoneId = ZoneId::new(1);
@@ -194,8 +190,6 @@ fn first_match_pointer_within_closest_corners_uses_closest_corners_in_recovery()
         failures.join("\n")
     );
 }
-
-// --- Priority prop on TreeNodeTarget, SortableGroup, SortableCollection -----
 
 #[test]
 fn priority_prop_works_on_tree_node_target_sortable_group_and_sortable_collection() {
@@ -396,8 +390,6 @@ fn priority_prop_works_on_tree_node_target_sortable_group_and_sortable_collectio
         assert_eq!(recorded[0].target, DropPlacement::Append);
     }
 }
-
-// --- Collision `priority`, `CollisionDetector::FirstMatch`, `data-rejected` --
 
 #[derive(Debug, Clone, PartialEq)]
 struct PriorityPayload(u8);

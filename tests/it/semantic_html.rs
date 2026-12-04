@@ -1,6 +1,5 @@
 //! Semantic tags (`as_tag`, `item_tag`) and the headless attribute hooks
-//! emit valid HTML and keep native roles: no stray `<div>` or `<style>`
-//! inside tables and lists.
+//! emit valid HTML and keep native roles.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -12,8 +11,6 @@ use dioxus_dnd::prelude::*;
 use dioxus_dnd::test::{drag_sim, simulate_sort, DragSimProbe, SortSimProbe};
 
 use super::harness::*;
-
-// --- HoldTimer inside <tr Draggable / SortableItem> emits valid HTML ------
 
 #[test]
 fn hold_timer_inside_tr_draggable_and_sortable_item_emits_no_div_or_bare_style() {
@@ -99,8 +96,6 @@ fn hold_timer_inside_tr_draggable_and_sortable_item_emits_no_div_or_bare_style()
     assert_no_direct_div_or_style_outside_cells(sort_tr, "SortableItem(Tr) HoldTimer");
 }
 
-// --- SortableList/Grid(Tbody) inside <table> emits no bare div/style ------
-
 #[test]
 fn sortable_list_and_grid_tbody_inside_table_emit_no_div_or_style_direct_children_of_table() {
     fn list_table_app() -> Element {
@@ -146,8 +141,6 @@ fn sortable_list_and_grid_tbody_inside_table_emit_no_div_or_style_direct_childre
     let grid_table = element_slice_for(&grid_html, "table", r#"data-test-table="grid""#);
     assert_no_direct_div_or_style_outside_cells(grid_table, "SortableGrid(Tbody) inside <table>");
 }
-
-// --- Draggable & SortableItem on Tr/Li do not clobber native role ---------
 
 #[test]
 fn draggable_and_sortable_item_on_tr_and_li_do_not_clobber_native_role_with_button() {
@@ -241,8 +234,6 @@ fn draggable_and_sortable_item_on_tr_and_li_do_not_clobber_native_role_with_butt
         "caller-supplied role=\"option\" on SortableItem must be preserved: {sort_opt}"
     );
 }
-
-// --- FlipItem(Td) outside DndProvider and landmark Draggable roles ----------
 
 #[test]
 fn flip_item_td_outside_provider_and_landmark_draggable_roles() {
@@ -348,8 +339,6 @@ fn flip_item_td_outside_provider_and_landmark_draggable_roles() {
     );
 }
 
-// --- Semantic `as_tag` parity on OS-boundary and AutoScroll -----------------
-
 #[test]
 fn os_boundary_and_autoscroll_components_support_as_tag() {
     fn base_app() -> Element {
@@ -435,8 +424,6 @@ fn os_boundary_and_autoscroll_components_support_as_tag() {
         assert!(serde_html.contains(">typed-drag</li>"), "{serde_html}");
     }
 }
-
-// --- DraggableAttrs::merge_with_drop_zone on <tr> ---------------------------
 
 #[test]
 fn draggable_attrs_merge_with_drop_zone_composes_sorted_tr_attrs() {
@@ -610,8 +597,6 @@ fn draggable_attrs_merge_with_drop_zone_composes_sorted_tr_attrs() {
     assert_eq!(outcomes[0].to, TR_ZONE);
 }
 
-// --- Headless hook public composition helpers -------------------------------
-
 #[test]
 fn headless_hooks_public_composition_helpers_merge_style_tabindex_onmounted_and_tr_aux() {
     #[derive(Clone, Props)]
@@ -765,8 +750,6 @@ fn headless_hooks_public_composition_helpers_merge_style_tabindex_onmounted_and_
     assert_eq!(outcomes[0].to, tr_zone);
 }
 
-// --- FlipItem and SelectableDraggable `as_tag` ------------------------------
-
 #[test]
 fn flip_item_and_selectable_draggable_support_as_tag() {
     fn app() -> Element {
@@ -820,8 +803,6 @@ fn flip_item_and_selectable_draggable_support_as_tag() {
         "SelectableDraggable must render directly as <li> inside <ul>: {html}"
     );
 }
-
-// --- Semantic HTML (`ElementTag`) & Headless Attribute Hooks ----------------
 
 #[test]
 fn semantic_table_sortable_group_tbody_and_item_tr_have_zero_div_wrappers() {

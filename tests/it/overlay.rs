@@ -11,8 +11,6 @@ use dioxus_dnd::test::{drag_sim, DragSimProbe};
 
 use super::harness::*;
 
-// --- Overlay modifiers: HiDPI viewport clamps in CSS px -------------------
-
 #[test]
 fn overlay_modifiers_hidpi_viewport_clamps_in_css_px() {
     #[derive(Clone, Props)]
@@ -79,8 +77,6 @@ fn overlay_modifiers_hidpi_viewport_clamps_in_css_px() {
         "expected top: 550px (600 - 50 CSS px), got tag: {tag}"
     );
 }
-
-// --- Overlay modifiers: cross-DPI element uses scaled dimensions ----------
 
 #[test]
 fn overlay_modifiers_cross_dpi_element_uses_scaled_dimensions() {
@@ -175,8 +171,6 @@ fn overlay_modifiers_cross_dpi_element_uses_scaled_dimensions() {
         "expected top: 300px (400 - 100 scaled height), got tag: {tag_b}"
     );
 }
-
-// --- Overlay modifiers: foreign window does not bleed origin/container -----
 
 #[test]
 fn overlay_modifiers_foreign_window_does_not_bleed_origin_or_same_zone_id_container() {
@@ -291,8 +285,6 @@ fn overlay_modifiers_foreign_window_does_not_bleed_origin_or_same_zone_id_contai
     );
 }
 
-// --- Overlay modifiers: KeepInside does not jump on settle unmount --------
-
 #[test]
 fn overlay_modifiers_keep_inside_does_not_jump_on_settle_when_source_zone_unmounts() {
     #[derive(Clone, Props)]
@@ -397,8 +389,6 @@ fn overlay_modifiers_keep_inside_does_not_jump_on_settle_when_source_zone_unmoun
     );
 }
 
-// --- Overlay modifiers: single-window desktop uses WindowGeometry ---------
-
 #[test]
 fn overlay_modifiers_single_window_desktop_uses_window_geometry_context() {
     #[derive(Clone, Props)]
@@ -469,8 +459,6 @@ fn overlay_modifiers_single_window_desktop_uses_window_geometry_context() {
     );
 }
 
-// --- RestrictToAxis ignores non-finite origin -----------------------------
-
 #[test]
 fn restrict_to_axis_ignores_non_finite_origin() {
     let ctx = ModifierCtx::new().with_origin(Point::new(f64::NAN, f64::INFINITY));
@@ -490,8 +478,6 @@ fn restrict_to_axis_ignores_non_finite_origin() {
     );
     assert_eq!(vert, Point::new(0.0, 25.0));
 }
-
-// --- Overlay render_snapshot handles same-tick & replacement settle -------
 
 #[test]
 fn overlay_render_snapshot_handles_same_tick_settle_and_replacement_settle() {
@@ -575,8 +561,6 @@ fn overlay_render_snapshot_handles_same_tick_settle_and_replacement_settle() {
         "Part B: stale `snap-10` must not render during drag 2's settle: {html_b}"
     );
 }
-
-// --- DragOverlay render / render_snapshot / modifiers + DndProvider on_event -
 
 #[derive(Debug, Clone, PartialEq)]
 struct OverlayCard(u32);

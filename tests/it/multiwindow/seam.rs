@@ -1,16 +1,5 @@
-//! Multi-window seam probe: two headless `VirtualDom`s on one
-//! thread stand in for two dioxus-desktop windows (which is exactly what
-//! they are - desktop polls every window's vdom on the main thread).
-//! Verifies the two load-bearing assumptions of the shared-world design:
-//!
-//! 1. A `Signal` created in window A's runtime, handed to window B via
-//!    `with_root_context`, re-renders B when A writes it.
-//! 2. A `Callback` created in window B can be invoked from window A's
-//!    runtime context, and its signal writes still re-render B.
-//!
-//! What this cannot cover: the desktop waker actually waking a parked
-//! window (verified by source reading of dioxus-desktop's tao proxy), and
-//! anything webview/OS-level. Those stay in the display-session probe.
+//! Two headless `VirtualDom`s on one thread stand in for two dioxus-desktop
+//! windows: desktop polls every window's vdom on the main thread.
 
 use std::cell::RefCell;
 
@@ -63,7 +52,6 @@ fn signal_written_in_window_a_rerenders_window_b() {
         "window B did not observe window A's signal write"
     );
 
-    // And A itself still re-renders too.
     dom_a.render_immediate(&mut NoOpMutations);
     assert!(dioxus_ssr::render(dom_a.vdom()).contains("a:42"));
 }
@@ -91,8 +79,7 @@ fn callback_made_in_window_b_fires_from_window_a() {
         .with(|s| *s.borrow())
         .expect("window B parked its callback");
 
-    // Deliver a "drop" from inside window A's runtime, the way a shared
-    // registry would invoke the target zone's on_drop.
+    // The way a shared registry invokes the target zone's on_drop.
     dom_a.in_runtime(|| cb.call(7));
 
     dom_b.render_immediate(&mut NoOpMutations);
