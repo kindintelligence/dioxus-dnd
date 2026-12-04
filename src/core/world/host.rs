@@ -42,7 +42,7 @@ impl<T: Clone + 'static> DndWorld<T> {
         if !ctx.dragging_peek() {
             return false;
         }
-        if !matches!(self.active_phase(), Some(WorldPhase::Dragging { .. })) {
+        if !matches!(self.active_phase(), Some(WorldPhase::Dragging(_))) {
             return false;
         }
         if try_peek_copy(self.modifiers).unwrap_or_else(Modifiers::empty) == modifiers {
@@ -247,19 +247,10 @@ impl<T: Clone + 'static> DndWorld<T> {
     /// Origin window of the active drag or settle, if any (subscribing read).
     #[must_use]
     pub fn origin_window(&self) -> Option<WindowKey> {
-        if !self.ctx.dragging() && self.ctx.settle_generation().is_none() {
-            return None;
-        }
-        self.active
-            .try_read()
-            .ok()
-            .and_then(|phase| (*phase).map(WorldPhase::origin))
+        self.active_phase_read().map(WorldPhase::origin)
     }
 
     pub(crate) fn origin_window_peek(&self) -> Option<WindowKey> {
-        if !self.ctx.dragging_peek() && !self.ctx.settling_peek() {
-            return None;
-        }
         self.active_phase().map(WorldPhase::origin)
     }
 }

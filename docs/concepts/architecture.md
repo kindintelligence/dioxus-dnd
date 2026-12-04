@@ -12,9 +12,12 @@ over 10,000 virtualized rows) and [Standup](https://kindintelligence.github.io/d
 ## The mental model
 
 - **State store (`DndContext<T>` via `use_dnd`):** A `Copy` handle over `Store<DragState<T>>` plus a
-  private sidecar for identity, sessions, live effect, and terminal phase. Payloads travel as plain
-  `Clone` Rust values. Per-field lenses keep updates granular: `dnd.over()` reruns only on hover
-  changes, while `dnd.pointer()` reruns per pointer move (for overlays).
+  private sidecar for sessions, live effect, and rejection. The drag phase (idle, dragging,
+  settling, with the identity tokens minted for it) is one private field of that store: every
+  handle over the store, and a multi-window `DndWorld`, reads it rather than keeping a copy, and
+  only `DndContext` methods move it. Payloads travel as plain `Clone` Rust values. Per-field lenses
+  keep updates granular: `dnd.over()` reruns only on hover changes, while `dnd.pointer()` reruns
+  per pointer move (for overlays).
 - **Zone registry (`ZoneRegistry<T>` via `use_zone_registry`):** Tracks mounted drop zones only,
   unmounting them on drop so virtualized lists stay small. Powers pointer hit-testing
   (`resolve_hover`, `resolve`, raw `hit_test`) and spatial keyboard navigation (`step_zone_query`,

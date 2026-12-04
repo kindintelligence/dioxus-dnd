@@ -10,7 +10,7 @@ use crate::core::types::{DropEffect, GlobalPoint, Point, ScaleFactor, ZoneId};
 use crate::core::DropQuery;
 
 use super::geometry::{WindowGeometry, WindowKey};
-use super::state::{set_if_changed, try_peek_copy, DndWorld, WindowRecord, ZoneLocation};
+use super::state::{set_if_changed, DndWorld, WindowRecord, ZoneLocation};
 
 /// Wrapped `Option` so isolated nested providers shadow an ancestor's world
 /// membership instead of inheriting it via `try_use_context`.
@@ -205,8 +205,9 @@ impl<T: Clone + 'static> JoinedWindow<T> {
     }
 
     pub(crate) fn local_pointer_peek(&self) -> Option<Point> {
-        if let Some(local) = try_peek_copy(self.world.global_pointer)
-            .flatten()
+        if let Some(local) = self
+            .world
+            .global_pointer_peek()
             .and_then(|global| self.geometry.to_client(global))
         {
             return Some(local);
@@ -237,7 +238,7 @@ impl<T: Clone + 'static> JoinedWindow<T> {
                 {
                     return presenter == self.key;
                 }
-                match self.world.active.try_read().ok().and_then(|phase| *phase) {
+                match self.world.active_phase_read() {
                     Some(phase) => phase.origin() == self.key,
                     None => true,
                 }

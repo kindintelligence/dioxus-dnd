@@ -479,6 +479,9 @@ fn VirtualSlice(first: usize, last: usize, total: usize, mut scroll_top: Signal<
 
 | Old API | New Replacement | Notes |
 |---|---|---|
+| `DndContext::from_parts` with direct `payload`/`settle` store writes as transitions | `start` / `take` / `take_settling` / `finish_settle` / `cancel` | The phase lives in the store; a store already holding a drag starts in that phase. |
+| `DndWorld::begin_from` before a drag starts | `world.context().start(..)` first, then `begin_from` | `begin_from` anchors the drag in flight and is a no-op without one. |
+| `DndWorld::drag_session()` reporting a retired session | `None` once a replacement drag retired it | Only matters if you read a retired session. |
 | `test::rerender`, `simulate_drag`, `SortSim::sort` / `sort_at`, `simulate_sort` passing over a render panic | They fail on a component that panicked or errored while rendering (`test::assert_rendered_cleanly`) | Dioxus catches render panics, so an `assert!` inside a component never failed a test before. |
 
 ## Breaking Changes & Replacements (3.x / 4.0.0-alpha.1 -> 4.0)

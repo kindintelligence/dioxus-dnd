@@ -112,7 +112,7 @@ pub fn use_dnd_provider<T: Clone + 'static>() -> DndContext<T> {
     });
     let ctx = use_context_provider(move || match membership {
         Some(j) => j.world.context(),
-        None => DndContext::managed(state, announcement),
+        None => DndContext::from_parts(state, announcement),
     });
 
     use_rect_refresh_provider();

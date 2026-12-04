@@ -75,7 +75,7 @@ Drive and helper methods:
 | `request_refocus(payload)` / `claim_refocus(&payload)` | Schedules or consumes (`T: PartialEq`, first claimant wins) post-keyboard-drop focus restoration. |
 | `announce(msg)` | Pushes text to `LiveRegion`. |
 | `snapshot()` | Returns `DragSnapshot<T>` with identity, session, target, geometry, and input metadata. |
-| `from_parts(state, announcement)` | Wraps caller-owned store and announcement signal (store stays authoritative). Prefer `use_dnd_provider`. |
+| `from_parts(state, announcement)` | Wraps a caller-owned store and announcement signal. Handles over one store share its drag phase; a store already holding a `payload` (or `settle`) starts dragging (or settling). Transition through these methods: writing `payload`/`settle` directly is not a transition. Prefer `use_dnd_provider`. |
 
 `Draggable` drags are session-tracked (`DragSessionId`) so `on_drag_end` fires once even if the
 source unmounts mid-drop.

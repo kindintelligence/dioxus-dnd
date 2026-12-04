@@ -12,10 +12,11 @@ use crate::core::hooks::SettleFlag;
 use crate::core::model::DndScope;
 use crate::core::monitor::CancelReason;
 use crate::core::registry::ZoneRegistry;
+use crate::core::session::DragCompletion;
 use crate::core::state::{DndContext, DragState};
 use crate::core::types::{GlobalPoint, Point, ZoneId};
 
-use super::drag::WorldPhase;
+use super::drag::{WorldAnchor, WorldPhase};
 use super::geometry::{WindowGeometry, WindowKey};
 use super::settle::SettleClaim;
 
@@ -114,9 +115,9 @@ impl<T: Clone + 'static> fmt::Debug for WindowRecord<T> {
 pub struct DndWorld<T: Clone + 'static> {
     pub(super) ctx: DndContext<T>,
     windows: Signal<Vec<WindowRecord<T>>>,
-    /// Origin anchor and lifecycle phase for the active world drag or settle;
-    /// `ctx.pointer()` is always in the origin window's client CSS px.
-    pub(super) active: Signal<Option<WorldPhase>>,
+    /// Where the world's drag was picked up; `ctx.pointer()` is always in
+    /// that origin window's client CSS px. Its phase is derived from `ctx`.
+    pub(super) active: Signal<Option<WorldAnchor>>,
     /// Active drag modifiers; kept separate from `active` so modifier changes
     /// do not invalidate drag-generation subscribers such as desktop pollers.
     pub(super) modifiers: Signal<Modifiers>,
@@ -173,7 +174,10 @@ impl<T: Clone + 'static> DndWorld<T> {
     pub fn new() -> Self {
         let scope = DndScope::new();
         let world = scope.with(|| Self {
-            ctx: DndContext::managed(Store::new(DragState::default()), Signal::new(String::new())),
+            ctx: DndContext::from_parts(
+                Store::new(DragState::default()),
+                Signal::new(String::new()),
+            ),
             windows: Signal::new(Vec::new()),
             active: Signal::new(None),
             modifiers: Signal::new(Modifiers::empty()),
@@ -303,25 +307,6 @@ impl<T: Clone + 'static> DndWorld<T> {
         }
     }
 
-    /// Resolve settle ownership when `leaving` unmounts. Returns `true` if a
-    /// surviving presenter window still owns the in-flight settle.
-    fn reconcile_settle_on_leave(&self, leaving: WindowKey) -> bool {
-        match self.settle_presenter() {
-            Some(presenter) if presenter != leaving && self.record(presenter).is_some() => true,
-            Some(presenter) if presenter == leaving => {
-                let _ = self.finish_settle_from(leaving);
-                false
-            }
-            _ => {
-                // Claimless or presenter already gone: no surviving window can finish it.
-                let mut ctx = self.ctx;
-                ctx.finish_settle();
-                self.clear_world_state();
-                false
-            }
-        }
-    }
-
     /// Unregister a closing window, aborting any drag that originated there.
     pub(crate) fn leave(&self, key: WindowKey) {
         // Runs in a destructor: while unwinding (where any panic aborts) the
@@ -332,126 +317,106 @@ impl<T: Clone + 'static> DndWorld<T> {
         {
             return;
         }
+        let mut windows = self.windows;
+        if let Some(mut list) = windows.try_write().while_alive() {
+            list.retain(|w| w.key != key);
+        }
+        self.forget_window_targets(key);
         let mut ctx = self.ctx;
-        {
-            let mut windows = self.windows;
-            if let Ok(mut list) = windows.try_write() {
-                list.retain(|w| w.key != key);
-            };
-        }
-        let remaining_rejected: Option<Vec<ZoneId>> = self
-            .rejected_locations
-            .try_peek()
-            .ok()
-            .filter(|locs| locs.iter().any(|loc| loc.window == key))
-            .map(|locs| {
-                let mut remaining: Vec<ZoneId> = locs
-                    .iter()
-                    .filter(|loc| loc.window != key)
-                    .map(|loc| loc.zone)
-                    .collect();
-                remaining.sort_unstable();
-                remaining.dedup();
-                remaining
-            });
-        if let Some(remaining_zones) = remaining_rejected {
-            let mut sig = self.rejected_locations;
-            if let Ok(mut locs) = sig.try_write() {
-                locs.retain(|loc| loc.window != key);
-            }
-            ctx.set_rejected_over(remaining_zones);
-        }
-        // Fall back to reachability when a keyboard/custom path set unqualified hover.
-        let qualified_over = try_peek_copy(self.over_location).flatten();
-        if qualified_over.is_some_and(|over| over.window == key) {
-            // Clear before `ctx.leave` so monitors see consistent state and
-            // cannot have synchronous re-entry clobbered.
-            clear_if_some(self.over_location);
-            if let Some(over) = ctx.over_peek() {
-                ctx.leave(over);
-            }
-        } else if qualified_over.is_none() {
-            // Check remaining windows: child zones drop and unregister before their provider leaves.
-            if let Some(over) = ctx.over_peek() {
-                let reachable = self
-                    .windows
-                    .try_peek()
-                    .ok()
-                    .is_some_and(|ws| ws.iter().any(|w| w.registry.contains(over)));
-                if !reachable {
-                    ctx.leave(over);
-                }
-            }
+        if let Some(abandoned) = ctx.abandon_release_into(key) {
+            self.finish_active(
+                abandoned.session,
+                DragCompletion::Cancelled(CancelReason::NoTarget),
+            );
         }
         match self.active_phase() {
-            Some(WorldPhase::Dragging {
-                origin,
-                generation,
-                session,
-                origin_scale,
-                ..
-            }) if origin == key => {
-                if ctx.dragging_peek() {
-                    match session {
-                        Some(session) if ctx.is_session(session) => {
-                            // Abandon without calling source cleanup after child teardown.
-                            ctx.abandon_session(session, CancelReason::SourceUnmounted);
-                        }
-                        // Untracked replacement: cancel without consuming an unrelated committed session.
-                        _ => ctx.cancel_with_reason(CancelReason::SourceUnmounted),
-                    }
-                    // Preserve world state if a cancel monitor synchronously started a replacement drag.
-                    if !ctx.dragging_peek()
-                        && matches!(
-                            self.active_phase(),
-                            Some(WorldPhase::Dragging { generation: current, .. }) if current == generation
-                        )
-                    {
-                        self.clear_world_state();
-                    }
-                    return;
-                }
-                if ctx.settling_peek() {
-                    // Surviving presenter owns the settle via snapshotted global pointer and origin scale.
-                    if self.reconcile_settle_on_leave(key) {
-                        set_if_changed(
-                            self.active,
-                            Some(WorldPhase::Settling {
-                                origin,
-                                origin_scale,
-                            }),
-                        );
-                    }
-                    return;
-                }
-                if matches!(
-                    self.active_phase(),
-                    Some(WorldPhase::Dragging { generation: current, .. }) if current == generation
-                ) {
-                    self.clear_world_state();
-                }
-                return;
+            Some(WorldPhase::Dragging(anchor)) if anchor.origin == key => {
+                self.abort_drag_from_closed_origin(anchor);
             }
-            Some(WorldPhase::Settling { origin, .. }) if origin == key => {
-                if ctx.settling_peek() {
-                    self.reconcile_settle_on_leave(key);
-                } else {
-                    self.clear_world_state();
-                }
-                return;
-            }
-            Some(WorldPhase::Dragging { .. })
-                if try_peek_copy(self.presenting_window).flatten() == Some(key) =>
+            // A surviving presenter keeps gliding from the snapshotted global
+            // pointer and origin scale; with none left, nothing can finish it.
+            Some(WorldPhase::Settling(anchor))
+                if anchor.origin == key && !self.settle_presenter_survives(key) =>
             {
+                let mut ctx = self.ctx;
+                ctx.finish_settle();
+                self.clear_world_state();
+            }
+            Some(WorldPhase::Dragging(_)) => {
                 self.sync_presenting_window(try_peek_copy(self.global_pointer).flatten());
+            }
+            None if self
+                .anchor_peek()
+                .is_some_and(|anchor| anchor.origin == key) =>
+            {
+                self.clear_world_state();
             }
             _ => {}
         }
         if self.settle_presenter_is(key) {
             // Elected overlay is unmounting, so no transition listener remains to finish the glide.
-            self.clear_rejected_locations();
             let _ = self.finish_settle_from(key);
         }
+    }
+
+    /// Drop the closing window's zones from world hover and rejection state.
+    fn forget_window_targets(&self, key: WindowKey) {
+        let remaining_rejected = self
+            .rejected_locations
+            .try_peek()
+            .while_alive()
+            .filter(|locs| locs.iter().any(|loc| loc.window == key))
+            .map(|locs| {
+                locs.iter()
+                    .copied()
+                    .filter(|loc| loc.window != key)
+                    .collect()
+            });
+        if let Some(remaining) = remaining_rejected {
+            self.set_rejected_locations(remaining);
+        }
+        match try_peek_copy(self.over_location).flatten() {
+            Some(over) if over.window == key => self.clear_hover(),
+            Some(_) => {}
+            // Keyboard/custom paths set unqualified hover: clear it once no
+            // remaining window holds that zone (child zones unregister first).
+            None => {
+                let mut ctx = self.ctx;
+                if let Some(over) = ctx.over_peek() {
+                    let reachable = self
+                        .windows
+                        .try_peek()
+                        .while_alive()
+                        .is_some_and(|ws| ws.iter().any(|w| w.registry.contains(over)));
+                    if !reachable {
+                        ctx.leave(over);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The drag's origin window closed: abort without calling source cleanup
+    /// that already tore down with the window.
+    fn abort_drag_from_closed_origin(&self, anchor: WorldAnchor) {
+        let mut ctx = self.ctx;
+        match anchor.session.filter(|session| ctx.is_session(*session)) {
+            Some(session) => {
+                ctx.abandon_session(session, CancelReason::SourceUnmounted);
+            }
+            // Untracked replacement: cancel without consuming an unrelated committed session.
+            None => ctx.cancel_with_reason(CancelReason::SourceUnmounted),
+        }
+        // A cancel monitor may have synchronously started a replacement drag.
+        if !ctx.dragging_peek() && self.anchor_peek() == Some(anchor) {
+            self.clear_world_state();
+        }
+    }
+
+    /// Whether a still-joined window other than `leaving` presents the settle.
+    fn settle_presenter_survives(&self, leaving: WindowKey) -> bool {
+        self.settle_presenter()
+            .is_some_and(|presenter| presenter != leaving && self.record(presenter).is_some())
     }
 
     /// Look up a joined window. `None` for unknown keys.

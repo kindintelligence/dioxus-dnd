@@ -1,5 +1,10 @@
 //! Drag-session anchoring: which window the in-flight drag started in,
 //! and the origin-window conversion behind the global pointer.
+//!
+//! The world stores only a [`WorldAnchor`] (where and how a drag was picked
+//! up). Whether that drag is dragging, settling or over is never stored here:
+//! [`WorldPhase`] is derived from the shared context's phase on every read, so
+//! a context transition needs no matching world write.
 
 use std::sync::atomic::AtomicU64;
 
@@ -7,8 +12,9 @@ use dioxus::prelude::*;
 
 use crate::core::access::TryAccess;
 use crate::core::session::DragCompletion;
+use crate::core::state::PhaseState;
 use crate::core::types::{
-    next_auto_id, DragSessionId, GlobalPoint, Point, Rect, ScaleFactor, ZoneId,
+    next_auto_id, DragGeneration, DragSessionId, GlobalPoint, Point, Rect, ScaleFactor, ZoneId,
 };
 
 use super::geometry::WindowKey;
@@ -46,66 +52,87 @@ pub(crate) struct WorldDragToken {
     pub(crate) session: Option<DragSessionId>,
 }
 
-/// Lifecycle phase of an active world drag or drop-settle glide.
+/// Where the world's current drag was picked up, recorded by
+/// [`DndWorld::begin_from`]. It belongs to one context drag (`drag`); for any
+/// other drag it is inert.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct WorldAnchor {
+    pub(super) origin: WindowKey,
+    pub(super) origin_scale: ScaleFactor,
+    pub(super) generation: WorldDragGeneration,
+    pub(super) session: Option<DragSessionId>,
+    pub(super) source_location: Option<ZoneLocation>,
+    /// The context drag this anchor was recorded for.
+    drag: DragGeneration,
+}
+
+impl WorldAnchor {
+    /// The world phase of this anchor while the context is in `phase`:
+    /// dragging or settling *this* drag, else `None`.
+    pub(super) fn phase_in(self, phase: PhaseState) -> Option<WorldPhase> {
+        let owns = |generation: DragGeneration| self.drag == generation;
+        match phase {
+            PhaseState::Dragging { generation, .. } if owns(generation) => {
+                Some(WorldPhase::Dragging(self))
+            }
+            PhaseState::Settling {
+                drag_generation: Some(generation),
+                ..
+            } if owns(generation) => Some(WorldPhase::Settling(self)),
+            _ => None,
+        }
+    }
+}
+
+/// The world's view of the active drag: the context phase joined with the
+/// anchor recorded for that drag. Derived on read, never stored.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum WorldPhase {
-    Dragging {
-        origin: WindowKey,
-        generation: WorldDragGeneration,
-        session: Option<DragSessionId>,
-        origin_scale: ScaleFactor,
-        source_location: Option<ZoneLocation>,
-    },
-    Settling {
-        origin: WindowKey,
-        origin_scale: ScaleFactor,
-    },
+    Dragging(WorldAnchor),
+    Settling(WorldAnchor),
 }
 
 impl WorldPhase {
-    pub(super) const fn origin(self) -> WindowKey {
+    pub(super) const fn anchor(self) -> WorldAnchor {
         match self {
-            Self::Dragging { origin, .. } | Self::Settling { origin, .. } => origin,
+            Self::Dragging(anchor) | Self::Settling(anchor) => anchor,
         }
+    }
+
+    pub(super) const fn origin(self) -> WindowKey {
+        self.anchor().origin
     }
 
     pub(super) const fn origin_scale(self) -> ScaleFactor {
-        match self {
-            Self::Dragging { origin_scale, .. } | Self::Settling { origin_scale, .. } => {
-                origin_scale
-            }
-        }
+        self.anchor().origin_scale
     }
+}
 
-    pub(super) const fn drag_token(self) -> Option<WorldDragToken> {
-        match self {
-            Self::Dragging {
-                generation,
-                session,
-                ..
-            } => Some(WorldDragToken {
-                world: generation,
-                session,
-            }),
-            Self::Settling { .. } => None,
-        }
-    }
-
-    pub(super) const fn session(self) -> Option<DragSessionId> {
-        match self {
-            Self::Dragging { session, .. } => session,
-            Self::Settling { .. } => None,
-        }
+/// The bridge token of a drag in flight (none once it settles).
+const fn drag_token(phase: WorldPhase) -> Option<WorldDragToken> {
+    match phase {
+        WorldPhase::Dragging(anchor) => Some(WorldDragToken {
+            world: anchor.generation,
+            session: anchor.session,
+        }),
+        WorldPhase::Settling(_) => None,
     }
 }
 
 impl<T: Clone + 'static> DndWorld<T> {
     /// Anchor the active drag to `key` and clear stale presentation state.
-    /// Called by `Draggable` at pickup; custom sources must call it so `ctx.pointer()` maps to `key`.
+    /// Called by `Draggable` at pickup; custom sources must call it, after
+    /// starting the drag on [`Self::context`], so `ctx.pointer()` maps to
+    /// `key`. With no drag in flight it does nothing: an anchor belongs to the
+    /// drag it was recorded for.
     pub fn begin_from(&self, key: WindowKey) {
+        let Some(drag) = self.ctx.drag_generation_peek() else {
+            return;
+        };
         let origin = self.record(key);
-        let phase = WorldPhase::Dragging {
+        let anchor = WorldAnchor {
             origin: key,
+            origin_scale: origin.map_or(ScaleFactor::ONE, |record| record.geometry.scale()),
             generation: WorldDragGeneration::next(),
             // Do not attach a committed-but-unfinalized prior session if receiver
             // code synchronously started an untracked replacement drag.
@@ -113,13 +140,13 @@ impl<T: Clone + 'static> DndWorld<T> {
                 .ctx
                 .active_session()
                 .filter(|session| self.ctx.session_result(*session).is_none()),
-            origin_scale: origin.map_or(ScaleFactor::ONE, |record| record.geometry.scale()),
             source_location: self
                 .ctx
                 .source_peek()
                 .map(|zone| ZoneLocation { window: key, zone }),
+            drag,
         };
-        set_if_changed(self.active, Some(phase));
+        set_if_changed(self.active, Some(anchor));
         set_if_changed(self.modifiers, Modifiers::empty());
         clear_if_some(self.settle_claim);
         let initial_global =
@@ -134,13 +161,12 @@ impl<T: Clone + 'static> DndWorld<T> {
     /// overlay, writing only when ownership changes.
     pub(super) fn sync_presenting_window(&self, global: Option<GlobalPoint>) {
         let next = match self.active_phase() {
-            Some(WorldPhase::Dragging { origin, .. }) => Some(
+            Some(WorldPhase::Dragging(anchor)) => Some(
                 global
                     .and_then(|pt| self.window_under(pt))
-                    .map(|rec| rec.key)
-                    .unwrap_or(origin),
+                    .map_or(anchor.origin, |rec| rec.key),
             ),
-            Some(WorldPhase::Settling { .. }) | None => None,
+            Some(WorldPhase::Settling(_)) | None => None,
         };
         set_if_changed(self.presenting_window, next);
     }
@@ -152,52 +178,68 @@ impl<T: Clone + 'static> DndWorld<T> {
         self.record(origin)
     }
 
-    pub(super) fn active_phase(&self) -> Option<WorldPhase> {
+    /// The recorded anchor, whether or not its drag is still running.
+    pub(super) fn anchor_peek(&self) -> Option<WorldAnchor> {
         try_peek_copy(self.active).flatten()
     }
 
+    /// The world's view of the context's current drag (non-subscribing).
+    pub(super) fn active_phase(&self) -> Option<WorldPhase> {
+        self.anchor_peek()?.phase_in(self.ctx.phase_state_peek())
+    }
+
+    /// [`Self::active_phase`], subscribing to the anchor and the context phase.
+    pub(super) fn active_phase_read(&self) -> Option<WorldPhase> {
+        let anchor = self
+            .active
+            .try_read()
+            .while_alive()
+            .and_then(|anchor| *anchor)?;
+        anchor.phase_in(self.ctx.phase_state())
+    }
+
+    /// A drop committed and is settling: hand presentation to the settle.
     fn transition_to_settling(&self) {
         self.clear_rejected_locations();
         clear_if_some(self.presenting_window);
-        if let Some(phase) = self.active_phase() {
-            set_if_changed(
-                self.active,
-                Some(WorldPhase::Settling {
-                    origin: phase.origin(),
-                    origin_scale: phase.origin_scale(),
-                }),
-            );
-            set_if_changed(self.modifiers, Modifiers::empty());
-        }
+        set_if_changed(self.modifiers, Modifiers::empty());
     }
 
     /// The in-flight pointer in global desktop coordinates (physical px on
     /// Windows/X11, AppKit logical points on macOS). `None` until a world
-    /// pointer can be resolved or after the world drag finishes.
+    /// pointer can be resolved, and once the world's drag is over.
     #[must_use]
     pub fn global_pointer(&self) -> Option<GlobalPoint> {
+        self.active_phase_read()?;
         *self.global_pointer.read()
+    }
+
+    /// [`Self::global_pointer`] without subscribing.
+    pub(super) fn global_pointer_peek(&self) -> Option<GlobalPoint> {
+        self.active_phase()?;
+        try_peek_copy(self.global_pointer).flatten()
     }
 
     /// Window-qualified source zone for the active world drag.
     #[must_use]
     pub fn source_location(&self) -> Option<ZoneLocation> {
-        let dragging = self.ctx.dragging();
-        let phase = (*self.active.read())?;
-        let WorldPhase::Dragging {
-            session,
-            source_location,
-            ..
-        } = phase
-        else {
-            return None;
-        };
+        let anchor = self
+            .active
+            .try_read()
+            .while_alive()
+            .and_then(|anchor| *anchor)?;
+        let dragging = matches!(
+            anchor.phase_in(self.ctx.phase_state()),
+            Some(WorldPhase::Dragging(_))
+        );
         // Stay readable during a committed-but-unfinalized `on_drop` callback,
         // but clear during settle or after direct context cancellation.
-        if !dragging && !session.is_some_and(|session| self.ctx.is_session(session)) {
-            return None;
-        }
-        source_location
+        let delivering = anchor
+            .session
+            .is_some_and(|session| self.ctx.is_session(session));
+        (dragging || delivering)
+            .then_some(anchor.source_location)
+            .flatten()
     }
 
     #[must_use]
@@ -217,10 +259,13 @@ impl<T: Clone + 'static> DndWorld<T> {
         (self.ctx.over_peek() == Some(location.zone)).then_some(location)
     }
 
-    /// Current tracked pointer-drag generation, if this world owns one.
+    /// Tracked pointer-drag session this world anchored, while the context
+    /// still owns it (through drop delivery, until the source is notified).
     #[must_use]
     pub fn drag_session(&self) -> Option<DragSessionId> {
-        self.active_phase()?.session()
+        self.anchor_peek()?
+            .session
+            .filter(|session| self.ctx.is_session(*session))
     }
 
     /// Subscribing token read so async pollers restart on `begin_from`.
@@ -229,19 +274,21 @@ impl<T: Clone + 'static> DndWorld<T> {
         allow(dead_code)
     )]
     pub(crate) fn drag_generation(&self) -> Option<WorldDragToken> {
-        let phase = (*self.active.read())?;
-        phase.drag_token()
+        let anchor = self
+            .active
+            .try_read()
+            .while_alive()
+            .and_then(|anchor| *anchor)?;
+        drag_token(anchor.phase_in(self.ctx.phase_state_peek())?)
     }
 
     pub(crate) fn drag_generation_peek(&self) -> Option<WorldDragToken> {
-        self.active_phase()?.drag_token()
+        drag_token(self.active_phase()?)
     }
 
     pub(crate) fn is_drag_generation(&self, token: WorldDragToken) -> bool {
-        let Some(current) = self.drag_generation_peek() else {
-            return false;
-        };
-        if !self.ctx.dragging_peek() || current != token {
+        // A token exists only while the context is dragging the anchored drag.
+        if self.drag_generation_peek() != Some(token) {
             return false;
         }
         token
@@ -250,7 +297,7 @@ impl<T: Clone + 'static> DndWorld<T> {
     }
 
     pub(crate) fn is_drag_session(&self, session: DragSessionId) -> bool {
-        self.drag_session() == Some(session) && self.ctx.is_session(session)
+        self.drag_session() == Some(session)
     }
 
     pub(crate) fn commit_session(
@@ -281,7 +328,10 @@ impl<T: Clone + 'static> DndWorld<T> {
         if !ctx.is_session(session) {
             return false;
         }
-        let owns_metadata = self.drag_session() == Some(session);
+        // The anchor this session drives, if the world anchored it.
+        let anchor = self
+            .anchor_peek()
+            .filter(|anchor| anchor.session == Some(session));
         let committed = ctx.session_result(session);
         let effective = committed.unwrap_or(completion);
         let finished = match (committed, completion) {
@@ -292,11 +342,9 @@ impl<T: Clone + 'static> DndWorld<T> {
         if !finished {
             return false;
         }
-        if !owns_metadata || self.drag_session() != Some(session) {
-            return true;
-        }
-        // Source completion callback may have synchronously started a replacement drag.
-        if ctx.dragging_peek() {
+        // The source's completion callback may have synchronously started
+        // (and re-anchored) a replacement drag; that drag owns the metadata now.
+        if anchor.is_none() || self.anchor_peek() != anchor || ctx.dragging_peek() {
             return true;
         }
         if effective.is_dropped() && ctx.settling_peek() {
@@ -520,8 +568,12 @@ mod tests {
                 DragMode::default(),
             );
             assert!(ctx.dragging());
-            assert_eq!(world.drag_session(), Some(session));
             assert!(!ctx.is_session(session));
+            assert_eq!(
+                world.drag_session(),
+                None,
+                "the world never reports a session the context retired"
+            );
 
             world.cancel_drag();
             assert!(!ctx.dragging());

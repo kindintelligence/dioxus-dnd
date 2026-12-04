@@ -216,8 +216,6 @@ impl fmt::Display for DragSessionId {
 pub(crate) struct DragGeneration(u64);
 
 impl DragGeneration {
-    pub(crate) const UNTRACKED: Self = Self(0);
-
     #[must_use]
     pub(crate) fn next() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -230,8 +228,6 @@ impl DragGeneration {
 pub struct SettleGeneration(u64);
 
 impl SettleGeneration {
-    pub(crate) const UNTRACKED: Self = Self(0);
-
     #[must_use]
     pub(crate) fn next() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);

@@ -139,13 +139,13 @@ callbacks are preserved):
 
 | Method | Behavior |
 |---|---|
-| `begin_from(key)` | Records origin window and clears stale presentation state (called by `Draggable`; call from custom sources). |
+| `begin_from(key)` | Records origin window for the drag in flight and clears stale presentation state (called by `Draggable`; custom sources call it after starting the drag; with no drag in flight it does nothing). |
 | `track_global(global: GlobalPoint)` | Converts `GlobalPoint` to origin client px, updates shared pointer, and updates cross-window hover. No-op when idle or origin unknown. |
 | `drop_at_global(global: GlobalPoint) -> Option<ZoneLocation>` | Completes drop (`T: PartialEq`) using the receiving window's release policy, returning the receiving window-qualified `ZoneLocation`, or cancels and returns `None` (idempotent when idle). |
 | `cancel_drag()` | Aborts active drag from host; stays live even when bridging is disabled. |
 | `modifiers()` / `update_modifiers(m)` | Reads or updates live host modifiers (late events after completion ignored). |
 | `origin_window()` / `active_record()` | Origin window's key or record for the in-flight drag. |
-| `global_pointer() -> Option<GlobalPoint>` | Active pointer in global desktop coordinates, or `None` when unresolved/idle. |
+| `global_pointer() -> Option<GlobalPoint>` | Active pointer in global desktop coordinates, or `None` when unresolved or once the world's drag is over (however it ended). |
 
 Drag metadata, settle routing, and bridging kill switch:
 
@@ -153,7 +153,7 @@ Drag metadata, settle routing, and bridging kill switch:
 |---|---|
 | `source_location()` / `over_location()` | Window-qualified `Option<ZoneLocation>` for active drag source or hover. |
 | `rejected_locations() -> Vec<ZoneLocation>` | Window-qualified drop zones under the pointer currently rejecting the active drag. |
-| `drag_session() -> Option<DragSessionId>` | Current tracked pointer-drag session owned by this world. |
+| `drag_session() -> Option<DragSessionId>` | Tracked pointer-drag session this world anchored, while the context still owns it (through delivery, until the source is notified). |
 | `claim_settle(key)` | Elects `key` to present the next settle glide (automatic for built-ins; required before custom `take_settling`; survives origin window close). |
 | `finish_settle_from(key) -> bool` | Finishes settle from its elected window and clears world metadata. |
 | `settling_in() -> Option<WindowKey>` | Elected window for the active settle glide. |

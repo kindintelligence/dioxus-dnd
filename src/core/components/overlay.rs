@@ -227,14 +227,12 @@ struct CachedForDrag<V> {
     value: V,
 }
 
-fn clear_cached<T: Clone + 'static>(
-    last_snapshot: &mut CopyValue<Option<CachedForDrag<DragSnapshot<T>>>>,
-    last_drag_anchor: &mut CopyValue<Option<CachedForDrag<Point>>>,
-) {
-    if last_snapshot.try_read().is_ok_and(|s| s.is_some()) {
-        last_snapshot.set(None);
-    }
-    if last_drag_anchor.try_read().is_ok_and(|a| a.is_some()) {
+fn clear_cached(last_drag_anchor: &mut CopyValue<Option<CachedForDrag<Point>>>) {
+    if last_drag_anchor
+        .try_read()
+        .while_alive()
+        .is_some_and(|a| a.is_some())
+    {
         last_drag_anchor.set(None);
     }
 }
@@ -412,7 +410,6 @@ pub fn DragOverlay<T: DndPayload>(
     let registry = try_use_zone_registry::<T>();
     let membership = try_use_context::<WorldMembership<T>>().and_then(|m| m.0);
     let window_geometry_ctx = try_use_context::<WindowGeometry>();
-    let mut last_snapshot = use_hook(|| CopyValue::new(None::<CachedForDrag<DragSnapshot<T>>>));
     let mut last_drag_anchor = use_hook(|| CopyValue::new(None::<CachedForDrag<Point>>));
     let settle_enabled = settle.is_some();
     let settle_duration = settle
@@ -601,7 +598,7 @@ pub fn DragOverlay<T: DndPayload>(
     let settling = active_settle.is_some();
     let dragging = dnd.dragging();
     if !dragging && !settling {
-        clear_cached(&mut last_snapshot, &mut last_drag_anchor);
+        clear_cached(&mut last_drag_anchor);
         return rsx! {};
     }
     let overlay_phase = if settling {
@@ -626,7 +623,7 @@ pub fn DragOverlay<T: DndPayload>(
         }
     }
     if dnd.mode() == DragMode::Keyboard {
-        clear_cached(&mut last_snapshot, &mut last_drag_anchor);
+        clear_cached(&mut last_drag_anchor);
         return rsx! {};
     }
     // Wait for `source_rect` to avoid a content-sized pop-in frame.
@@ -719,37 +716,11 @@ pub fn DragOverlay<T: DndPayload>(
     {
         last_drag_anchor.set(None);
     }
-    let snapshot_for_render = if render_snapshot.is_some() {
-        if dragging {
-            let live = dnd.snapshot();
-            // Managed drags capture `runtime.settle_snapshot` once in `take_settling`;
-            // only cache per-frame here for untracked `from_parts` mutations.
-            if settle_enabled && drag_gen.is_none() {
-                last_snapshot.set(live.clone().map(|snap| CachedForDrag {
-                    generation: drag_gen,
-                    value: snap,
-                }));
-            }
-            live
-        } else {
-            dnd.settle_snapshot().or_else(|| {
-                let current_payload = dnd.payload();
-                last_snapshot
-                    .try_read()
-                    .ok()
-                    .and_then(|cached| cached.clone())
-                    .filter(|cached| {
-                        cached.generation == drag_gen
-                            && current_payload.as_ref() == Some(&cached.value.payload)
-                    })
-                    .map(|cached| cached.value)
-            })
-        }
-    } else {
-        if last_snapshot.try_read().is_ok_and(|s| s.is_some()) {
-            last_snapshot.set(None);
-        }
-        None
+    // A settling glide renders the snapshot `take_settling` captured.
+    let snapshot_for_render = match (render_snapshot.is_some(), dragging) {
+        (false, _) => None,
+        (true, true) => dnd.snapshot(),
+        (true, false) => dnd.settle_snapshot(),
     };
     let content = if let (Some(cb), Some(snap)) = (render_snapshot, snapshot_for_render) {
         cb.call(snap)

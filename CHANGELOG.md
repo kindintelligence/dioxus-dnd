@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** `DndContext::from_parts` owns the drag phase from construction on: writing `payload` or `settle` on the store directly no longer starts, settles or ends a drag (a store that already holds a drag still starts in that phase, and every handle over one store shares it). Migrate: call `start` / `take` / `take_settling` / `finish_settle` / `cancel` on the context instead of writing those fields.
+- **Breaking:** `DndWorld::drag_session()` reports a session only while the context still owns it, so it is `None` once a replacement drag retired that session. Migrate: no change needed unless you relied on reading a retired session.
+- **Breaking:** `DndWorld::begin_from` anchors the drag in flight; called before a drag starts it now does nothing. Migrate: in custom sources call `world.context().start(..)` (or `start_with_id`) first, then `begin_from`.
+- A `DndWorld` derives its drag phase from its `DndContext` instead of keeping its own copy, so ending a drag through the context alone (say `world.context().cancel()`) ends it for the world too: `active_record()`, `origin_window()`, `source_location()` and `global_pointer()` stop reporting it.
 - **Breaking:** `dioxus_dnd::test::rerender`, and `simulate_drag`, `SortSim::sort`, `SortSim::sort_at` and `simulate_sort` (which call it), now panic when a component failed to render, instead of leaving the test green with that subtree missing. Migration: a test that renders a failing component on purpose reads `render_error(&dom)` after its own `render_immediate` instead of calling `rerender`.
 
 ### Fixed

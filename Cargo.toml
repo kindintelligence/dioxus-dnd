@@ -75,9 +75,10 @@ wasm-bindgen = { version = "0.2.100", optional = true }
 dioxus-desktop = { version = "=0.8.0-alpha.1", optional = true }
 tokio = { version = "1", default-features = false, features = ["time", "sync"], optional = true }
 # `StreamExt::next` for the channel a pointer drag's window listeners send on
-# (`platform::watch_for_cancel`). Already in the graph through dioxus-hooks,
-# so it adds no crate.
-futures-util = { version = "0.3", default-features = false }
+# (`platform::watch_window`), and `future::abortable` so a release waiting on
+# a closed window's rect reads can be stopped from any window's runtime.
+# Already in the graph through dioxus-hooks, so it adds no crate.
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 # Registry mutation diagnostics (`trace`), bridge-leg diagnostics (`debug`),
 # and platform-model tripwires (`warn`). Dioxus core/signals already compile
 # tracing, so making it a direct dependency adds no crate to the base graph.
