@@ -674,7 +674,7 @@ const B2_LAID_OUT: Rect = Rect::new(50.0, 50.0, 100.0, 100.0);
 #[component]
 fn LaidOutZone(id: ZoneId, layout: Rect) -> Element {
     let mut registry = use_zone_registry::<String>();
-    use_hook(|| {
+    let registration = use_hook(|| {
         let mut record = ZoneRecord::new(
             id,
             Callback::new(move |o: DropOutcome<String>| log_drop("B", &o)),
@@ -684,7 +684,7 @@ fn LaidOutZone(id: ZoneId, layout: Rect) -> Element {
         ))));
         registry.register(record)
     });
-    use_drop(move || registry.unregister(id));
+    use_drop(move || registry.unregister_registration(registration));
     rsx! {}
 }
 
@@ -764,7 +764,7 @@ thread_local! {
 #[component]
 fn HeldZone(id: ZoneId, read: usize) -> Element {
     let mut registry = use_zone_registry::<String>();
-    use_hook(|| {
+    let registration = use_hook(|| {
         let element = HELD_READS.with_borrow(|reads| reads[read].clone());
         let mut record = ZoneRecord::new(
             id,
@@ -773,7 +773,7 @@ fn HeldZone(id: ZoneId, read: usize) -> Element {
         record.mounted = Some(std::rc::Rc::new(dioxus::html::MountedData::new(element)));
         registry.register(record)
     });
-    use_drop(move || registry.unregister(id));
+    use_drop(move || registry.unregister_registration(registration));
     rsx! {}
 }
 

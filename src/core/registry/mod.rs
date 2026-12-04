@@ -650,22 +650,6 @@ impl<T: Clone + 'static> ZoneRegistry<T> {
         );
     }
 
-    /// Remove a zone (call when its component unmounts).
-    pub fn unregister(&mut self, id: ZoneId) {
-        let mut storage = match self.entries.try_write() {
-            Ok(storage) => storage,
-            Err(error) => {
-                trace_registry_failure("unregister", "entries", Some(id), None, &error);
-                return;
-            }
-        };
-        let removed = storage.remove_by_id(id);
-        drop(storage);
-        if removed {
-            self.bump_mount_revision();
-        }
-    }
-
     /// Remove this registration only if it is still current, preventing a
     /// stale unmount from deleting a same-id replacement.
     pub fn unregister_registration(&mut self, registration: ZoneRegistration) {

@@ -161,7 +161,7 @@ fn registry_register_replace_unregister_and_labels() {
         reg.sync_label(ZoneId::new(99), Some("ghost".into()));
         assert!(reg.get(ZoneId::new(99)).is_none());
 
-        reg.unregister(ZoneId::new(1));
+        reg.unregister_registration(replacement);
         assert!(reg.get(ZoneId::new(1)).is_none());
         assert_eq!(reg.acceptable(&DropQuery::new(0)).len(), 1);
         reg.set_rect_if_present(replacement, Rect::new(1.0, 2.0, 3.0, 4.0));
@@ -3020,13 +3020,14 @@ fn bridge_app(props: BridgeProps) -> Element {
             }),
         );
         tickets.label = Some("agenda".into());
-        reg_a.register(tickets);
+        let tickets = reg_a.register(tickets);
         let mut people = ZoneRecord::new(
             id,
             Callback::new(move |o: DropOutcome<u32>| person_drops.lock().unwrap().push(o.payload)),
         );
         people.label = Some("agenda".into());
         reg_b.register(people);
+        provide_context(tickets);
     });
 
     rsx! {
@@ -3091,7 +3092,7 @@ fn BridgeProbe() -> Element {
 
     // The registrations are independent: leaving one world doesn't touch
     // the other.
-    reg_a.unregister(id);
+    reg_a.unregister_registration(use_context::<ZoneRegistration>());
     assert!(!reg_a.contains(id));
     assert!(reg_b.contains(id));
 

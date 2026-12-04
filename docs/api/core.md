@@ -135,7 +135,7 @@ Registration and measurement (`ZoneRegistration` tokens expose `const fn`
 |---|---|
 | `new()` | Creates an empty registry in the current scope (`Default` delegates to `new`). Prefer `use_dnd_provider`. |
 | `register(record)` | Adds or replaces in place; returns `ZoneRegistration` (`zone_id() -> ZoneId`). |
-| `unregister(id)` / `unregister_registration(reg)` | Removes zone on unmount; the registration form ignores stale tokens. |
+| `unregister_registration(reg)` | Removes the zone on unmount; a stale token (a same-id replacement registered since) is ignored. |
 | `sync_label(id, label)` | In-place label sync; no-op if unchanged or unknown. |
 | `release_policy()` / `set_release_policy(policy)` | Reads or updates collision detector, recovery radius, and hover retention. |
 | `set_mounted(reg, mounted)` / `set_rect_if_present(reg, rect)` | Updates only if `reg` is still current; never resurrects unmounted zones. |

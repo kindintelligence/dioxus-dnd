@@ -202,7 +202,7 @@ fn structural_borrow_failures_cannot_split_registry_state() {
             mounted: None,
             rect: Some(Rect::new(0.0, 0.0, 10.0, 10.0)),
         };
-        registry.register(record(1));
+        let first = registry.register(record(1));
 
         {
             let entries = registry.entries;
@@ -219,7 +219,7 @@ fn structural_borrow_failures_cannot_split_registry_state() {
         {
             let entries = registry.entries;
             let _guard = entries.read();
-            conflicting(|| registry.unregister(ZoneId::new(1)));
+            conflicting(|| registry.unregister_registration(first));
         }
         assert!(registry.get(ZoneId::new(1)).is_some());
         assert!(registry
@@ -614,7 +614,7 @@ fn lazy_hover_skips_query_construction_for_unconditional_zones() {
             "unconditional zones must never materialize DropQuery"
         );
 
-        registry.unregister(ZoneId::new(1));
+        registry.unregister_registration(r1);
         assert!(!registry.contains(ZoneId::new(1)));
         assert!(registry.contains(ZoneId::new(2)));
         assert_eq!(
