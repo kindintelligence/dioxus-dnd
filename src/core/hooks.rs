@@ -120,6 +120,12 @@ pub fn use_dnd_provider<T: Clone + 'static>() -> DndContext<T> {
         Some(j) => j.world.context(),
         None => DndContext::from_parts(state, announcement),
     });
+    use_drop(move || {
+        if membership.is_none() {
+            let mut ctx = ctx;
+            ctx.abandon_release();
+        }
+    });
 
     use_rect_refresh_provider();
     use_rect_refresh_thunk(move |_| {

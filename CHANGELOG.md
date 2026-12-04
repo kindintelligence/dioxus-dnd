@@ -45,6 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A provider that unmounts while its release waits on rect reads drops those reads instead of leaving a task holding them.
 - A keyboard drop in a sortable gives focus back to the dropped item. Keyed rows move without remounting, so focus used to stay behind or fall to the page.
 - A desktop release that is waiting on a window's rect reads no longer hangs when that window closes first: the drag is cancelled (`CancelReason::NoTarget`) and the reads are stopped, so the next drag releases normally.
 - On Windows, a multi-window app no longer receives raw mouse and keyboard input while it is in the background. The bridge used to install tao's `DeviceEventFilter::Never` process-wide on the first event and never remove it; it now installs it only while a bridged drag is in flight and restores the default when the drag ends. A drag whose starting press happened before raw input was on ends on the first release of a button not pressed during the drag (so left-handed mice work too), and modifiers held from before the drag stay held until their key-up. A button press left over from an earlier drag no longer latches the wrong button, and with several worlds the filter stays installed while any of them has a bridged drag in flight.

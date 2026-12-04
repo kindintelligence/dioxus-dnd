@@ -916,6 +916,53 @@ fn a_release_waiting_on_a_window_that_closes_cancels_instead_of_hanging() {
     assert!(sim.dragging(dom_a.vdom()));
 }
 
+thread_local! {
+    static SHOW_HELD: RefCell<Option<Signal<bool>>> = const { RefCell::new(None) };
+}
+
+#[component]
+fn HeldProvider() -> Element {
+    rsx! {
+        DndProvider::<String> {
+            DragSimProbe::<String> {}
+            HeldZone { id: ZONE_B1, read: 0 }
+        }
+    }
+}
+
+fn toggled_held_provider() -> Element {
+    let show = use_signal(|| true);
+    SHOW_HELD.with_borrow_mut(|slot| *slot = Some(show));
+    rsx! {
+        if show() {
+            HeldProvider {}
+        }
+    }
+}
+
+#[test]
+fn a_provider_that_unmounts_while_its_release_measures_drops_the_reads() {
+    HELD_READS.with_borrow_mut(|reads| *reads = vec![HeldRead::default()]);
+    let held = HELD_READS.with_borrow(|reads| reads[0].clone());
+    let mut dom = TestDom::new(toggled_held_provider);
+    dom.rebuild_in_place();
+    HELD_READS.with_borrow_mut(Vec::clear);
+    let mut sim = drag_sim::<String>();
+    sim.pick_up(dom.vdom(), "card".to_string());
+    assert_eq!(
+        sim.release(dom.vdom()),
+        None,
+        "the release waits on the read"
+    );
+    assert_eq!(held.reads(), 1);
+
+    let mut show = SHOW_HELD.with_borrow(|slot| slot.expect("app mounted"));
+    dom.in_runtime(|| show.set(false));
+    run_ready_tasks(&mut dom);
+
+    assert_eq!(Rc::strong_count(&held.0), 1, "no task still holds the read");
+}
+
 /// Cache the zones where they were before they swapped: B1 left, B2 right.
 fn cache_swapped_rects(tw: &TwoWindows) {
     tw.sim

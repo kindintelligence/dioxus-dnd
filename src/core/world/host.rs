@@ -188,7 +188,8 @@ impl<T: Clone + 'static> DndWorld<T> {
     /// re-measure that window's zones, take an exact hit, else the best
     /// acceptable zone within its release policy's recovery radius.
     /// Idempotent: a release with no bridged drag in flight is
-    /// [`GlobalDrop::Ignored`].
+    /// [`GlobalDrop::Ignored`]. Call it inside a window's Dioxus runtime: a
+    /// release that waits on rect reads lands from a task.
     #[must_use]
     pub fn drop_at_global(&self, global: GlobalPoint) -> GlobalDrop
     where

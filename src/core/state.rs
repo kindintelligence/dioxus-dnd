@@ -562,6 +562,15 @@ impl<T: Clone + 'static> DndContext<T> {
         Some(abandoned)
     }
 
+    /// Stop any release waiting on rect reads: its provider is unmounting.
+    pub(crate) fn abandon_release(&mut self) {
+        if let Some(mut pending) = self.runtime.pending_release.try_write().while_alive() {
+            if let Some(release) = pending.take() {
+                release.reads.abort();
+            }
+        }
+    }
+
     /// Record the dragged element's client rect for custom drag sources (see
     /// [`DragState::source_rect`]).
     pub fn set_source_rect(&mut self, rect: Option<Rect>) {
@@ -818,8 +827,11 @@ impl<T: Clone + 'static> DndContext<T> {
         self.phase_state_peek().phase()
     }
 
-    /// The stored phase (subscribes to it).
+    /// The stored phase (subscribes to it); `Idle` once the store is gone.
     pub(crate) fn phase_state(&self) -> PhaseState {
+        if !self.alive() {
+            return PhaseState::Idle;
+        }
         self.state.phase().cloned()
     }
 

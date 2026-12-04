@@ -47,6 +47,7 @@ mod tests {
     use super::*;
 
     use crate::core::components::DndProvider;
+    use crate::core::types::GlobalPoint;
     use crate::test::harness::TestDom;
     use dioxus::core::NoOpMutations;
     use std::cell::RefCell;
@@ -74,9 +75,9 @@ mod tests {
         creator.rebuild_in_place();
         let world = created.0.take().expect("creator published its world");
 
-        drop(creator);
         let seen = WorldSlot::default();
         let mut sibling = TestDom::from(world.vdom(seeded_sibling)).with_root_context(seen.clone());
+        drop(creator);
         sibling.rebuild_in_place();
 
         assert!(seen.0.take().is_some_and(|seen| seen == world));
@@ -161,6 +162,52 @@ mod tests {
 
     fn sibling_window() -> Element {
         rsx! {}
+    }
+
+    fn freed_world() -> (TestDom, DndWorld<Parcel>) {
+        let mut creator = TestDom::new(toggled_owner_parent);
+        creator.rebuild_in_place();
+        let world = owned_world();
+        drop(creator);
+        (TestDom::new(sibling_window), world)
+    }
+
+    #[test]
+    fn a_freed_world_answers_like_an_idle_one() {
+        let (mut dom, world) = freed_world();
+        dom.rebuild_in_place();
+        let key = WindowKey::new(1);
+        let global = GlobalPoint::new(10.0, 10.0);
+        dom.in_runtime(|| {
+            assert!(world.windows().is_empty() && world.record(key).is_none());
+            assert!(world.window_under(global).is_none() && world.resolve_global(global).is_none());
+            assert!(!world.context().dragging() && world.context().settling().is_none());
+            assert!(world.modifiers().is_empty() && world.over_location().is_none());
+            assert!(world.rejected_locations().is_empty() && world.source_location().is_none());
+            assert!(world.active_record().is_none() && world.global_pointer().is_none());
+            assert!(world.drag_session().is_none() && world.origin_window().is_none());
+            assert!(world.settling_in().is_none() && !world.finish_settle_from(key));
+            assert_eq!(world.drop_at_global(global), GlobalDrop::Ignored);
+            world.begin_from(key);
+            world.claim_settle(key);
+            world.track_global(global);
+            world.update_modifiers(Modifiers::SHIFT);
+            world.set_bridging(true);
+            world.refresh_all_rects();
+            world.cancel_drag();
+        });
+    }
+
+    #[test]
+    fn a_window_for_a_freed_world_is_an_actionable_error() {
+        let (_dom, world) = freed_world();
+        let report = crate::test::harness::expect_panic(|| world.vdom(sibling_window));
+        assert!(
+            report.contains(&format!("`DndWorld::vdom` at {}:", file!()))
+                && report.contains("was already freed")
+                && report.contains("Fix: "),
+            "{report}"
+        );
     }
 
     #[test]

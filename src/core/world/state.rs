@@ -258,13 +258,25 @@ impl<T: Clone + 'static> DndWorld<T> {
     /// # dom
     /// # }
     /// ```
+    ///
+    /// # Panics
+    /// When the world was already freed.
     #[must_use]
+    #[track_caller]
     pub fn vdom(self, root: fn() -> Element) -> VirtualDom {
-        let dom = VirtualDom::new(root).with_root_context(self);
-        match self.share() {
-            Some(share) => dom.with_root_context(share),
-            None => dom,
-        }
+        let Some(share) = self.share() else {
+            let ty = std::any::type_name::<T>();
+            panic!(
+                "dioxus-dnd: `DndWorld::vdom` at {} was called on a `DndWorld<{ty}>` that was \
+                 already freed: the component that called `use_dnd_world` has unmounted and no \
+                 window still holds the world. Fix: open each window with `world.vdom(..)` \
+                 while the creator or another window of the world is still open.",
+                std::panic::Location::caller()
+            );
+        };
+        VirtualDom::new(root)
+            .with_root_context(self)
+            .with_root_context(share)
     }
 
     /// The shared drag context every joined provider re-provides.
