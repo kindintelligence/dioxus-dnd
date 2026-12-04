@@ -1,11 +1,5 @@
-//! Render keys: the Dioxus keys a sortable gives its rows must be unique, or
-//! keyed diffing reuses the wrong row's state. Duplicates are a caller bug
-//! (usually duplicate ids in server data), so debug builds panic with a clear
-//! message; release builds log one warning and make the keys unique so the
-//! app keeps running.
-//!
-//! The one way in is [`unique_render_keys`]; [`dedupe_keys`] is its pure,
-//! build-independent core, tested directly.
+//! Unique Dioxus keys for sortable rows, so diffing never reuses the wrong
+//! row's state. Duplicates panic in debug builds; release warns and renames.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,8 +14,7 @@ pub(crate) enum KeySource {
 }
 
 impl KeySource {
-    /// The debug-build panic, naming the row (not the key: keys are often
-    /// user data, and debug logs get shared too).
+    /// The debug-build panic; names the row, not the key (keys are often user data).
     fn panic_message(self, duplicate: &DuplicateKey) -> String {
         let row = duplicate.row;
         match self {
@@ -34,8 +27,7 @@ impl KeySource {
         }
     }
 
-    /// The release-build warning, naming only the row: keys are often user
-    /// data (emails, usernames) that must not reach logs.
+    /// The release-build warning; names only the row (keys are often user data).
     fn warning(self, duplicate: &DuplicateKey) -> String {
         let row = duplicate.row;
         let component = match self {
@@ -65,10 +57,8 @@ pub(crate) struct DuplicateKey {
     pub(crate) key: String,
 }
 
-/// `keys` with every later duplicate renamed `key~2`, `key~3`, ... (skipping
-/// any name already taken), so the first occurrence keeps its key and the
-/// result is the same for the same input. Also returns the first duplicate
-/// found, if any.
+/// `keys` with later duplicates renamed `key~2`, `key~3`, ... (skipping taken
+/// names), and the first duplicate found, if any.
 pub(crate) fn dedupe_keys(mut keys: Vec<String>) -> (Vec<String>, Option<DuplicateKey>) {
     let mut taken: HashSet<String> = HashSet::with_capacity(keys.len());
     let mut duplicates = Vec::new();
@@ -93,8 +83,7 @@ pub(crate) fn dedupe_keys(mut keys: Vec<String>) -> (Vec<String>, Option<Duplica
     (keys, first_duplicate)
 }
 
-/// Which build a duplicate is reported for: debug builds panic, release
-/// builds warn and carry on.
+/// Which build a duplicate is reported for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Build {
     Debug,
@@ -130,8 +119,7 @@ fn unique_render_keys_in(build: Build, keys: Vec<String>, source: KeySource) -> 
 }
 
 /// Two `SortableCollection` items share an id. Debug builds panic; release
-/// builds warn once and carry on (the kernel tracks items by id, so the later
-/// item is skipped by live previews and multi-select batches).
+/// builds warn once (previews and selections then skip the later item).
 ///
 /// # Panics
 /// Always, in debug builds.

@@ -1,8 +1,7 @@
 //! 2D tile reorder: [`SortableGrid`] displays a flat `Vec` in `cols` columns
 //! and emits [`SortEvent`]s applied with [`crate::sortable::apply_sort`]
-//! (insert-and-reflow) or [`crate::sortable::apply_swap`] (swap). Like
-//! [`crate::sortable::SortableList`], it is a thin layer over the stable-ID
-//! sortable kernel; see [`crate::sortable`] for full sortable documentation.
+//! (insert-and-reflow) or [`crate::sortable::apply_swap`] (swap). See
+//! [`crate::sortable`] for full sortable documentation.
 
 use std::time::Duration;
 
@@ -57,15 +56,9 @@ pub const fn index_of(cell: GridCell, cols: usize, len: usize) -> Option<usize> 
 /// A grid of tiles reordered (or swapped) by dragging.
 ///
 /// Renders a `display: grid` container with `cols` equal columns; caller `style`
-/// is merged last so custom track declarations override the default. A drop
-/// takes the cell under the pointer: [`ReorderMode::Insert`] reflows the tiles
-/// in between, [`ReorderMode::Swap`] exchanges the two (exposed as
-/// `data-mode`). Tiles drag by pointer, touch (on contact) and keyboard, with
-/// a built-in live region. Tiles carry `data-dragging="true"` or
-/// `data-drop-target="true"` only while active (absent otherwise); pass
-/// `item_class` to style tile wrappers. Geometry is measured when a drag
-/// picks up and re-measured when the page or an `AutoScroll` container
-/// scrolls mid-drag.
+/// is merged last so custom track declarations override the default. Tiles carry
+/// `data-dragging="true"` or `data-drop-target="true"` only while active (absent
+/// otherwise); pass `item_class` to style tile wrappers.
 #[component]
 pub fn SortableGrid(
     /// Number of tiles.
@@ -91,9 +84,8 @@ pub fn SortableGrid(
     #[props(default)]
     item_class: Option<String>,
     /// Stable render identity for each tile. Supply this whenever tiles own
-    /// hook state or focus and the backing collection can reorder. It also
-    /// lets a drag follow its tile when tiles are added or removed mid-drag;
-    /// without it, such a change ends the drag.
+    /// hook state or focus and the backing collection can reorder; without
+    /// it, adding or removing tiles mid-drag ends the drag.
     #[props(default)]
     item_key: Option<Callback<usize, String>>,
     /// Semantic HTML tag for the grid container (defaults to [`ElementTag::Div`],

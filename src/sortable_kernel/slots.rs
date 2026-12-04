@@ -1,11 +1,5 @@
 //! Slot geometry for [`SortTargeting::Slot`](super::SortTargeting::Slot):
-//! pure functions over the slots a group measured when the drag picked up.
-//!
-//! A slot is where an item sat at pickup. The dragged item takes the slot
-//! under the pointer ([`target_slot`]), the items in between shift to open
-//! it ([`linear_offsets`]), and a following item stays inside the group
-//! ([`follow_offset`]). Judging the pointer against pickup slots, not the
-//! live (displaced) layout, keeps the target from moving out from under it.
+//! pure functions over the slots measured at pickup, not the displaced layout.
 
 use crate::core::{Axis, Point, Rect};
 
@@ -19,10 +13,9 @@ pub(crate) enum SlotLayout {
     Grid,
 }
 
-/// The slot the item dragged out of `from` takes with the pointer at `at`,
-/// given the slot it targeted before. `None` means it goes back to `from`;
-/// a pointer outside every slot keeps `current`. Unmeasured slots (`None`)
-/// never match.
+/// The slot the item dragged out of `from` takes with the pointer at `at`.
+/// `None` means back to `from`; a pointer outside every measured slot keeps
+/// `current`.
 #[must_use]
 pub(crate) fn target_slot(
     slots: &[Option<Rect>],
@@ -44,10 +37,8 @@ pub(crate) fn target_slot(
     }
 }
 
-/// [`target_slot`] for a pointer at `at` inside slot `hit` of a linear
-/// group: moving away from the current target, the pointer adopts `hit` past
-/// its midpoint and stops one short of it before; returning to `from` clears
-/// the target.
+/// [`target_slot`] for a pointer inside slot `hit` of a linear group: `hit`
+/// once past its midpoint, else one short of it.
 #[must_use]
 pub(crate) fn linear_target(
     hit: usize,
@@ -126,10 +117,8 @@ pub(crate) fn slot_pitch(slots: &[Option<Rect>], index: usize, axis: Axis) -> Op
     Some(size)
 }
 
-/// Offsets, by slot index, that open slot `to` for the item leaving `from`
-/// along `axis`. The items in between shift by the leaving item's pitch, so
-/// rows of different sizes keep their spacing; the leaving item lines up
-/// with the far edge of slot `to` (its near edge when moving back).
+/// Offsets, by slot index, that open slot `to` for the item leaving `from`;
+/// the items in between shift by its pitch, so mixed sizes keep their spacing.
 #[must_use]
 pub(crate) fn linear_offsets(
     slots: &[Option<Rect>],

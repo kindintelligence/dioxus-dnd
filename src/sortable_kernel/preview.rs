@@ -1,8 +1,5 @@
-//! Live preview state for one sortable group: the projected offsets that
-//! slide displaced items, the selected batch, and the slots frozen at pickup
-//! (`PreviewTracker`). `use_group_preview` is the one way in; it recomputes
-//! on drag, hover and layout changes and is read by the group's items through
-//! `GroupContext`. Geometry lives in `slots.rs`, placement in `ops.rs`.
+//! Live preview state for one sortable group: the offsets that slide displaced
+//! items, the selected batch, and the slots frozen at pickup.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
@@ -378,11 +375,7 @@ const fn slot_placement(strategy: SortStrategy, from: usize, to: usize) -> Place
 }
 
 /// One group's view of the drag in flight: the item order and slots frozen
-/// at pickup, kept in a cache the preview memos and the drop both read.
-/// `Copy` handle. [`Self::pick_up`] freezes the cache for each drag that
-/// starts in the group and the preview methods re-sync it as the drag runs;
-/// [`Self::slot_drop`] and [`Self::holds_slot`] read it as it stands, since
-/// by drop time the drag state they would sync against is already gone.
+/// at pickup, read by both the preview memos and the drop. `Copy` handle.
 pub(super) struct PreviewTracker<K: SortableKey> {
     cache: CopyValue<LivePreviewCache<K>>,
     zone: ZoneId,
@@ -436,9 +429,8 @@ impl<K: SortableKey> PreviewTracker<K> {
         cache.slot_target = None;
     }
 
-    /// Slot targeting for a pointer at `pointer` (client coordinates): the
-    /// slot the item dragged out of slot `from` takes, remembered for the
-    /// next move.
+    /// The slot the item dragged out of `from` takes for a pointer at
+    /// `pointer` (client coordinates), remembered for the next move.
     fn track_slot(&self, from: usize, pointer: Point) -> Option<Option<usize>> {
         let delta = self.sync()?;
         let layout = slot_layout(*self.strategy.peek());
@@ -463,11 +455,8 @@ impl<K: SortableKey> PreviewTracker<K> {
 
     /// Where a pointer release at `client` puts `active` under slot
     /// targeting; `None` commits nothing (released on its own slot or
-    /// outside the slots).
-    ///
-    /// Reads the order and target the drag ended with (frozen at
-    /// [`Self::pick_up`]): by the time a drop is delivered the drag state is
-    /// already taken, so re-syncing would throw away the target the user saw.
+    /// outside the slots). Never re-syncs: the drag state is gone by drop
+    /// time, so that would lose the target the user saw.
     pub(super) fn slot_drop(&self, active: &K, client: Point) -> Option<DropPlacement<K>> {
         let delta = {
             let cache = self.cache.try_read().while_alive()?;
@@ -790,8 +779,7 @@ pub(super) fn use_group_preview<K: SortableKey>(inputs: PreviewInputs<K>) -> Gro
             if active.group != group_id {
                 return HashMap::new();
             }
-            // Slot targeting in a row or column shifts by measured pitch so
-            // rows of different sizes keep their spacing.
+            // Linear slot targeting shifts by measured pitch, not a uniform step.
             if let (true, SlotLayout::Linear(axis), CachedPlacement::Slot { index, .. }) =
                 (linear_slots, slot_layout(strategy), key.placement)
             {

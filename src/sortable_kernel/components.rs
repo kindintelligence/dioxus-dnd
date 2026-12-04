@@ -1,9 +1,5 @@
-//! The sortable components: `SortableProvider` owns one drag context for a
-//! key type; each `SortableGroup` registers as a drop zone and owns its
-//! preview (`GroupContext`); each `SortableItem` is both a `Draggable` and a
-//! drop zone inside its group. The one way in for apps is these components
-//! (or `SortableCollection`); groups report drops as `ReorderEvent`s and never
-//! mutate the caller's data.
+//! The sortable components: a provider per key type, groups that own their
+//! preview, and items that are both draggables and drop zones.
 
 use crate::core::access::TryAccess;
 use std::cell::Cell;
@@ -131,9 +127,7 @@ enum SourceMotion {
 }
 
 /// Inline style a sortable item owes the DOM this render. Each part is
-/// `Unchanged` at rest and emits an explicit reset once when it ends, because
-/// dioxus-web re-applies any inline property a new `style` string omits, so
-/// an omitted property would otherwise stay stuck.
+/// `Unchanged` at rest and emits an explicit reset once when it ends.
 struct ItemStyle<'a> {
     surface: &'static str,
     surface_props: &'static [&'static str],
@@ -395,8 +389,7 @@ pub fn SortableGroup<K: SortableKey>(
     #[props(default)] strategy: SortStrategy,
     #[props(default)] activation: Option<ActivationPolicy>,
     /// Optional filter gating drops onto this group and all of its [`SortableItem`] children
-    /// (for example, WIP limits or category rules). The [`DropQuery`] carries the
-    /// payload, source zone, proposed effect, input mode, and drag id.
+    /// (for example, WIP limits or category rules).
     #[props(default)]
     accepts: Option<Callback<DropQuery<SortablePayload<K>>, bool>>,
     /// Collision priority for overlapping or competing groups (higher wins; default `0`).
@@ -955,8 +948,7 @@ pub fn SortableItem<K: SortableKey>(
     let strategy = *group.strategy.read();
     let targeting = *group.targeting.read();
     let activation = group.activation.read().clone().unwrap_or_default();
-    // A handle owns the gesture: it drags on first movement, and the rest of
-    // the item stays free to scroll and select.
+    // A handle owns the gesture, so it drags on first movement.
     let uses_handle = activation.uses_handle();
     let touch = if uses_handle {
         TouchSense::Immediate
@@ -1338,11 +1330,9 @@ pub fn SortableItem<K: SortableKey>(
             }
         }
     }
-    // One gesture per provider: a second pointer pressing another item never
-    // takes over a drag in flight (the dragged item still sees it, for pinch).
-    // A press that may start a drag re-measures the group while it is still
-    // at rest, so renderers that measure asynchronously have clean slots by
-    // the time the drag picks up.
+    // One gesture per provider: another item's press never takes over a drag
+    // in flight. A press that may start one re-measures the group at rest, so
+    // async renderers have clean slots by pickup.
     if let Some(slot) = merged_attrs
         .iter_mut()
         .find(|attr| attr.name == "onpointerdown")

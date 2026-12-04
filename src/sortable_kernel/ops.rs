@@ -1,9 +1,5 @@
-//! Reorder planning: pure functions that turn a `ReorderEvent` into a
-//! permutation of the caller's keys. One planner (`plan_same_group_order`,
-//! `plan_group_reorder`) serves both the live preview and the final
-//! `apply_*` helpers, so a drop lands exactly where the preview showed it.
-//! No signals, no rendering; plan on the keys first, then mutate, so a
-//! missing item leaves the caller's collection untouched.
+//! Reorder planning: pure functions that turn a `ReorderEvent` into a new key
+//! order, shared by the live preview and the `apply_*` helpers.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, Hash};
@@ -40,8 +36,7 @@ fn plan_single_move_order(len: usize, from: usize, to: usize) -> Vec<usize> {
     order
 }
 
-/// Where one item moves within its own list: the single-item step of the
-/// planner, shared with index-based callers (`SortableList`'s `SortEvent`).
+/// Where one item moves within its own list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SingleMove {
     /// Remove the item at `from` and insert it at `to`.
@@ -596,14 +591,13 @@ fn apply_group_plan<T, K, S: BuildHasher>(
     }
 }
 
-/// Apply a [`ReorderEvent`] to one list of keys `K`, moving the single
-/// `active` item or the whole multi-select batch in `event.selected`, exactly
-/// as the live preview placed it.
+/// Apply a [`ReorderEvent`] to one list of keys `K`, moving `active` or the
+/// multi-select batch in `event.selected`.
 ///
 /// Returns [`ReorderOutcome::CrossGroup`] for a move between groups (use
-/// [`apply_group_reorder`]); missing items leave `items` untouched. One item
-/// dropped [`On`](DropPlacement::On) another swaps with it; a batch is
-/// inserted contiguously just before it, in batch order.
+/// [`apply_group_reorder`]); missing items leave `items` untouched. Dropped
+/// [`On`](DropPlacement::On) an item, one item swaps with it and a batch lands
+/// just before it.
 pub fn apply_reorder<K: Eq + Hash>(items: &mut Vec<K>, event: &ReorderEvent<K>) -> ReorderOutcome {
     if event.from_group != event.to_group {
         return ReorderOutcome::CrossGroup;
@@ -630,12 +624,12 @@ where
 }
 
 /// Apply a same-group or cross-group [`ReorderEvent`] to a map of groups of
-/// keys `K`, moving the single `active` item or the whole multi-select batch
-/// in `event.selected` (gathered from any group, in batch order).
+/// keys `K`, moving `active` or the multi-select batch in `event.selected`
+/// (gathered from any group, in batch order).
 ///
-/// Missing items leave `groups` untouched. One item dropped
-/// [`On`](DropPlacement::On) another swaps with it, across groups too; a
-/// batch is inserted contiguously just before it.
+/// Missing items leave `groups` untouched. Dropped [`On`](DropPlacement::On)
+/// an item, one item swaps with it (across groups too) and a batch lands just
+/// before it.
 pub fn apply_group_reorder<K, S>(
     groups: &mut HashMap<SortableGroupId, Vec<K>, S>,
     event: &ReorderEvent<K>,

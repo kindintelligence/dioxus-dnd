@@ -231,9 +231,7 @@ pub fn CanvasDropZone<T: DndPayload>(
     /// Announced to screen readers when a keyboard drag targets the canvas.
     #[props(default)]
     label: Option<String>,
-    /// Return `false` to reject a drag (suppresses highlight and drop). The
-    /// [`DropQuery`] carries the payload, source zone, proposed effect, input
-    /// mode, and drag id.
+    /// Return `false` to reject a drag (suppresses highlight and drop).
     #[props(default)]
     accepts: Option<Callback<DropQuery<T>, bool>>,
     /// Effects this canvas zone supports. Defaults to `DropEffects::ALL`.

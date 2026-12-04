@@ -592,9 +592,8 @@ fn resolve_drop_intent<T: Clone + 'static>(
     cb.call((query, second)).then_some(second)
 }
 
-/// The query a delivered drop was accepted with, rebuilt from its outcome so
-/// the drop-time intent check sees what the hover check saw. The row allows
-/// every effect, so the negotiated `effect` is the proposed one.
+/// The query a delivered drop was accepted with. The row allows every effect,
+/// so the negotiated `effect` is the proposed one.
 fn outcome_query<T: Clone>(outcome: &DropOutcome<T>) -> DropQuery<T> {
     DropQuery {
         payload: outcome.payload.clone(),
@@ -656,8 +655,7 @@ pub fn TreeNodeTarget<T: DndPayload>(
     #[props(default)]
     on_expand: Option<EventHandler<NodeId>>,
     /// Reject drops (typically: cycle prevention). Receives the drag's
-    /// [`DropQuery`] (payload, source zone, proposed effect, input mode, drag
-    /// id) and the [`DropIntent`] being tested.
+    /// [`DropQuery`] and the [`DropIntent`] being tested.
     #[props(default)]
     accepts: Option<Callback<(DropQuery<T>, DropIntent), bool>>,
     on_drop: EventHandler<TreeDropEvent<T>>,

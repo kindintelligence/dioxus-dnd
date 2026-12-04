@@ -181,9 +181,8 @@ impl fmt::Display for ReorderMode {
 pub enum DragHandleMode {
     /// The entire row is draggable under the given [`TouchSense`] policy.
     WholeRow(TouchSense),
-    /// Only a dedicated `[data-sort-handle]` grip (a focusable button with
-    /// `touch-action: none`) initiates pointer and keyboard drags, on first
-    /// movement; the rest of the row stays free to scroll and select.
+    /// Only a dedicated `[data-sort-handle]` grip (`touch-action: none`)
+    /// initiates drags, leaving the rest of the row free to scroll.
     Grip(Option<Callback<usize, Element>>),
 }
 
@@ -252,8 +251,6 @@ pub(crate) fn checked_sort_event(
 /// Resolve the drop target row for a pointer at `at` against pre-displacement
 /// `rects`. Adopts a row once `at` crosses its midpoint in the travel direction,
 /// clears on the source row `from`, and keeps `current` outside all rects.
-/// This is the rule [`SortableList`] uses to pick the row whose slot a drop
-/// takes.
 #[must_use]
 pub fn pointer_target(
     rects: &HashMap<usize, Rect>,
@@ -286,14 +283,10 @@ pub fn apply_sort<T>(list: &mut [T], ev: SortEvent) {
 
 /// Headless drag-to-reorder list keyed by index, emitting [`SortEvent`] on drop.
 ///
-/// A thin layer over the stable-ID kernel: it mounts its own
-/// [`SortableProvider`], so rows drag by pointer, touch and keyboard
-/// (`Space`/`Enter` pick up and drop, arrows choose the row, `Escape`
-/// cancels) and a built-in live region voices each step. Sets
-/// `data-dragging="true"` on the active row and `data-drop-target="true"` on
-/// the row whose slot the drop takes (both absent while idle). With
+/// Sets `data-dragging="true"` on the active row and `data-drop-target="true"`
+/// on the row whose slot the drop takes (both absent while idle). With
 /// `overlay` set, the source row is hidden in place while `overlay(index)`
-/// floats at the pointer and glides into the landing slot on drop.
+/// floats at the pointer.
 #[component]
 pub fn SortableList(
     /// Number of items.
@@ -321,9 +314,8 @@ pub fn SortableList(
     #[props(default)]
     handle: DragHandleMode,
     /// Stable render identity for each item. Supply this whenever rows own
-    /// hook state or focus and the backing collection can reorder. It also
-    /// lets a drag follow its item when rows are added or removed mid-drag;
-    /// without it, such a change ends the drag.
+    /// hook state or focus and the backing collection can reorder; without
+    /// it, adding or removing rows mid-drag ends the drag.
     #[props(default)]
     item_key: Option<Callback<usize, String>>,
     /// Semantic HTML tag for the list container (defaults to [`ElementTag::Div`],

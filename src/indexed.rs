@@ -1,17 +1,6 @@
 //! The index-based face of the sortable kernel, shared by
 //! [`SortableList`](crate::sortable::SortableList) and
 //! [`SortableGrid`](crate::grid::SortableGrid).
-//!
-//! Shape: an adapter. [`use_indexed_sortable`] mounts a private
-//! [`SortableProvider`] keyed by [`RowKey`], renders every row as a
-//! [`SortableItem`] in one slot-targeting [`SortableGroup`], and turns the
-//! kernel's [`ReorderEvent`]s back into index-based [`SortEvent`]s. Gestures,
-//! geometry, keyboard drags, announcements, previews and settling all come
-//! from the kernel; this module only maps indices to keys and places the
-//! auxiliary elements where the container's content model allows them.
-//!
-//! The one way in is [`use_indexed_sortable`]; lists and grids differ only
-//! in the [`SortStrategy`] and grip they pass.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -124,8 +113,6 @@ fn row_keys(
 /// The index-based [`SortEvent`] a kernel reorder means for `rows`, or `None`
 /// when it moves nothing or names a row that is gone.
 pub(crate) fn sort_event(rows: &[RowKey], event: &ReorderEvent<RowKey>) -> Option<SortEvent> {
-    // Every planner outcome other than a move (`NoOp`, a row that is gone)
-    // means there is no `SortEvent` to emit.
     let (from, to) = match plan_single_move(rows, &event.active, &event.target).ok()? {
         SingleMove::Move { from, to } => (from, to),
         SingleMove::Swap { from, with } => (from, with),
@@ -153,8 +140,7 @@ impl GapPreview {
     }
 }
 
-/// The dragged row's own preview: hidden under an overlay, else riding the
-/// list's axis or gliding into its grid slot while the gap opens.
+/// The dragged row's own preview for this strategy, overlay and gap.
 const fn source_preview(
     strategy: SortStrategy,
     has_overlay: bool,
@@ -194,10 +180,8 @@ pub(crate) struct IndexedSortableProps {
 /// A self-contained index-based sortable: its own provider, one
 /// slot-targeting group, one item per row.
 ///
-/// Runs hooks, so the owning component calls it exactly once per render. It
-/// is a function, not a component, because rows render through the caller's
-/// callbacks, whose closures change without changing identity: a nested
-/// component would never see that the rows changed, but the owner re-renders.
+/// A hook, not a component: the caller's render callbacks change without
+/// changing identity, so only the owner re-renders when rows change.
 pub(crate) fn use_indexed_sortable(props: IndexedSortableProps) -> Element {
     let IndexedSortableProps {
         len,
@@ -295,8 +279,7 @@ pub(crate) fn use_indexed_sortable(props: IndexedSortableProps) -> Element {
     });
 
     let content_model = as_tag.content_model();
-    // The stylesheet, live region and overlay, in a hidden cell for table
-    // containers (where only cells may hold them).
+    // Tables may only hold the stylesheet, live region and overlay in a cell.
     let aux_cell = || {
         rsx! {
             td { style: "padding: 0; border: 0;",
@@ -359,9 +342,8 @@ pub(crate) fn use_indexed_sortable(props: IndexedSortableProps) -> Element {
     };
     rsx! {
         SortableProvider::<RowKey> {
-            // Every release resolves to a row or the list itself, so a release
-            // outside the slots still lands (committing nothing) and the
-            // overlay glides home instead of vanishing.
+            // Every release lands on a row or the list, so the overlay glides
+            // home instead of vanishing.
             release: ReleasePolicy::default().with_recovery_radius(f64::MAX),
             EndDragOfMissingRow { keys }
             {body}
@@ -387,8 +369,7 @@ fn EndDragOfMissingRow(keys: Rc<[RowKey]>) -> Element {
     rsx! {}
 }
 
-/// A grip row: the `[data-sort-handle]` grip (a focusable button that starts
-/// pointer and keyboard drags) beside the row's content.
+/// A grip row: the `[data-sort-handle]` grip beside the row's content.
 fn grip_row(
     ix: usize,
     glyph: Option<Callback<usize, Element>>,
