@@ -108,7 +108,7 @@ Zero-DOM host bridge rendered inside `DndProvider<T>` (no-op if unjoined). Prop:
 - **Shared tao events.** `ModifiersChanged` updates live world modifiers; `Resized` and
   `ScaleFactorChanged` refresh that window's zone rects (via `refresh_window_rects(joined.key)`).
 - **Diagnostics.** `tracing` at `debug` logs `"bridge leg engaged"` with `leg` set to
-  `cursor-poller`, `release`, `x11-deadspace`, or `raw-input`.
+  `macos-nsevent`, `x11-deadspace`, `release`, or `raw-input`.
 
 ## `DndWorld`
 
