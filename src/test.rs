@@ -72,7 +72,7 @@ pub fn DragSimProbe<T: DndPayload>(
         dnd: use_dnd::<T>(),
         registry: use_zone_registry::<T>(),
         settle: try_use_context::<SettleFlag<T>>(),
-        membership: try_use_context::<WorldMembership<T>>().and_then(|m| m.0),
+        membership: try_use_context::<WorldMembership<T>>().and_then(|m| m.joined),
         completion,
         completions,
         strings,

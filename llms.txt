@@ -3,12 +3,12 @@
 > Headless, accessible, pure-Rust drag-and-drop primitives for Dioxus: typed in-memory payloads, pointer/touch/keyboard parity, FLIP and drop-settle animations, sortable lists and grids, kanban boards, trees, pan/zoom canvases, multi-select, OS file drops, native DataTransfer interop, headless unit testing, and multi-window desktop drags.
 
 - **Crate version**: `4.0.0` (4.0 API surface)
-- **Dioxus**: `dioxus = "=0.8.0-alpha.1"` (requires `document` and `mounted` features; `dioxus-desktop = "=0.8.0-alpha.1"` for `desktop`)
+- **Dioxus**: `dioxus = "=0.8.0-alpha.4"` (`default-features = false`, features `["macro", "html", "signals", "hooks", "document", "mounted"]`, omitting `launch`; `dioxus-timers = "=0.8.0-alpha.4"`; `dioxus-desktop = "=0.8.0-alpha.4"` for `desktop`)
 - **MSRV**: Rust `1.88` (edition 2021)
 - **License**: MIT
 - **One-stop import**: `use dioxus_dnd::prelude::*;` (test helpers: `use dioxus_dnd::test::*;`; lower-level desktop glue: `use dioxus_dnd::desktop::*;`)
 - **Feature flags** (all off by default):
-  - `web`: Native browser pointer capture (`web-sys`), synchronous `FlipItem`/`SettleSlot`/`SortableItem` DOM measurements, and Escape/blur pointer-drag cancellation. Recommended for web builds.
+  - `web`: Synchronous `FlipItem`/`SettleSlot`/`SortableItem`/grab-offset DOM measurements (`web-sys`), `TransitionEvent::property_name`, `Performance::now` clock, and window Escape/blur pointer-drag cancellation. Recommended for web builds (pointer capture works natively via `MountedData` even without `web`).
   - `serde`: Typed JSON `DataTransfer` interop across separate apps (`TypedDragSource`, `TypedDropZone`, `external::typed`, `TypedPayloadError`).
   - `desktop`: Multi-window desktop glue (`MultiWindowProvider`, `use_window_geometry_feed`, `DragBridge`) via `dioxus-desktop`.
 
@@ -33,7 +33,7 @@
 2. **Source -> Target -> Outcome**: `Draggable<T>` starts a gesture -> `ZoneRegistry<T>` tracks mounted `DropZone<T>` rects -> release runs `ReleasePolicy<T>` (collision detector + `priority` + 48px default recovery radius + `DropEffects` negotiation) -> `DropZone::on_drop` receives `DropOutcome<T>` (`payload`, `from`, `to`, `effect`, `mode`, `client`, `element`, `grab`, `edge`) -> `Draggable::on_drag_end` fires once with `DragCompletion`.
 3. **Unified pointer, touch, and keyboard input**: Pointer events drive mouse, touch, and pen (`DragMode::Pointer(PointerKind)`). `TouchSense::Auto` (default) keeps vertical scroll (`touch-action: pan-y`) and promotes on 250ms hold or sideways pull. Every `Draggable` supports keyboard drags (`Space`/`Enter` pick up and drop, arrows navigate spatially, `Right`/`Left` descend/ascend nested `ParentZone`s mirrored under `Direction::Rtl`, `Escape` cancels, focus restores after remount). Pair with `LiveRegion<T>` (or `SortableProvider { live_region: true }`) and `DndStrings`.
 4. **Floating ghost and drop-settle (`DragOverlay<T>` / `SortableOverlay<K>`)**: Renders pinned to the pointer during pointer drags (skipped for keyboard), optionally constrained by `modifiers: Vec<DragModifier>`. Supply content via `render`, `render_snapshot`, or `children`. Passing `settle: SettleConfig::default()` glides the ghost into the receiving zone (or a newly landed `SettleSlot<T> { active: true }` / automatic `SortableItem<K>`) before clearing `payload()`, emitting `data-settling="true"` on both ghost and landing slot.
-5. **Multi-window desktop (`DndWorld<T>` + `MultiWindowProvider<T>`)**: Create one process-lived `DndWorld<T>` with `use_dnd_world::<T>()`, create shared state with `use_dnd_model(...)`, seed sibling windows via `world.vdom(root).with_root_context(model)`, and wrap each window in `MultiWindowProvider<T>` (which installs `use_window_geometry_feed` above `DndProvider<T>` and `DragBridge<T>` inside).
+5. **Multi-window desktop (`DndWorld<T>` + `MultiWindowProvider<T>`)**: Create one process-lived `DndWorld<T>` with `use_dnd_world::<T>()` and shared state with `use_dnd_model(...)` in the root window, spawn sibling windows declaratively with `dioxus::desktop::Window` (inheriting both contexts automatically, even when nested inside another window's provider; `world.vdom(root)` remains available for separate `VirtualDom`s), and wrap each window in `MultiWindowProvider<T>` (which installs `use_window_geometry_feed` above `DndProvider<T>` and `DragBridge<T>` inside).
 6. **Headless styling & semantic HTML contract**: Components ship no visual CSS, support semantic elements via `as_tag: ElementTag` / `item_tag: ElementTag` (or zero-wrapper headless hooks `use_drop_zone_attrs` / `use_draggable_attrs`), forward `class`/`style`/attributes (protecting behavior-critical styles and event handlers), and expose presence-based `data-*` attributes (present as `"true"` or value when active, absent otherwise): `data-dragging`, `data-disabled`, `data-active`, `data-over`, `data-rejected`, `data-edge` (`"top" | "right" | "bottom" | "left"`), `data-drop-target`, `data-intent` (`"before" | "after" | "into"`), `data-target-depth` (`"<n>"`), `data-selected`, `data-settling`, `data-no-drag`, `data-sortable-group`, `data-sortable-item`, `data-reorder` (`"up" | "down"`), `data-dnd-handle`, `data-sort-handle`, `data-sort-content`, `data-sort-overlay`, `data-mode` (`"insert" | "swap"`), `data-dnd-motion`.
 
 ## Module & Type Reference
@@ -402,27 +402,34 @@ fn CrossAppTransfer() -> Element {
 ### 9. Multi-Window Desktop (`features = ["desktop"]`)
 
 ```rust
+use dioxus::desktop::{Window, WindowBuilder, WindowConfig};
+
 #[derive(Clone)]
 struct AppModel { cards: Signal<Vec<Card>> }
 
 fn main_window() -> Element {
-    let world = use_dnd_world::<Card>();
-    let model = use_dnd_model(|| AppModel { cards: Signal::new(vec![]) });
-    let tray_model = model.clone();
-    let open_tray = move |_| {
-        let dom = world.vdom(tray_window).with_root_context(tray_model.clone());
-        dioxus::desktop::window().new_window(dom, Default::default());
-    };
+    let _world = use_dnd_world::<Card>();
+    let _model = use_dnd_model(|| AppModel { cards: Signal::new(vec![]) });
+    let mut show_tray = use_signal(|| false);
     rsx! {
         MultiWindowProvider::<Card> {
-            button { onclick: open_tray, "Open tray" }
+            button { onclick: move |_| show_tray.set(true), "Open tray" }
             LiveRegion::<Card> {}
             DragOverlay::<Card> { settle: SettleConfig::default(), render: move |c: Card| rsx! { "{c.title}" } }
+        }
+        if show_tray() {
+            Window {
+                config: WindowConfig::new()
+                    .with_window(WindowBuilder::new().with_title("Tray")),
+                onclose: move |_| show_tray.set(false),
+                TrayWindow {}
+            }
         }
     }
 }
 
-fn tray_window() -> Element {
+#[component]
+fn TrayWindow() -> Element {
     let _model = use_context::<AppModel>();
     rsx! {
         MultiWindowProvider::<Card> {
@@ -479,7 +486,7 @@ fn VirtualSlice(first: usize, last: usize, total: usize, mut scroll_top: Signal<
 
 | Old API | New Replacement | Notes |
 |---|---|---|
-| `dioxus = "0.7.x"`, MSRV `1.85` | `dioxus = "=0.8.0-alpha.1"`, `dioxus-desktop = "=0.8.0-alpha.1"`, MSRV `1.88` | Exact alpha.1 pin; keep `document` and `mounted` features enabled. |
+| `dioxus = "0.7.x"` / `0.8.0-alpha.1`, MSRV `1.85` | `dioxus = "=0.8.0-alpha.4"`, `dioxus-timers = "=0.8.0-alpha.4"`, `dioxus-desktop = "=0.8.0-alpha.4"`, MSRV `1.88` | Exact alpha.4 pin; keep `document` and `mounted` features enabled (library omits `launch`); desktop apps use declarative `dioxus::desktop::Window` instead of removed `window().new_window(...)`. |
 
 ### Core
 

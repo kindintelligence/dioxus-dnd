@@ -5,6 +5,7 @@ use std::fmt;
 
 use dioxus::prelude::ReadableExt;
 
+use crate::core::platform::HostWindowToken;
 use crate::core::types::{DropEffect, GlobalPoint, Point, ScaleFactor, ZoneId};
 use crate::core::DropQuery;
 
@@ -12,8 +13,19 @@ use super::geometry::{WindowGeometry, WindowKey};
 use super::state::{set_if_changed, try_peek_copy, DndWorld, WindowRecord, ZoneLocation};
 
 /// Wrapped `Option` so isolated nested providers shadow an ancestor's world
-/// membership instead of inheriting it via `try_use_context`.
-pub(crate) struct WorldMembership<T: Clone + 'static>(pub(crate) Option<JoinedWindow<T>>);
+/// membership instead of inheriting it via `try_use_context`, while tracking
+/// the enclosing desktop OS window token so a declarative
+/// `dioxus::desktop::Window` child inside a provider still joins the world.
+pub(crate) struct WorldMembership<T: Clone + 'static> {
+    pub(crate) joined: Option<JoinedWindow<T>>,
+    pub(crate) host_window: Option<HostWindowToken>,
+}
+
+impl<T: Clone + 'static> WorldMembership<T> {
+    pub(crate) fn is_same_window(&self, current_host: Option<HostWindowToken>) -> bool {
+        self.host_window == current_host
+    }
+}
 
 impl<T: Clone + 'static> Copy for WorldMembership<T> {}
 impl<T: Clone + 'static> Clone for WorldMembership<T> {
@@ -342,7 +354,7 @@ mod tests {
 
     #[test]
     fn present_overlay_with_scaling_anchors_scaled_and_unscaled_ghosts_across_mixed_dpi() {
-        let mut dom = VirtualDom::new(|| {
+        fn app() -> Element {
             let world = use_hook(DndWorld::<String>::new);
             use_dnd_provider::<String>();
             let settle = use_context::<SettleFlag<String>>();
@@ -501,7 +513,108 @@ mod tests {
             );
             assert!(world.finish_settle_from(key_b));
             rsx! {}
-        });
+        }
+        let mut dom = VirtualDom::new(app);
         dom.rebuild_in_place();
+    }
+
+    #[test]
+    fn nested_provider_isolates_within_same_window_but_joins_across_distinct_host_window() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        use crate::core::world::{use_dnd_world, use_joined_window};
+
+        #[derive(Default, PartialEq)]
+        struct Observed {
+            outer: Option<JoinedWindow<u8>>,
+            same_window_nested: Option<JoinedWindow<u8>>,
+            portal_without_feed: Option<JoinedWindow<u8>>,
+            portal_with_feed: Option<JoinedWindow<u8>>,
+            portal_own_geom: Option<WindowGeometry>,
+        }
+
+        #[component]
+        fn SameWindowNested(out: Rc<RefCell<Observed>>) -> Element {
+            use_dnd_provider::<u8>();
+            out.borrow_mut().same_window_nested = use_joined_window::<u8>();
+            rsx! {}
+        }
+
+        #[component]
+        fn PortalWindowWithoutFeed(out: Rc<RefCell<Observed>>) -> Element {
+            use_context_provider(|| HostWindowToken::for_test(2));
+            rsx! { PortalInnerWithoutFeed { out } }
+        }
+
+        #[component]
+        fn PortalInnerWithoutFeed(out: Rc<RefCell<Observed>>) -> Element {
+            use_dnd_provider::<u8>();
+            out.borrow_mut().portal_without_feed = use_joined_window::<u8>();
+            rsx! {}
+        }
+
+        #[component]
+        fn PortalWindowWithFeed(out: Rc<RefCell<Observed>>) -> Element {
+            use_context_provider(|| HostWindowToken::for_test(3));
+            let own_geom = use_context_provider(WindowGeometry::new);
+            out.borrow_mut().portal_own_geom = Some(own_geom);
+            rsx! { PortalInnerWithFeed { out } }
+        }
+
+        #[component]
+        fn PortalInnerWithFeed(out: Rc<RefCell<Observed>>) -> Element {
+            use_dnd_provider::<u8>();
+            out.borrow_mut().portal_with_feed = use_joined_window::<u8>();
+            rsx! {}
+        }
+
+        #[component]
+        fn OuterWindow(out: Rc<RefCell<Observed>>) -> Element {
+            use_dnd_provider::<u8>();
+            out.borrow_mut().outer = use_joined_window::<u8>();
+            rsx! {
+                SameWindowNested { out: out.clone() }
+                PortalWindowWithoutFeed { out: out.clone() }
+                PortalWindowWithFeed { out }
+            }
+        }
+
+        fn app(out: Rc<RefCell<Observed>>) -> Element {
+            use_dnd_world::<u8>();
+            use_context_provider(|| HostWindowToken::for_test(1));
+            use_context_provider(WindowGeometry::new);
+            rsx! {
+                OuterWindow { out }
+            }
+        }
+
+        let observed = Rc::new(RefCell::new(Observed::default()));
+        let mut dom = VirtualDom::new_with_props(app, observed.clone());
+        dom.rebuild_in_place();
+
+        let obs = observed.borrow();
+        let outer = obs.outer.expect("outer window must join world");
+        assert!(
+            obs.same_window_nested.is_none(),
+            "nested provider in same host window must remain isolated"
+        );
+        let portal_no_feed = obs
+            .portal_without_feed
+            .expect("provider in distinct host window portal must join world");
+        assert_ne!(portal_no_feed.key, outer.key);
+        assert_ne!(
+            portal_no_feed.geometry, outer.geometry,
+            "portal provider without its own feed must not inherit outer window geometry"
+        );
+        let portal_with_feed = obs
+            .portal_with_feed
+            .expect("portal provider with its own feed must join world");
+        assert_ne!(portal_with_feed.key, outer.key);
+        assert_eq!(
+            Some(portal_with_feed.geometry),
+            obs.portal_own_geom,
+            "portal provider must use its own fresh WindowGeometry"
+        );
     }
 }

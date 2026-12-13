@@ -11,8 +11,10 @@ use super::{use_window_geometry_feed, DragBridge};
 /// feed above [`DndProvider`] and [`DragBridge`] inside it.
 ///
 /// Warns once and falls back to isolated drag state if no `DndWorld<T>` is
-/// in context (create with [`crate::core::use_dnd_world`] and seed siblings
-/// with [`DndWorld::vdom`]) or if nested under another `DndProvider<T>`.
+/// in context (create with [`crate::core::use_dnd_world`] above all
+/// `dioxus::desktop::Window` children, or seed separate `VirtualDom`s with
+/// [`DndWorld::vdom`]) or if nested under another `DndProvider<T>` in the
+/// same OS window.
 #[component]
 pub fn MultiWindowProvider<T: DndPayload>(
     /// Layout direction forwarded to [`DndProvider`].
@@ -29,8 +31,10 @@ pub fn MultiWindowProvider<T: DndPayload>(
 ) -> Element {
     use_window_geometry_feed();
     use_hook(|| {
+        let host_window = crate::core::platform::current_host_window_token();
         let has_world = try_consume_context::<DndWorld<T>>().is_some();
-        let has_ancestor_provider = try_consume_context::<WorldMembership<T>>().is_some();
+        let has_ancestor_provider = try_consume_context::<WorldMembership<T>>()
+            .is_some_and(|ancestor| ancestor.is_same_window(host_window));
         if let Some(issue) = WiringIssue::detect(has_world, has_ancestor_provider) {
             tracing::warn!(
                 target: "dioxus_dnd::desktop",
@@ -80,8 +84,9 @@ impl WiringIssue {
                  the nested provider's drags will otherwise remain isolated"
             }
             Self::MissingWorld => {
-                "MultiWindowProvider mounted without a DndWorld in context; call use_dnd_world in one \
-                 window and create siblings with DndWorld::vdom; this window's drags will remain isolated"
+                "MultiWindowProvider mounted without a DndWorld in context; call use_dnd_world \
+                 above your declarative Window children (or seed separate VirtualDoms with \
+                 DndWorld::vdom); this window's drags will remain isolated"
             }
         }
     }

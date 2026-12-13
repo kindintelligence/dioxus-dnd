@@ -120,14 +120,15 @@ pub(crate) use delivery::{
 pub(crate) use handle::ActivatorContext;
 pub(crate) use overlay::{is_transform_transition, overlay_style};
 pub(crate) use pointer::{
-    pointer_client, primary_press, primary_press_for, touch_style, CssAnimationTimer, HoldTimer,
+    pointer_client, primary_press, primary_press_for, sleep_or_pending, touch_style, DelayTimer,
+    HoldTimer,
 };
 
 /// Z-index for full-viewport pointer-capture fallback shields (below `OVERLAY_Z_INDEX`).
 pub(crate) const CAPTURE_SHIELD_Z_INDEX: u32 = 9998;
 
 /// HTML content-model category governing how auxiliary elements (capture shields,
-/// CSS timers, reduced-motion stylesheets) must be wrapped inside an element.
+/// hidden file inputs, reduced-motion stylesheets) must be wrapped inside an element.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TagContentModel {
     Flow,

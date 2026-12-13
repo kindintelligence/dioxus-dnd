@@ -171,9 +171,11 @@ Data attributes (present when true, absent otherwise):
   target). Measured at mount and drag start; `RectRefresh` pings shift cached slots by wrapper
   movement instead of re-measuring mid-transition transforms.
 - **Commit & robustness:** Release outside row bounds cancels; state clears before `on_sort`.
-  `overlay` activates only when source rect and press/pointer positions are known. Without native
-  pointer capture (enabled by `web` feature), a full-viewport capture-substitute layer tracks moves,
-  recovers off-list releases on return, and suppresses Android's long-press menu mid-gesture.
+  `overlay` activates only when source rect and press/pointer positions are known. Native pointer
+  capture uses Dioxus's `MountedData::{set,release}_pointer_capture` across web, desktop, and
+  native renderers (no `web` feature required); while async capture is pending or on renderers
+  without pointer capture, a full-viewport capture-substitute layer tracks moves, recovers off-list
+  releases on return, and suppresses Android's long-press menu mid-gesture.
 
 ## `SortableGrid`
 

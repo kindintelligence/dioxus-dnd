@@ -23,10 +23,12 @@ pub(super) enum NavKey {
 /// Mirrors horizontal arrows under RTL per the WAI-ARIA tree convention.
 pub(super) fn nav_key(key: &Key, dir: Direction) -> Option<NavKey> {
     Some(match (key, dir) {
-        (Key::ArrowDown, _) => NavKey::Next,
-        (Key::ArrowUp, _) => NavKey::Prev,
-        (Key::ArrowRight, Direction::Ltr) | (Key::ArrowLeft, Direction::Rtl) => NavKey::Descend,
-        (Key::ArrowLeft, Direction::Ltr) | (Key::ArrowRight, Direction::Rtl) => NavKey::Ascend,
+        (Key::Named(NamedKey::ArrowDown), _) => NavKey::Next,
+        (Key::Named(NamedKey::ArrowUp), _) => NavKey::Prev,
+        (Key::Named(NamedKey::ArrowRight), Direction::Ltr)
+        | (Key::Named(NamedKey::ArrowLeft), Direction::Rtl) => NavKey::Descend,
+        (Key::Named(NamedKey::ArrowLeft), Direction::Ltr)
+        | (Key::Named(NamedKey::ArrowRight), Direction::Rtl) => NavKey::Ascend,
         _ => return None,
     })
 }
@@ -279,7 +281,7 @@ fn handle_key_down<T: DndPayload>(
         return;
     }
 
-    if matches!(key, Key::Escape) {
+    if matches!(key, Key::Named(NamedKey::Escape)) {
         evt.prevent_default();
         evt.stop_propagation();
         ctx.cancel_keyboard_drag.call(CancelReason::User);

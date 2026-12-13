@@ -1160,7 +1160,7 @@ mod tests {
 
     #[test]
     fn update_pointer_ignores_non_finite_and_proposed_effect_tracks_lifecycle() {
-        let mut dom = VirtualDom::new(|| {
+        fn app() -> Element {
             let state = use_store(DragState::<u8>::default);
             let announcement = use_signal(String::new);
             let mut dnd = use_hook(|| DndContext::managed(state, announcement));
@@ -1244,7 +1244,8 @@ mod tests {
             assert!(!dnd.has_refocus_peek());
             dnd.cancel();
             rsx! {}
-        });
+        }
+        let mut dom = VirtualDom::new(app);
         dom.rebuild_in_place();
     }
 }

@@ -196,8 +196,8 @@ pub(crate) fn is_transform_transition(evt: &TransitionEvent) -> bool {
     if let Some(property) = crate::core::platform::transition_property_name(evt) {
         return property == "transform";
     }
-    // Non-web / headless fallback: Dioxus 0.8.0-alpha.1 lacks `HasTransitionData`
-    // on `TransitionData`, and `Debug` delegates to `inner.property_name()`.
+    // Non-web / headless fallback: Dioxus 0.8.0-alpha.4 lacks `HasTransitionData`
+    // methods on `TransitionData`, and `Debug` delegates to `inner.property_name()`.
     let debug = format!("{:?}", evt.data());
     debug.starts_with(r#"TransitionData { property_name: "transform","#)
 }
@@ -409,7 +409,7 @@ pub fn DragOverlay<T: DndPayload>(
     let _ = phantom;
     let mut dnd = use_dnd::<T>();
     let registry = try_use_zone_registry::<T>();
-    let membership = try_use_context::<WorldMembership<T>>().and_then(|m| m.0);
+    let membership = try_use_context::<WorldMembership<T>>().and_then(|m| m.joined);
     let window_geometry_ctx = try_use_context::<WindowGeometry>();
     let mut last_snapshot = use_hook(|| CopyValue::new(None::<CachedForDrag<DragSnapshot<T>>>));
     let mut last_drag_anchor = use_hook(|| CopyValue::new(None::<CachedForDrag<Point>>));
@@ -1355,7 +1355,7 @@ pub fn SettleSlot<T: DndPayload>(
 ) -> Element {
     let _ = phantom;
     let dnd = use_dnd::<T>();
-    let membership = try_use_context::<WorldMembership<T>>().and_then(|m| m.0);
+    let membership = try_use_context::<WorldMembership<T>>().and_then(|m| m.joined);
     let mut node = use_hook(|| CopyValue::new(None::<Rc<MountedData>>));
 
     // Handles `active` flipping true on an already-mounted element (`onmounted` covers fresh mounts).

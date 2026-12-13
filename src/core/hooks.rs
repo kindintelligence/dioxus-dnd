@@ -81,11 +81,25 @@ pub fn use_dnd_provider<T: Clone + 'static>() -> DndContext<T> {
         marker: std::marker::PhantomData,
     });
     // Publish `None` too so nested providers shadow ancestor membership like contexts.
+    // A distinct `dioxus-desktop` `DesktopContext` (from a declarative `Window`
+    // rendered inside another window's provider) is treated as a fresh window.
     let membership = use_hook(move || {
+        let host_window = super::platform::current_host_window_token();
+        let ancestor = try_consume_context::<WorldMembership<T>>();
+        let has_same_window_ancestor =
+            ancestor.is_some_and(|a| a.is_same_window(host_window));
+        let ancestor_geometry = ancestor
+            .filter(|a| !a.is_same_window(host_window))
+            .and_then(|a| a.joined)
+            .map(|j| j.geometry);
         let joined = try_consume_context::<DndWorld<T>>()
-            .filter(|_| try_consume_context::<WorldMembership<T>>().is_none())
+            .filter(|_| !has_same_window_ancestor)
             .map(|world| {
-                let geometry = try_consume_context::<WindowGeometry>().unwrap_or_default();
+                // Across a declarative `Window` portal, ignore an inherited outer
+                // `WindowGeometry` if the child window did not install its own feed.
+                let geometry = try_consume_context::<WindowGeometry>()
+                    .filter(|g| Some(*g) != ancestor_geometry)
+                    .unwrap_or_default();
                 let key = world.join(
                     geometry,
                     registry,
@@ -98,7 +112,10 @@ pub fn use_dnd_provider<T: Clone + 'static>() -> DndContext<T> {
                     geometry,
                 }
             });
-        provide_context(WorldMembership::<T>(joined));
+        provide_context(WorldMembership::<T> {
+            joined,
+            host_window,
+        });
         joined
     });
     use_drop(move || {
@@ -194,7 +211,7 @@ pub fn use_rect_refresh() -> RectRefresh {
 /// Fallible counterpart to [`use_rect_refresh`].
 #[must_use]
 pub fn try_use_rect_refresh() -> Option<RectRefresh> {
-    use_hook(try_consume_context)
+    try_use_context()
 }
 
 /// Grab the nearest `DndContext<T>` from context.
@@ -229,7 +246,7 @@ pub fn use_dnd<T: Clone + 'static>() -> DndContext<T> {
 /// Fallible counterpart to [`use_dnd`].
 #[must_use]
 pub fn try_use_dnd<T: Clone + 'static>() -> Option<DndContext<T>> {
-    use_hook(try_consume_context)
+    try_use_context()
 }
 
 /// Grab the zone registry (mounted drop zones, in order). Provided alongside
@@ -265,7 +282,7 @@ pub fn use_zone_registry<T: Clone + 'static>() -> ZoneRegistry<T> {
 /// Fallible counterpart to [`use_zone_registry`].
 #[must_use]
 pub fn try_use_zone_registry<T: Clone + 'static>() -> Option<ZoneRegistry<T>> {
-    use_hook(try_consume_context)
+    try_use_context()
 }
 
 /// A stable, auto-generated [`ZoneId`] for this component instance.
@@ -738,9 +755,10 @@ mod tests {
     use super::*;
     use crate::sortable::SortableProvider;
 
-    fn capture_panic(f: impl FnOnce()) -> String {
-        let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
-            .expect_err("expected hook call to panic");
+    fn capture_panic<R>(f: impl FnOnce() -> R) -> String {
+        let Err(err) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) else {
+            panic!("expected hook call to panic");
+        };
         if let Some(msg) = err.downcast_ref::<String>() {
             msg.clone()
         } else if let Some(msg) = err.downcast_ref::<&'static str>() {
@@ -754,15 +772,11 @@ mod tests {
     fn use_dnd_outside_provider_panics_with_actionable_message() {
         let seen = Rc::new(RefCell::new(None::<String>));
         let seen_app = seen.clone();
-        let mut dom = VirtualDom::new_with_props(
-            |slot: Rc<RefCell<Option<String>>>| {
-                *slot.borrow_mut() = Some(capture_panic(|| {
-                    let _ = use_dnd::<u32>();
-                }));
-                rsx! {}
-            },
-            seen_app,
-        );
+        fn app(slot: Rc<RefCell<Option<String>>>) -> Element {
+            *slot.borrow_mut() = Some(capture_panic(use_dnd::<u32>));
+            rsx! {}
+        }
+        let mut dom = VirtualDom::new_with_props(app, seen_app);
         dom.rebuild_in_place();
         let msg = seen.borrow().clone().expect("panic captured");
         assert!(msg.contains("DndProvider<u32>"), "{msg}");
@@ -784,9 +798,7 @@ mod tests {
 
         #[component]
         fn Child(props: SlotProps) -> Element {
-            *props.slot.borrow_mut() = Some(capture_panic(|| {
-                let _ = use_dnd::<u32>();
-            }));
+            *props.slot.borrow_mut() = Some(capture_panic(use_dnd::<u32>));
             rsx! {}
         }
 
@@ -813,15 +825,11 @@ mod tests {
     fn use_zone_registry_outside_provider_panics_with_actionable_message() {
         let seen = Rc::new(RefCell::new(None::<String>));
         let seen_app = seen.clone();
-        let mut dom = VirtualDom::new_with_props(
-            |slot: Rc<RefCell<Option<String>>>| {
-                *slot.borrow_mut() = Some(capture_panic(|| {
-                    let _ = use_zone_registry::<u32>();
-                }));
-                rsx! {}
-            },
-            seen_app,
-        );
+        fn app(slot: Rc<RefCell<Option<String>>>) -> Element {
+            *slot.borrow_mut() = Some(capture_panic(use_zone_registry::<u32>));
+            rsx! {}
+        }
+        let mut dom = VirtualDom::new_with_props(app, seen_app);
         dom.rebuild_in_place();
         let msg = seen.borrow().clone().expect("panic captured");
         assert!(msg.contains("DndProvider<u32>"), "{msg}");
@@ -842,9 +850,7 @@ mod tests {
 
         #[component]
         fn Child(props: SlotProps) -> Element {
-            *props.slot.borrow_mut() = Some(capture_panic(|| {
-                let _ = use_zone_registry::<u32>();
-            }));
+            *props.slot.borrow_mut() = Some(capture_panic(use_zone_registry::<u32>));
             rsx! {}
         }
 
@@ -872,15 +878,11 @@ mod tests {
     fn use_rect_refresh_outside_provider_panics_with_actionable_message() {
         let seen = Rc::new(RefCell::new(None::<String>));
         let seen_app = seen.clone();
-        let mut dom = VirtualDom::new_with_props(
-            |slot: Rc<RefCell<Option<String>>>| {
-                *slot.borrow_mut() = Some(capture_panic(|| {
-                    let _ = use_rect_refresh();
-                }));
-                rsx! {}
-            },
-            seen_app,
-        );
+        fn app(slot: Rc<RefCell<Option<String>>>) -> Element {
+            *slot.borrow_mut() = Some(capture_panic(use_rect_refresh));
+            rsx! {}
+        }
+        let mut dom = VirtualDom::new_with_props(app, seen_app);
         dom.rebuild_in_place();
         let msg = seen.borrow().clone().expect("panic captured");
         assert!(msg.contains("DndProvider"), "{msg}");

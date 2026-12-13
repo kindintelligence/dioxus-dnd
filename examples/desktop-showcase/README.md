@@ -34,11 +34,11 @@ GDK_BACKEND=wayland bash examples/desktop-showcase/run-wsl.sh
 
 There is no separate WSL Rust implementation: both launchers use the same
 `src/` code, including `use_dnd_model`, reclaimable `DndScope`s,
-`DndWorld::vdom`, and `MultiWindowProvider`.
+declarative `dioxus::desktop::Window` children, and `MultiWindowProvider`.
 
 ## Things to try
 
-- **Open satellite** spawns tear-off windows; open as many as you like.
+- **+ Satellite** spawns tear-off windows; open as many as you like.
 - Drag the telemetry chart into a satellite - watch it keep streaming in
   the ghost as it crosses the desktop gap.
 - Compare seven live displays in the dark gallery-styled dashboard: sparkline,

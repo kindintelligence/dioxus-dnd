@@ -481,7 +481,7 @@ mod tests {
 
     #[test]
     fn cancel_drag_falls_through_when_world_session_is_stale() {
-        let mut dom = VirtualDom::new(|| {
+        fn app() -> Element {
             let world = use_hook(DndWorld::<String>::new);
             let completion = use_callback(|_: DragCompletion| {});
             let mut ctx = world.context();
@@ -514,7 +514,8 @@ mod tests {
             assert!(ctx.payload().is_none());
             assert_eq!(world.drag_session(), None);
             rsx! {}
-        });
+        }
+        let mut dom = VirtualDom::new(app);
         dom.rebuild_in_place();
     }
 }

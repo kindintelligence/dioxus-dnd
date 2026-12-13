@@ -15,42 +15,123 @@ use dioxus_dnd::test::{drag_sim, rerender, DragSimProbe};
 
 // --- Minimal headless DOM / pointer harness ------------------------------
 
+type TrackedNode = (Option<ElementId>, Option<String>, Vec<String>, Vec<usize>);
+
 #[derive(Default)]
 struct ElementIdTracker {
     by_id: HashMap<String, ElementId>,
-    listeners: Vec<(&'static str, ElementId)>,
+    listeners: Vec<(String, ElementId)>,
+    nodes: Vec<TrackedNode>,
+    stack: Vec<usize>,
+    by_element_id: HashMap<ElementId, usize>,
+}
+
+impl ElementIdTracker {
+    fn ensure_root(&mut self) {
+        if self.nodes.is_empty() {
+            self.nodes
+                .push((Some(ElementId::ROOT), None, Vec::new(), Vec::new()));
+            self.by_element_id.insert(ElementId::ROOT, 0);
+        }
+    }
 }
 
 impl dioxus::core::WriteMutations for ElementIdTracker {
-    fn append_children(&mut self, _id: ElementId, _m: usize) {}
-    fn assign_node_id(&mut self, _path: &'static [u8], _id: ElementId) {}
-    fn create_placeholder(&mut self, _id: ElementId) {}
-    fn create_text_node(&mut self, _value: &str, _id: ElementId) {}
-    fn load_template(&mut self, _template: dioxus::core::Template, _index: usize, _id: ElementId) {}
-    fn replace_node_with(&mut self, _id: ElementId, _m: usize) {}
-    fn replace_placeholder_with_nodes(&mut self, _path: &'static [u8], _m: usize) {}
-    fn insert_nodes_after(&mut self, _id: ElementId, _m: usize) {}
-    fn insert_nodes_before(&mut self, _id: ElementId, _m: usize) {}
+    fn can_cache_template_roots(&mut self) -> bool {
+        false
+    }
+    fn push_id(&mut self, id: ElementId) {
+        self.ensure_root();
+        let k = self.by_element_id[&id];
+        self.stack.push(k);
+    }
+    fn child(&mut self, index: usize) {
+        let top = self.stack.pop().unwrap();
+        let c = self.nodes[top].3[index];
+        self.stack.push(c);
+    }
+    fn pop(&mut self) {
+        self.stack.pop();
+    }
+    fn create_element(&mut self, _tag: &str, _ns: Option<&str>) {
+        self.ensure_root();
+        let k = self.nodes.len();
+        self.nodes.push((None, None, Vec::new(), Vec::new()));
+        self.stack.push(k);
+    }
+    fn create_text(&mut self, _value: &str) {
+        self.ensure_root();
+        let k = self.nodes.len();
+        self.nodes.push((None, None, Vec::new(), Vec::new()));
+        self.stack.push(k);
+    }
+    fn clone(&mut self) {
+        let top = *self.stack.last().unwrap();
+        let id_attr = self.nodes[top].1.clone();
+        let k = self.nodes.len();
+        self.nodes.push((None, id_attr, Vec::new(), Vec::new()));
+        *self.stack.last_mut().unwrap() = k;
+    }
+    fn append_children(&mut self, m: usize) {
+        let split = self.stack.len() - m;
+        let children = self.stack.split_off(split);
+        let parent = *self.stack.last().unwrap();
+        self.nodes[parent].3.extend(children);
+    }
+    fn replace_with(&mut self, m: usize) {
+        let split = self.stack.len() - m;
+        self.stack.truncate(split);
+        self.stack.pop();
+    }
+    fn insert_after(&mut self, m: usize) {
+        let split = self.stack.len() - m;
+        self.stack.truncate(split);
+    }
+    fn insert_before(&mut self, m: usize) {
+        let split = self.stack.len() - m;
+        self.stack.truncate(split);
+    }
     fn set_attribute(
         &mut self,
-        name: &'static str,
-        _ns: Option<&'static str>,
-        value: &dioxus::core::AttributeValue,
-        id: ElementId,
+        name: &str,
+        _ns: Option<&str>,
+        value: dioxus::core::BorrowedAttributeValue<'_>,
     ) {
         if name == "id" {
-            if let dioxus::core::AttributeValue::Text(text) = value {
-                self.by_id.insert(text.clone(), id);
+            if let dioxus::core::BorrowedAttributeValue::Text(text) = value {
+                let top = *self.stack.last().unwrap();
+                self.nodes[top].1 = Some(text.to_string());
+                if let Some(id) = self.nodes[top].0 {
+                    self.by_id.insert(text.to_string(), id);
+                }
             }
         }
     }
-    fn set_node_text(&mut self, _value: &str, _id: ElementId) {}
-    fn create_event_listener(&mut self, name: &'static str, id: ElementId) {
-        self.listeners.push((name, id));
+    fn set_text(&mut self, _value: &str) {}
+    fn add_event_listener(&mut self, name: &str) {
+        let top = *self.stack.last().unwrap();
+        if let Some(id) = self.nodes[top].0 {
+            self.listeners.push((name.to_string(), id));
+        } else {
+            self.nodes[top].2.push(name.to_string());
+        }
     }
-    fn remove_event_listener(&mut self, _name: &'static str, _id: ElementId) {}
-    fn remove_node(&mut self, _id: ElementId) {}
-    fn push_root(&mut self, _id: ElementId) {}
+    fn remove_event_listener(&mut self, _name: &str) {}
+    fn remove(&mut self) {
+        self.stack.pop();
+    }
+    fn set_id(&mut self, id: ElementId) {
+        let top = *self.stack.last().unwrap();
+        self.nodes[top].0 = Some(id);
+        self.by_element_id.insert(id, top);
+        if let Some(ref text) = self.nodes[top].1 {
+            self.by_id.insert(text.clone(), id);
+        }
+        let pending = std::mem::take(&mut self.nodes[top].2);
+        for name in pending {
+            self.listeners.push((name, id));
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -1262,32 +1343,35 @@ struct CountingMutations {
 }
 
 impl dioxus::core::WriteMutations for CountingMutations {
-    fn append_children(&mut self, _id: ElementId, _m: usize) {}
-    fn assign_node_id(&mut self, _path: &'static [u8], _id: ElementId) {}
-    fn create_placeholder(&mut self, _id: ElementId) {}
-    fn create_text_node(&mut self, _value: &str, _id: ElementId) {}
-    fn load_template(&mut self, _template: dioxus::core::Template, _index: usize, _id: ElementId) {}
-    fn replace_node_with(&mut self, _id: ElementId, _m: usize) {}
-    fn replace_placeholder_with_nodes(&mut self, _path: &'static [u8], _m: usize) {}
-    fn insert_nodes_after(&mut self, _id: ElementId, _m: usize) {}
-    fn insert_nodes_before(&mut self, _id: ElementId, _m: usize) {}
+    fn can_cache_template_roots(&mut self) -> bool {
+        false
+    }
+    fn push_id(&mut self, _id: ElementId) {}
+    fn child(&mut self, _index: usize) {}
+    fn pop(&mut self) {}
+    fn create_element(&mut self, _tag: &str, _ns: Option<&str>) {}
+    fn create_text(&mut self, _value: &str) {}
+    fn clone(&mut self) {}
+    fn append_children(&mut self, _m: usize) {}
+    fn replace_with(&mut self, _m: usize) {}
+    fn insert_after(&mut self, _m: usize) {}
+    fn insert_before(&mut self, _m: usize) {}
     fn set_attribute(
         &mut self,
-        name: &'static str,
-        _ns: Option<&'static str>,
-        _value: &dioxus::core::AttributeValue,
-        _id: ElementId,
+        name: &str,
+        _ns: Option<&str>,
+        _value: dioxus::core::BorrowedAttributeValue<'_>,
     ) {
         self.total_set_attributes += 1;
         if name == "style" {
             self.style_sets += 1;
         }
     }
-    fn set_node_text(&mut self, _value: &str, _id: ElementId) {}
-    fn create_event_listener(&mut self, _name: &'static str, _id: ElementId) {}
-    fn remove_event_listener(&mut self, _name: &'static str, _id: ElementId) {}
-    fn remove_node(&mut self, _id: ElementId) {}
-    fn push_root(&mut self, _id: ElementId) {}
+    fn set_text(&mut self, _value: &str) {}
+    fn add_event_listener(&mut self, _name: &str) {}
+    fn remove_event_listener(&mut self, _name: &str) {}
+    fn remove(&mut self) {}
+    fn set_id(&mut self, _id: ElementId) {}
 }
 
 // --- 8. Multi-window DragOverlay skips non-presenting windows ------------

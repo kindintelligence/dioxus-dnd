@@ -62,7 +62,7 @@ assert_eq!(sim.release(&dom), Some(FINISHED)); // runs on_drop; None if cancelle
   state and render wiring rather than internal pointer gestures or live-preview mechanics.
 - **Inspecting state & markup:** Query `over`, `dragging`, `payload`, `announcement`, and
   `completions` directly, or call `rerender(&mut dom)` then assert on `dioxus_ssr::render(&dom)`
-  (add `dioxus-ssr = "=0.8.0-alpha.1"` as a dev-dependency).
+  (add `dioxus-ssr = "=0.8.0-alpha.4"` as a dev-dependency).
 - **Cross-window tests:** Share a `DndWorld` via `with_root_context` across multiple `VirtualDom`s,
   feed window geometry, and register foreign rects with `sim.place_in(&dom, window_key, zone, rect)`
   (see `tests/multiwindow.rs`).

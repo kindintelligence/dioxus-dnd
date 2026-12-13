@@ -18,6 +18,9 @@ use super::super::bridge::{
 };
 use super::{cursor_position_global, normalize_window_cursor, GlobalCapability};
 
+/// Polling cadence for cross-window OS pointer fallback legs (~33 Hz).
+const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(30);
+
 /// Gate inputs deciding whether an async polling run still owns the active drag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct PollerGate {
@@ -193,7 +196,7 @@ pub(super) fn use_polled_pointer_leg<T, S, MakeSampler, Fut>(
                 if first_sample {
                     first_sample = false;
                 } else {
-                    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                    dioxus_timers::sleep(POLL_INTERVAL).await;
                 }
                 if !poller_owns_generation(joined, &ctx, capability, generation) {
                     break;

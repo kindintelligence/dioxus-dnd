@@ -1,6 +1,6 @@
 # The renderer contract
 
-- Date: 2026-07-10 (line references at commit `4f36063`)
+- Date: 2026-12-13 (module/symbol references against `dioxus 0.8.0-alpha.4`)
 - Purpose: enumerate every browser/DOM behavior this crate depends on, so a
   non-webview render target (Blitz / dioxus-native today, anything else
   tomorrow) can be assessed dependency-by-dependency instead of by trial
@@ -17,15 +17,15 @@ promote an unknown to "works" without running it.
 | # | Behavior | Depended on by | Without it | Blitz status |
 |---|---|---|---|---|
 | 1 | Pointer events (`pointerdown/move/up/cancel`) | the entire pointer path | no pointer drags at all | unknown |
-| 2 | Native pointer capture (`setPointerCapture`, `web` feature) | capture-solid mouse drags | falls back to capture substitute; already optional | unknown (web-sys downcast almost certainly N/A) |
+| 2 | Native pointer capture (`MountedData::{set,release}_pointer_capture`) | capture-solid mouse drags | falls back to capture substitute; already optional | unknown (uses Dioxus `MountedData` directly, no `web-sys` downcast) |
 | 3 | `MountedData::get_client_rect` | every rect measurement | no hit-testing: drags never find zones | unknown |
 | 4 | CSS transitions + `transitionend` | settle glide, FLIP | settle may never complete; FLIP jumps | unknown |
 | 5 | `prefers-reduced-motion` media query | all motion | motion plays for users who opted out | unknown |
-| 6 | CSS animation + `animationend` (hold clock) | touch hold-to-drag | `Auto` loses long-press pickup only | unknown |
+| 6 | Async timers (`dioxus-timers`: hold, spring-expand, auto-scroll clock) | touch hold-to-drag, tree expand, auto-scroll | none (renderer-independent via `dioxus-timers`) | structurally works (uses Tokio on native) |
 | 7 | `tabindex` / keyboard focus / `keydown` | keyboard drags | no keyboard operation | unknown |
 | 8 | `aria-live` region | screen-reader voice | silent drags for SR users | unknown (AccessKit mapping unverified) |
 | 9 | `data-*` attributes as styling contract | all visual states | unstyled states if attr selectors don't match | unknown, structurally likely (Stylo) |
-| 10 | `onvisible` / IntersectionObserver | virtualized-list recipe | recipe dead; core unaffected | unknown |
+| 10 | `onscroll` (`ScrollEvent`) + `onvisible` / IntersectionObserver | `AutoScroll::on_scroll`, virtualized-list recipe | `AutoScroll::on_scroll` silent on manual scrolls; virtualization recipe dead; core unaffected | unknown |
 | 11 | HTML5 `DataTransfer` / `DragEvent` | native boundary modules | file drops, drag-out, typed transport dead | structurally N/A until Blitz has an OS-DnD story |
 | 12 | `touch-action` CSS | touch scroll-vs-drag arbitration | page pans fight drags on touch | unknown |
 | 13 | `position: fixed` + `transform` | ghost, capture substitute | ghost mispositioned / substitute dead | unknown |
@@ -36,9 +36,9 @@ promote an unknown to "works" without running it.
 The whole pointer path is driven by `pointerdown/move/up/cancel` with
 `pointer_id`, `pointerType`, client coordinates, and button state.
 
-- `Draggable`: `src/core/components/draggable.rs:400,480,538,554`
-- Sortable rows: `src/sortable.rs:531,560,572,661`; grid tiles:
-  `src/grid.rs:213`
+- `Draggable`: `src/core/components/draggable/options.rs` and
+  `pointer_handlers.rs`
+- Sortable rows and grid tiles: `src/sortable.rs`, `src/grid.rs`
 - `PointerKind::from_pointer_type` (bridging policy rides `pointerType`):
   `src/core/types.rs` (`from_pointer_type`)
 
@@ -50,34 +50,36 @@ Blitz status: **unknown** (mouse events presumably exist; whether they are
 delivered as pointer events with `pointer_id`/`pointerType`, and whether
 `pointercancel` ever fires, is unverified).
 
-## 2. Native pointer capture (`web` feature only)
+## 2. Native pointer capture (`MountedData::{set,release}_pointer_capture`)
 
-`src/core/platform.rs:33` (`set_pointer_capture`) and `:77` (release) via a
-`MountedData::downcast::<web_sys::Element>()`. Already optional by design:
-without the `web` feature the same components render a full-viewport
-"capture substitute" while a drag is in flight
-(`src/core/components/draggable.rs:762`, `src/sortable.rs:606`,
-`src/grid.rs:266`) - which is exactly how dioxus-desktop runs today.
+`src/core/platform.rs` (`PointerCapture::acquire` / `PointerCapture::release` /
+`release_pointer`) uses Dioxus 0.8's native `MountedData::set_pointer_capture`
+and `MountedData::release_pointer_capture` across all renderers (web, desktop,
+and native) with no `web-sys` downcast required. Still optional by design: while
+an async capture IPC call is in flight or when a renderer returns
+`MountedError::NotSupported`, the same components render a full-viewport
+"capture substitute" while a drag is in flight.
 
 Without it: nothing new breaks that the substitute doesn't already cover;
 mouse releases outside the app window reconcile by held-button state
 instead of committing.
 
-Blitz status: the `web_sys::Element` downcast is **structurally N/A**
-(no DOM element behind `MountedData`); the substitute path's own
-dependencies are (1) and (13).
+Blitz status: **unknown** (depends on whether Blitz implements
+`RenderedElementBacking::set_pointer_capture`; when it returns `NotSupported`,
+the substitute path covers it with dependencies (1) and (13)).
 
 ## 3. Rect measurement: `MountedData::get_client_rect`
 
 The registry measures every zone, draggable, overlay and scroll container
 through `onmounted` + `get_client_rect`:
 
-- Zones: `src/core/components/drop_zone.rs:149,247,367`
+- Zones: `src/core/hooks.rs` (`mount_and_measure_zone`) and
+  `src/core/registry/mod.rs`
 - Draggables (grab offset, ghost size):
-  `src/core/components/draggable.rs:231,449`
-- Overlay settle target: `src/animate.rs:109`
-- Auto-scroll containers: `src/autoscroll.rs:212`
-- Canvas: `src/canvas.rs:247`
+  `src/core/components/draggable/pointer_handlers.rs`
+- Overlay settle target & FLIP: `src/core/components/overlay.rs`, `src/animate.rs`
+- Auto-scroll containers: `src/autoscroll.rs`
+- Canvas: `src/canvas.rs`
 
 Without it: rects stay empty, hit-testing finds nothing, drags pick up and
 never drop. (This is a documented failure mode already: dioxus-web without
@@ -91,18 +93,18 @@ unverified.
 ## 4. CSS transitions + `transitionend`
 
 The settle glide is an inline `transform` transition whose completion
-handshake is `ontransitionend` (`src/core/components/overlay.rs:365,390`);
-`FlipItem` reorder glides are inline transitions too (`src/animate.rs:41,67,76`).
-The near-zero-duration trick for reduced motion exists precisely because
-`transitionend` still fires for a 0.01ms transition (`src/a11y.rs:131`).
+handshake is `ontransitionend` (`src/core/components/overlay.rs`,
+`src/sortable.rs`); `FlipItem` reorder glides are inline transitions too
+(`src/animate.rs`). The near-zero-duration trick for reduced motion exists
+precisely because `transitionend` still fires for a 0.01ms transition
+(`src/a11y.rs`).
 
 Without it: `FlipItem` degrades to a jump (visual only), but a settle that
 starts and never hears `transitionend` **wedges the settle state** - the
-overlay component has explicit unmount recovery
-(`src/core/components/overlay.rs:144`) but no wall-clock timeout. This is
-the one dependency whose absence corrupts behavior rather than degrading
-it; if the target renderer lacks `transitionend`, settle must be disabled
-or given a core-side timeout.
+overlay component has explicit unmount recovery (`src/core/components/overlay.rs`)
+but no wall-clock timeout. This is the one dependency whose absence corrupts
+behavior rather than degrading it; if the target renderer lacks `transitionend`,
+settle must be disabled or given a core-side timeout.
 
 Blitz status: **unknown** (Stylo parses transitions; whether Blitz runs
 them and synthesizes `transitionend` is unverified).
@@ -110,33 +112,31 @@ them and synthesizes `transitionend` is unverified).
 ## 5. `prefers-reduced-motion`
 
 Honored as an injected `@media` rule, not a JS query:
-`src/a11y.rs:133` (`REDUCED_MOTION_CSS`), consumed at `src/animate.rs:143`,
-`src/core/components/overlay.rs:175`, `src/sortable.rs:488`.
+`src/a11y.rs` (`REDUCED_MOTION_CSS` / `use_reduced_motion_css`), consumed in
+`src/core/components/provider.rs`, `src/core/components/overlay.rs`,
+`src/animate.rs`, `src/sortable.rs`, and `src/grid.rs`.
 
 Without it: motion plays for users who asked the OS for none - an
 accessibility regression, not a functional one.
 
 Blitz status: **unknown**.
 
-## 6. CSS animation + `animationend`: the touch hold clock
+## 6. Async timers (`dioxus-timers`): hold, spring-expand, and auto-scroll clocks
 
-`TouchSense::Auto`'s long-press pickup is timed by a zero-size element
-running a no-op CSS animation; `animationend` is the alarm
-(`src/core/components/pointer.rs:34,47,53`). Deliberately renderer-honest
-already: the component's docs state that where CSS animations don't run,
-`Auto` quietly loses only its long-press path - sideways pulls still drag,
-`TouchSense::Immediate` is untouched.
+`TouchSense::Auto`'s long-press pickup (`HoldTimer`), `Tree` spring-expand
+(`ExpandTimer`), and `AutoScroll`'s 60 Hz tick loop (`ScrollClock`) run on
+`dioxus-timers::sleep` (`src/core/components/pointer.rs`, `src/tree.rs`,
+`src/autoscroll.rs`) and emit zero DOM nodes or `<style>` keyframes.
 
-Blitz status: **unknown**. (If Blitz gains nothing here, a core-side
-fallback timer is a plausible small fix; the element-lifecycle-as-timer
-design was chosen for webviews, not against timers.)
+Blitz status: **structurally works** (`dioxus-timers` runs on Tokio on native
+targets and `gloo-timers` on wasm32, independent of CSS animation support).
 
 ## 7. `tabindex`, keyboard focus, `keydown`
 
-Keyboard drags ride focusable sources: `src/core/components/draggable.rs:599`
-(`tabindex`), `:602` (`onkeydown`); sortable rows carry the same contract
-(`src/core/components/draggable.rs:428` comment). The a11y reorder buttons
-(`src/a11y.rs:101,114`) are plain clicks and carry no extra dependency.
+Keyboard drags ride focusable sources: `src/core/components/draggable/options.rs`
+(`tabindex`, `onkeydown`) and `keyboard.rs`; sortable rows carry the same
+contract. The a11y reorder buttons (`src/a11y.rs`, `ReorderButtons`) are plain
+clicks and carry no extra dependency.
 
 Without it: no keyboard operation - which is the crate's compliance story,
 so a renderer without focus/keydown is an accessibility non-starter, not a
@@ -147,9 +147,9 @@ Blitz status: **unknown** (some focus work exists for form controls;
 
 ## 8. `aria-live` announcements
 
-`src/a11y.rs:27-42`: a visually-hidden `aria-live="polite"` / `role="status"`
-region voices pickup/move/drop. Depends on the renderer mapping DOM-ish
-attributes to a platform accessibility tree.
+`src/a11y.rs` (`LiveRegion`): a visually-hidden `aria-live="polite"` /
+`role="status"` region voices pickup/move/drop. Depends on the renderer mapping
+DOM-ish attributes to a platform accessibility tree.
 
 Without it: drags work but are silent to screen readers.
 
@@ -159,10 +159,10 @@ semantics are mapped is unverified).
 ## 9. `data-*` attributes as the styling contract
 
 All visual state is presence-based data attributes, styled by the consumer:
-`data-over`/`data-active` (`src/core/components/drop_zone.rs`,
-`src/sortable_kernel.rs`, `src/canvas.rs`), `data-dragging`/`data-disabled`
-(`src/core/components/draggable.rs`), `data-reorder`
-(`src/a11y.rs`), `data-dnd-motion` (`src/animate.rs`).
+`data-over`/`data-active`/`data-rejected` (`src/core/components/drop_zone.rs`,
+`src/sortable_kernel/components.rs`, `src/canvas.rs`),
+`data-dragging`/`data-disabled` (`src/core/components/draggable/options.rs`),
+`data-reorder` (`src/a11y.rs`), `data-dnd-motion` (`src/animate.rs`).
 
 Without attribute-selector styling: functional behavior is intact but every
 state is invisible. Setting the attribute itself is plain VDOM; the risk
@@ -171,18 +171,18 @@ is only on the CSS side.
 Blitz status: **unknown, structurally likely to work** - attribute
 selectors are core Stylo. Left unverified per the honesty rule.
 
-## 10. `onvisible` / IntersectionObserver (virtualized lists)
+## 10. `onscroll` and `onvisible` (auto-scroll and virtualized lists)
 
-Core has no dependency; the *documented recipe* for virtualized lists
+`AutoScroll` observes scrolling directly via native `onscroll` (`ScrollEvent` /
+`ScrollData`), reporting offsets synchronously with zero polling
+(`docs/api/autoscroll.md`). The *documented recipe* for virtualized lists
 (`docs/concepts/virtualized-lists.md`; gallery Archive page,
-`examples/gallery/pages/archive.rs`) drives windowing from
-`onvisible` because dioxus-web delivers no element-level scroll events
-(`docs/api/autoscroll.md`). Auto-scroll itself observes
-scrolling through the events that cause it, not through `scroll` events.
+`examples/gallery/pages/archive.rs`) also demonstrates `onvisible` sentinels.
 
-Without it: the virtualization recipe is dead; plain long lists and
-auto-scroll (which scrolls via `MountedData::scroll`,
-`src/autoscroll.rs:218`) are unaffected to the extent (3) holds.
+Without it: without `onscroll`, `AutoScroll::on_scroll` and manual-scroll rect
+refreshes stop firing (edge auto-scrolling via `MountedData::scroll` in
+`src/autoscroll.rs` still works to the extent (3) holds); without `onvisible`,
+sentinel-driven virtualization is dead.
 
 Blitz status: **unknown**.
 
@@ -190,11 +190,11 @@ Blitz status: **unknown**.
 
 Everything that crosses the app boundary rides the native drag protocol:
 
-- OS file drops: `src/files.rs:264-288` (`ondragover/enter/leave/drop`)
-- Drag-out to other apps: `src/dragout.rs:141,195` (`ondragstart` +
-  outbound `DataTransfer`)
-- Typed/plain interop transport: `src/external.rs:72,115-118` and
-  `external::typed` (`serde` feature)
+- OS file drops: `src/files.rs` (`ondragover/enter/leave/drop`)
+- Drag-out to other apps: `src/dragout.rs` (`ondragstart` + outbound
+  `DataTransfer`)
+- Typed/plain interop transport: `src/external.rs` and `external::typed`
+  (`serde` feature)
 
 Without it: these three modules are inert. In-app drags (the entire core)
 never touch `DataTransfer` by design - the 2.0 "one input model" split
@@ -207,16 +207,13 @@ drag-and-drop story; nothing this crate can shim.
 
 Scroll-vs-drag arbitration on touch is CSS-declared:
 `touch-action: pan-y pinch-zoom` for `TouchSense::Auto`
-(`src/core/components/pointer.rs:22`), `none` for `Immediate` (`:25`), and
-`none` on every capture-substitute shield
-(`src/core/components/draggable.rs:762`, `src/sortable.rs:606`,
-`src/grid.rs:266`).
+(`src/core/components/pointer.rs`), `none` for `Immediate`, and `none` on every
+capture-substitute shield (`src/core/components/draggable/options.rs`,
+`src/sortable.rs`, `src/grid.rs`).
 
 Without it: on a touch-capable renderer, native panning and drag gestures
-fight (the browser starts a pan mid-drag,
-`src/core/components/draggable.rs:578` comment). On a renderer with no
-native touch panning there is nothing to arbitrate and the dependency
-vanishes.
+fight (the browser starts a pan mid-drag). On a renderer with no native touch
+panning there is nothing to arbitrate and the dependency vanishes.
 
 Blitz status: **unknown** (depends entirely on whether Blitz implements
 its own touch scrolling).
@@ -224,9 +221,9 @@ its own touch scrolling).
 ## 13. `position: fixed` + `transform` layout semantics
 
 The drag ghost is a `position: fixed` element following the pointer
-(`src/core/components/overlay.rs:22`), the settle glide is pure `transform`
-on top of a stationary layout rect (`overlay.rs:200,360-365`), and the
-capture substitute is a fixed full-viewport shield (see 2).
+(`src/core/components/overlay.rs`), the settle glide is pure `transform` on top
+of a stationary layout rect (`src/core/components/overlay.rs`), and the capture
+substitute is a fixed full-viewport shield (see 2).
 
 Without correct fixed-positioning/transform: the ghost detaches from the
 pointer or the substitute fails to cover the viewport - both visually
@@ -254,9 +251,10 @@ browser file input or JavaScript document to evaluate.
 ## What core explicitly does NOT depend on
 
 Worth stating so ports don't defend against ghosts: no `document.*` /
-`window.*` globals, no JS `eval`, no timers (`setTimeout`) on the drag
-path, no element-level `scroll` events, no native HTML5 DnD for in-app
-drags, and - outside the optional `web` feature - no `web-sys` at all.
+`window.*` globals, no JS `eval` on the core drag path, no native HTML5 DnD
+for in-app drags, and - outside the optional `web` feature - no `web-sys` at
+all (timers use `dioxus-timers`, pointer capture uses `MountedData`, and
+`AutoScroll` uses native `onscroll`).
 The gesture machine (`src/core/machine.rs`), modifiers
 (`src/core/modifiers.rs`), registry, world, and `DragSim` test harness are
 pure Rust and renderer-independent by construction.

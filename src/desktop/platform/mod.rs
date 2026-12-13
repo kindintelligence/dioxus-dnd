@@ -165,9 +165,7 @@ pub(super) fn use_pointer_legs<T: Clone + PartialEq + 'static>(
 ) {
     // Keep Windows raw-input type-checked on non-Windows targets without registering a dead handler.
     #[cfg(not(target_os = "windows"))]
-    if cfg!(target_os = "windows") {
-        windows::use_pointer_legs(joined, ctx, capability);
-    }
+    let _ = windows::use_pointer_legs::<T>;
 
     imp::use_pointer_legs(joined, ctx, capability);
 }

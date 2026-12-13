@@ -1462,7 +1462,7 @@ pub fn SortableList(
     // Active pointer_id while whole-row TouchSense::Auto awaits its hold timer.
     let mut hold_pid = use_signal(|| None::<PointerId>);
     // Whether native pointer capture engaged; gates the capture-substitute overlay.
-    let mut captured = use_signal(|| false);
+    let captured = platform::use_pointer_capture();
     // Consecutive empty-held moves seen mid-drag (lost-release debounce).
     let mut empty_held_moves = use_signal(|| 0u8);
     let mut step = move |event: GestureEvent| -> GestureEffect {
@@ -1479,8 +1479,8 @@ pub fn SortableList(
         if hold_pid.peek().is_some() && !matches!(next, GesturePhase::Pressed { .. }) {
             hold_pid.set(None);
         }
-        if matches!(next, GesturePhase::Idle) && *captured.peek() {
-            captured.set(false);
+        if matches!(next, GesturePhase::Idle) {
+            captured.clear();
         }
         fx
     };
@@ -1659,7 +1659,7 @@ pub fn SortableList(
     let on_press = use_callback(
         move |(ix, evt, touch): (usize, PointerEvent, Option<TouchSense>)| {
             let kind = PointerKind::from_pointer_type(&evt.pointer_type());
-            if !primary_press_for(kind, &evt) {
+            if !primary_press_for(kind, &evt) || !matches!(*gesture.peek(), GesturePhase::Idle) {
                 return;
             }
             evt.prevent_default();
@@ -1676,15 +1676,31 @@ pub fn SortableList(
                 from: ix,
                 press_at: at,
             });
-            // Capture on the row wrapper rather than the grip so capture survives re-renders.
-            captured.set(match mounted_at(ix, index_keys, mounteds) {
-                Some(n) => platform::capture_pointer(&n, pid),
-                None => false,
-            });
             feed(GestureEvent::Down {
                 at,
                 pointer_id: pid,
             });
+            // Capture on the row wrapper rather than the grip so capture survives re-renders.
+            if let Some(n) = mounted_at(ix, index_keys, mounteds) {
+                use crate::core::platform::TryAccess;
+                captured.acquire(
+                    &n,
+                    pid,
+                    move || {
+                        gesture.try_peek().while_alive().is_some_and(|p| {
+                            matches!(
+                                *p,
+                                GesturePhase::Pressed { pointer_id, .. }
+                                    | GesturePhase::Dragging { pointer_id, .. }
+                                    if pointer_id == pid
+                            )
+                        })
+                    },
+                    || {},
+                );
+            } else {
+                captured.clear();
+            }
             if touch == Some(TouchSense::Auto)
                 && kind != PointerKind::Mouse
                 && matches!(*gesture.peek(), GesturePhase::Pressed { pointer_id, .. } if pointer_id == pid)
@@ -1863,7 +1879,7 @@ pub fn SortableList(
         })
         .collect();
 
-    let show_shield = current_drag.is_dragging() && !captured();
+    let show_shield = current_drag.is_dragging() && !captured.is_captured();
     let active_hold_pid = hold_pid();
     let drag_aux = rsx! {
         if show_shield {
@@ -1875,13 +1891,6 @@ pub fn SortableList(
                 on_context_menu,
             }
         }
-        if let Some(pid) = active_hold_pid {
-            HoldTimer {
-                pointer_id: pid,
-                as_tag: ElementTag::Div,
-                on_hold: move |pid| feed(GestureEvent::Hold { pointer_id: pid }),
-            }
-        }
         SortableListOverlay {
             phase: overlay_phase,
             pointer_at,
@@ -1891,7 +1900,6 @@ pub fn SortableList(
     };
     let has_aux = reduced_motion_css.is_some()
         || show_shield
-        || active_hold_pid.is_some()
         || !matches!(overlay_phase, SortOverlayPhase::Idle);
     let table_inline_aux = (as_tag == ElementTag::Table && has_aux).then(|| {
         rsx! {
@@ -1922,7 +1930,7 @@ pub fn SortableList(
         {table_inline_aux}
     });
 
-    match as_tag.content_model() {
+    let rendered = match as_tag.content_model() {
         TagContentModel::Table => rsx! { {container_node} },
         TagContentModel::TableRow => rsx! {
             {container_node}
@@ -1979,10 +1987,19 @@ pub fn SortableList(
             // or violate restricted parent content models (<tbody>, <ul>, <ol>).
             {reduced_motion_css}
             {container_node}
-            // Keep shield, timer, and floating overlay outside the container so <tbody>/<ul>/<ol>
+            // Keep shield and floating overlay outside the container so <tbody>/<ul>/<ol>
             // contain only semantic item children.
             {drag_aux}
         },
+    };
+    rsx! {
+        {rendered}
+        if let Some(pid) = active_hold_pid {
+            HoldTimer {
+                pointer_id: pid,
+                on_hold: move |pid| feed(GestureEvent::Hold { pointer_id: pid }),
+            }
+        }
     }
 }
 

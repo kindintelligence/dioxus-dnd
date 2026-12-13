@@ -1,12 +1,57 @@
 //! Platform shims (`web` and `desktop` features): synchronous web rect/FLIP
-//! reads, pointer capture (not exposed by Dioxus 0.8), viewport size lookup,
-//! and window Escape/blur cancel hooks. All functions are no-ops or return
-//! `None` when their renderer feature is disabled or outside a live window.
+//! reads, cross-renderer pointer capture (`MountedData::{set,release}_pointer_capture`),
+//! viewport size lookup, and window Escape/blur cancel hooks. Feature-gated
+//! helpers are no-ops or return `None` when disabled or outside a live window.
 
+use std::future::Future;
+use std::pin::Pin;
+use std::rc::Rc;
+use std::task::{Context, Poll, Waker};
+
+use dioxus::core::Task;
 use dioxus::prelude::*;
+use dioxus::signals::{BorrowError, BorrowMutError};
 
 use super::monitor::CancelReason;
 use super::types::{PointerId, Rect, Size};
+
+/// Distinguish teardown (`Dropped`, quiet `None`) from re-entrancy
+/// (`AlreadyBorrowed*`, warn + `debug_assert!`) on `Signal`/`CopyValue` tries.
+pub(crate) trait TryAccess<T> {
+    fn while_alive(self) -> Option<T>;
+}
+
+impl<T> TryAccess<T> for Result<T, BorrowError> {
+    #[track_caller]
+    fn while_alive(self) -> Option<T> {
+        match self {
+            Ok(value) => Some(value),
+            Err(BorrowError::Dropped(_)) => None,
+            Err(err @ BorrowError::AlreadyBorrowedMut(_)) => {
+                let at = std::panic::Location::caller();
+                tracing::warn!(target: "dioxus_dnd::signal", %at, "unexpected concurrent signal read: {err}");
+                debug_assert!(false, "unexpected concurrent signal read: {err}");
+                None
+            }
+        }
+    }
+}
+
+impl<T> TryAccess<T> for Result<T, BorrowMutError> {
+    #[track_caller]
+    fn while_alive(self) -> Option<T> {
+        match self {
+            Ok(value) => Some(value),
+            Err(BorrowMutError::Dropped(_)) => None,
+            Err(err @ (BorrowMutError::AlreadyBorrowed(_) | BorrowMutError::AlreadyBorrowedMut(_))) => {
+                let at = std::panic::Location::caller();
+                tracing::warn!(target: "dioxus_dnd::signal", %at, "unexpected concurrent signal write: {err}");
+                debug_assert!(false, "unexpected concurrent signal write: {err}");
+                None
+            }
+        }
+    }
+}
 
 #[cfg(feature = "web")]
 fn element_client_rect(el: &web_sys::Element) -> Rect {
@@ -54,19 +99,147 @@ pub(crate) fn flip_rect(node: &MountedData) -> Option<Rect> {
     None
 }
 
-/// Capture `pointer_id` on `node` on web; returns whether capture succeeded.
-/// Pass a stable wrapper element (not a child that may re-render mid-drag).
-pub(crate) fn capture_pointer(node: &MountedData, pointer_id: PointerId) -> bool {
-    #[cfg(feature = "web")]
-    if let Some(el) = node.downcast::<web_sys::Element>() {
-        // Fails only for an already-released/invalid pointer id - harmless.
-        return el.set_pointer_capture(pointer_id.as_i32()).is_ok();
+/// Poll a boxed future once with a no-op waker so synchronous renderers
+/// (`dioxus-web`, headless mocks) complete without spawning a task.
+fn poll_sync<T>(fut: &mut Pin<Box<dyn Future<Output = T>>>) -> Option<T> {
+    let mut cx = Context::from_waker(Waker::noop());
+    match fut.as_mut().poll(&mut cx) {
+        Poll::Ready(val) => Some(val),
+        Poll::Pending => None,
     }
-    #[cfg(not(feature = "web"))]
-    {
-        let _ = (node, pointer_id);
+}
+
+/// Generation-fenced pointer capture owner shared across a component's gesture
+/// handlers. Cancels superseded async capture tasks and rejects stale
+/// completions even when browsers reuse `PointerId(1)` across consecutive drags.
+#[derive(Clone, Copy)]
+pub(crate) struct PointerCapture {
+    captured: Signal<bool>,
+    in_flight: CopyValue<(u64, Option<Task>)>,
+}
+
+/// Allocate a [`PointerCapture`] tied to the current component lifecycle;
+/// unmounting automatically cancels any pending async capture task.
+pub(crate) fn use_pointer_capture() -> PointerCapture {
+    let captured = use_signal(|| false);
+    let in_flight = use_hook(|| CopyValue::new((0u64, None::<Task>)));
+    let capture = PointerCapture {
+        captured,
+        in_flight,
+    };
+    use_drop(move || {
+        capture.cancel_pending();
+    });
+    capture
+}
+
+impl PointerCapture {
+    /// Reactive read of whether native pointer capture is currently held.
+    pub(crate) fn is_captured(&self) -> bool {
+        (self.captured)()
     }
-    false
+
+    /// Non-reactive peek of whether native pointer capture is currently held.
+    pub(crate) fn is_captured_peek(&self) -> bool {
+        *self.captured.peek()
+    }
+
+    /// Cancel any in-flight async capture task and advance the generation.
+    pub(crate) fn cancel_pending(&self) {
+        let mut in_flight = self.in_flight;
+        let prev = in_flight.try_write().while_alive().and_then(|mut slot| {
+            slot.0 = slot.0.wrapping_add(1);
+            slot.1.take()
+        });
+        if let Some(task) = prev {
+            task.cancel();
+        }
+    }
+
+    /// Clear captured state and cancel any in-flight async capture task.
+    pub(crate) fn clear(&self) {
+        self.cancel_pending();
+        let mut captured = self.captured;
+        if captured.try_peek().while_alive().is_some_and(|c| *c) {
+            if let Some(mut c) = captured.try_write().while_alive() {
+                *c = false;
+            }
+        }
+    }
+
+    /// Clear captured state, cancel any pending capture, and release capture on `node`.
+    pub(crate) fn release(&self, node: Option<&MountedData>, pointer_id: PointerId) {
+        self.clear();
+        if let Some(node) = node {
+            release_pointer(node, pointer_id);
+        }
+    }
+
+    /// Capture `pointer_id` on `node` using Dioxus's native
+    /// `MountedData::set_pointer_capture`. Pass a stable wrapper element (not a
+    /// child that may re-render mid-drag).
+    ///
+    /// Synchronous renderers (`dioxus-web`) update `captured` immediately on the
+    /// first poll. Async renderers (`dioxus-desktop`) keep `captured` false (so
+    /// the fallback capture shield stays active) until the IPC call resolves;
+    /// stale or superseded completions release immediately without touching state.
+    pub(crate) fn acquire(
+        &self,
+        node: &Rc<MountedData>,
+        pointer_id: PointerId,
+        is_still_active: impl Fn() -> bool + 'static,
+        on_failed: impl FnOnce() + 'static,
+    ) {
+        let mut in_flight = self.in_flight;
+        let (generation, prev) = {
+            let mut slot = in_flight.write();
+            slot.0 = slot.0.wrapping_add(1);
+            (slot.0, slot.1.take())
+        };
+        if let Some(task) = prev {
+            task.cancel();
+        }
+
+        let mut captured = self.captured;
+        let mut fut = node.set_pointer_capture(pointer_id.as_i32());
+        if let Some(res) = poll_sync(&mut fut) {
+            if res.is_ok() {
+                captured.set(true);
+            } else {
+                captured.set(false);
+                on_failed();
+            }
+            return;
+        }
+        captured.set(false);
+        let node = Rc::clone(node);
+        let handle = spawn(async move {
+            let res = fut.await;
+            let still_current = in_flight
+                .try_read()
+                .while_alive()
+                .is_some_and(|slot| slot.0 == generation);
+            if still_current {
+                if let Some(mut slot) = in_flight.try_write().while_alive() {
+                    if slot.0 == generation {
+                        slot.1 = None;
+                    }
+                }
+            }
+            if res.is_ok() {
+                if still_current && is_still_active() {
+                    if let Some(mut c) = captured.try_write().while_alive() {
+                        *c = true;
+                    }
+                } else {
+                    release_pointer(&node, pointer_id);
+                }
+            } else if still_current && is_still_active() {
+                on_failed();
+            }
+        });
+        in_flight.write().1 = Some(handle);
+    }
 }
 
 /// Synchronous web FLIP handoff; returns `Some(layout_rect)` on web or `None`
@@ -95,16 +268,20 @@ pub(crate) fn flip_step(
     None
 }
 
-/// Explicitly release pointer capture on web (symmetric with [`capture_pointer`]).
+/// Explicitly release pointer capture via `MountedData::release_pointer_capture`
+/// (symmetric with [`PointerCapture::acquire`]).
 pub(crate) fn release_pointer(node: &MountedData, pointer_id: PointerId) {
-    #[cfg(feature = "web")]
-    if let Some(el) = node.downcast::<web_sys::Element>() {
-        // Fails if capture is already gone or this element never had it.
-        let _ = el.release_pointer_capture(pointer_id.as_i32());
+    let mut fut = node.release_pointer_capture(pointer_id.as_i32());
+    if poll_sync(&mut fut).is_some() {
+        return;
     }
-    #[cfg(not(feature = "web"))]
-    {
-        let _ = (node, pointer_id);
+    // Spawn on `ScopeId::ROOT` (`spawn_forever`) so async release completes
+    // cleanly even when called during `use_drop` or immediately before a
+    // source `Draggable` unmounts on cross-list drop.
+    if dioxus::core::Runtime::try_current().is_some() {
+        dioxus::core::spawn_forever(async move {
+            let _ = fut.await;
+        });
     }
 }
 
@@ -154,6 +331,49 @@ pub(crate) fn viewport_size() -> Option<Size> {
         logical_viewport_size(raw.width, raw.height, window.scale_factor())
     }
     #[cfg(not(any(all(feature = "web", target_arch = "wasm32"), feature = "desktop")))]
+    {
+        None
+    }
+}
+
+/// Typed identity of an enclosing host OS window.
+///
+/// Under `desktop`, wraps `tao::window::WindowId` from `DesktopContext::id()`.
+/// Used so a declarative `dioxus::desktop::Window` rendered inside another
+/// window's `MultiWindowProvider` / `DndProvider` is recognized as a distinct
+/// window rather than a same-window nested provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct HostWindowToken(HostWindowTokenInner);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum HostWindowTokenInner {
+    #[cfg(feature = "desktop")]
+    Desktop(dioxus_desktop::tao::window::WindowId),
+    #[cfg(test)]
+    Test(u64),
+    #[cfg(not(any(feature = "desktop", test)))]
+    _Uninhabited,
+}
+
+impl HostWindowToken {
+    #[cfg(test)]
+    pub(crate) const fn for_test(id: u64) -> Self {
+        Self(HostWindowTokenInner::Test(id))
+    }
+}
+
+/// Identity of the enclosing host OS window, if any.
+pub(crate) fn current_host_window_token() -> Option<HostWindowToken> {
+    #[cfg(test)]
+    if let Some(token) = dioxus::prelude::try_consume_context::<HostWindowToken>() {
+        return Some(token);
+    }
+    #[cfg(feature = "desktop")]
+    {
+        let desktop = dioxus::prelude::try_consume_context::<dioxus_desktop::DesktopContext>()?;
+        Some(HostWindowToken(HostWindowTokenInner::Desktop(desktop.id())))
+    }
+    #[cfg(not(feature = "desktop"))]
     {
         None
     }
@@ -274,5 +494,270 @@ mod tests {
         dom.in_runtime(|| {
             assert_eq!(viewport_size(), None);
         });
+    }
+
+    #[test]
+    fn pointer_capture_handles_sync_async_aba_err_and_pending_release() {
+        use std::cell::{Cell, RefCell};
+        use dioxus::html::{MountedError, MountedResult, RenderedElementBacking};
+
+        #[derive(Default)]
+        struct DeferredSlot {
+            result: Option<MountedResult<()>>,
+            waker: Option<Waker>,
+        }
+        #[derive(Clone)]
+        struct DeferredFuture(Rc<RefCell<DeferredSlot>>);
+        impl DeferredFuture {
+            fn new() -> Self {
+                Self(Rc::new(RefCell::new(DeferredSlot::default())))
+            }
+            fn resolve(&self, res: MountedResult<()>) {
+                let waker = {
+                    let mut slot = self.0.borrow_mut();
+                    slot.result = Some(res);
+                    slot.waker.take()
+                };
+                if let Some(w) = waker {
+                    w.wake();
+                }
+            }
+        }
+        impl Future for DeferredFuture {
+            type Output = MountedResult<()>;
+            fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+                let mut slot = self.0.borrow_mut();
+                if let Some(res) = slot.result.take() {
+                    Poll::Ready(res)
+                } else {
+                    slot.waker = Some(cx.waker().clone());
+                    Poll::Pending
+                }
+            }
+        }
+
+        struct SyncBacking {
+            succeed: bool,
+            released: Rc<Cell<u32>>,
+        }
+        impl RenderedElementBacking for SyncBacking {
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+            fn set_pointer_capture(
+                &self,
+                _id: i32,
+            ) -> Pin<Box<dyn Future<Output = MountedResult<()>>>> {
+                let res = if self.succeed {
+                    Ok(())
+                } else {
+                    Err(MountedError::NotSupported)
+                };
+                Box::pin(async move { res })
+            }
+            fn release_pointer_capture(
+                &self,
+                _id: i32,
+            ) -> Pin<Box<dyn Future<Output = MountedResult<()>>>> {
+                self.released.set(self.released.get() + 1);
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        struct DeferredBacking {
+            next_capture: RefCell<Option<DeferredFuture>>,
+            next_release: RefCell<Option<DeferredFuture>>,
+            release_completed: Rc<Cell<u32>>,
+        }
+        impl RenderedElementBacking for DeferredBacking {
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+            fn set_pointer_capture(
+                &self,
+                _id: i32,
+            ) -> Pin<Box<dyn Future<Output = MountedResult<()>>>> {
+                let fut = self
+                    .next_capture
+                    .borrow_mut()
+                    .take()
+                    .expect("deferred capture future queued");
+                Box::pin(fut)
+            }
+            fn release_pointer_capture(
+                &self,
+                _id: i32,
+            ) -> Pin<Box<dyn Future<Output = MountedResult<()>>>> {
+                let done = self.release_completed.clone();
+                if let Some(fut) = self.next_release.borrow_mut().take() {
+                    Box::pin(async move {
+                        let res = fut.await;
+                        done.set(done.get() + 1);
+                        res
+                    })
+                } else {
+                    done.set(done.get() + 1);
+                    Box::pin(async { Ok(()) })
+                }
+            }
+        }
+
+        let capture_slot: Rc<RefCell<Option<PointerCapture>>> = Rc::new(RefCell::new(None));
+        let slot_clone = capture_slot.clone();
+        fn app(slot: Rc<RefCell<Option<PointerCapture>>>) -> Element {
+            let cap = use_pointer_capture();
+            *slot.borrow_mut() = Some(cap);
+            rsx! {}
+        }
+        let mut dom = VirtualDom::new_with_props(app, slot_clone);
+        dom.rebuild_in_place();
+        let cap = capture_slot.borrow().expect("PointerCapture allocated");
+        let released = Rc::new(Cell::new(0u32));
+
+        // 1. Sync Ok resolves immediately.
+        let sync_ok = Rc::new(MountedData::new(SyncBacking {
+            succeed: true,
+            released: released.clone(),
+        }));
+        dom.in_scope(ScopeId::APP, || {
+            cap.acquire(&sync_ok, PointerId(1), || true, || panic!("unexpected"));
+            assert!(cap.is_captured_peek());
+            cap.release(Some(&sync_ok), PointerId(1));
+            assert!(!cap.is_captured_peek());
+        });
+        assert_eq!(released.get(), 1);
+
+        // 2. Sync Err runs on_failed immediately.
+        let failed = Rc::new(Cell::new(false));
+        let failed_flag = failed.clone();
+        let sync_err = Rc::new(MountedData::new(SyncBacking {
+            succeed: false,
+            released: released.clone(),
+        }));
+        dom.in_scope(ScopeId::APP, || {
+            cap.acquire(
+                &sync_err,
+                PointerId(1),
+                || true,
+                move || failed_flag.set(true),
+            );
+            assert!(!cap.is_captured_peek());
+        });
+        assert!(failed.get());
+
+        // 3. Deferred async Ok completing AFTER spawn's initial poll flips captured=true.
+        let async_release_done = Rc::new(Cell::new(0u32));
+        let backing = Rc::new(DeferredBacking {
+            next_capture: RefCell::new(None),
+            next_release: RefCell::new(None),
+            release_completed: async_release_done.clone(),
+        });
+        struct RcBacking(Rc<DeferredBacking>);
+        impl RenderedElementBacking for RcBacking {
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+            fn set_pointer_capture(
+                &self,
+                id: i32,
+            ) -> Pin<Box<dyn Future<Output = MountedResult<()>>>> {
+                self.0.set_pointer_capture(id)
+            }
+            fn release_pointer_capture(
+                &self,
+                id: i32,
+            ) -> Pin<Box<dyn Future<Output = MountedResult<()>>>> {
+                self.0.release_pointer_capture(id)
+            }
+        }
+        let async_node = Rc::new(MountedData::new(RcBacking(backing.clone())));
+
+        let cap1 = DeferredFuture::new();
+        *backing.next_capture.borrow_mut() = Some(cap1.clone());
+        dom.in_scope(ScopeId::APP, || {
+            cap.acquire(&async_node, PointerId(1), || true, || panic!("unexpected"));
+            assert!(!cap.is_captured_peek(), "pending capture keeps shield up");
+        });
+        // First poll registers real Dioxus task waker while still pending.
+        dom.process_events();
+        dom.in_runtime(|| assert!(!cap.is_captured_peek()));
+        // Resolve after initial poll: task wakes and sets captured=true.
+        cap1.resolve(Ok(()));
+        dom.process_events();
+        dom.in_runtime(|| assert!(cap.is_captured_peek()));
+
+        // 4. ABA race with reused PointerId(1): Press 1 superseded by Press 2 cancels Press 1.
+        let press1_fut = DeferredFuture::new();
+        let press2_fut = DeferredFuture::new();
+        let press1_failed = Rc::new(Cell::new(false));
+        let p1_flag = press1_failed.clone();
+        *backing.next_capture.borrow_mut() = Some(press1_fut.clone());
+        dom.in_scope(ScopeId::APP, || {
+            cap.acquire(
+                &async_node,
+                PointerId(1),
+                || true,
+                move || p1_flag.set(true),
+            );
+        });
+        dom.process_events();
+        *backing.next_capture.borrow_mut() = Some(press2_fut.clone());
+        dom.in_scope(ScopeId::APP, || {
+            cap.acquire(&async_node, PointerId(1), || true, || panic!("press2 failed"));
+        });
+        dom.process_events();
+        // Press 1's stale future fails -> must NOT fire Press 1's on_failed against Press 2.
+        press1_fut.resolve(Err(MountedError::NotSupported));
+        dom.process_events();
+        assert!(!press1_failed.get(), "cancelled press 1 must not run on_failed");
+        assert!(!dom.in_runtime(|| cap.is_captured_peek()));
+        press2_fut.resolve(Ok(()));
+        dom.process_events();
+        assert!(dom.in_runtime(|| cap.is_captured_peek()));
+
+        // 5. Async Err runs on_failed when active and suppresses it when inactive.
+        let active_err = DeferredFuture::new();
+        let active_failed = Rc::new(Cell::new(false));
+        let af = active_failed.clone();
+        *backing.next_capture.borrow_mut() = Some(active_err.clone());
+        dom.in_scope(ScopeId::APP, || {
+            cap.acquire(&async_node, PointerId(1), || true, move || af.set(true));
+        });
+        dom.process_events();
+        active_err.resolve(Err(MountedError::NotSupported));
+        dom.process_events();
+        assert!(active_failed.get(), "active async Err must invoke on_failed");
+
+        let inactive_err = DeferredFuture::new();
+        let inactive_failed = Rc::new(Cell::new(false));
+        let iaf = inactive_failed.clone();
+        *backing.next_capture.borrow_mut() = Some(inactive_err.clone());
+        dom.in_scope(ScopeId::APP, || {
+            cap.acquire(&async_node, PointerId(1), || false, move || iaf.set(true));
+        });
+        dom.process_events();
+        inactive_err.resolve(Err(MountedError::NotSupported));
+        dom.process_events();
+        assert!(
+            !inactive_failed.get(),
+            "inactive async Err must suppress on_failed"
+        );
+
+        // 6. Truly-pending async release completes via `spawn_forever`.
+        let rel_fut = DeferredFuture::new();
+        *backing.next_release.borrow_mut() = Some(rel_fut.clone());
+        let before = async_release_done.get();
+        dom.in_scope(ScopeId::APP, || {
+            cap.release(Some(&async_node), PointerId(1));
+        });
+        dom.process_events();
+        assert_eq!(async_release_done.get(), before, "release still pending");
+        rel_fut.resolve(Ok(()));
+        dom.process_events();
+        assert_eq!(
+            async_release_done.get(),
+            before + 1,
+            "spawn_forever release must complete after wakeup"
+        );
     }
 }

@@ -1073,9 +1073,7 @@ fn use_sortable_dnd_reverse_probe_panics_mentioning_dnd_provider() {
     let child_scope = scope_slot.get().expect("child scope mounted");
 
     let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        dom.in_scope(child_scope, || {
-            let _ = use_sortable_dnd::<u32>();
-        });
+        let _ = dom.in_scope(child_scope, use_sortable_dnd::<u32>);
     }))
     .expect_err("use_sortable_dnd::<u32>() inside DndProvider::<u32> must panic");
     let msg = err

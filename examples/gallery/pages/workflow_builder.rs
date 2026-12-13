@@ -196,7 +196,7 @@ struct WorkflowState {
 /// Provide the process-lived workflow graph model once at the gallery root so
 /// edits survive route changes and `Preview <-> Code` tab switches without
 /// allocating new `DndScope` owners on component remount.
-pub fn provide_workflow_model() {
+pub fn use_workflow_model() {
     let _ = use_dnd_model(|| WorkflowState {
         nodes: Signal::new(initial_nodes()),
         edges: Signal::new(initial_edges()),
@@ -1063,7 +1063,7 @@ fn WorkflowPropertiesPanel(mut state: WorkflowState) -> Element {
                 div {
                     class: "relative",
                     onkeydown: move |evt: KeyboardEvent| {
-                        if evt.key() == Key::Escape {
+                        if evt.key() == Key::Named(NamedKey::Escape) {
                             kind_open.set(false);
                         }
                     },

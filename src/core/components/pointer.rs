@@ -1,10 +1,12 @@
+//! Pointer-input helpers and zero-DOM async delay timers (`DelayTimer`, `HoldTimer`).
+
 use std::time::Duration;
 
+use dioxus::core::Task;
 use dioxus::prelude::*;
 
-use crate::core::types::{ElementTag, Point, PointerId, PointerKind, TouchSense};
-
-use super::{duration_ms, TagContentModel};
+use crate::core::platform::TryAccess;
+use crate::core::types::{Point, PointerId, PointerKind, TouchSense};
 
 /// Long-press threshold for [`TouchSense::Auto`] (matches mobile/dnd-kit conventions).
 pub(crate) const HOLD_DELAY: Duration = Duration::from_millis(250);
@@ -26,95 +28,64 @@ pub(crate) const fn touch_style(touch: TouchSense) -> &'static str {
     }
 }
 
-/// Renderer-neutral CSS animation delay timer using a zero-size sentinel
-/// element; unmounting cancels any pending `animationend` automatically.
-#[component]
-pub(crate) fn CssAnimationTimer(
-    key_name: &'static str,
-    delay: Duration,
-    #[props(default)] as_tag: ElementTag,
-    on_fire: EventHandler<()>,
-) -> Element {
-    let delay_ms = duration_ms(delay);
-    let keyframes =
-        format!("@keyframes {key_name} {{ from {{ opacity: 0.99; }} to {{ opacity: 1; }} }}");
-    // Keep `display: none` on `<style>`: dioxus-web renders bare `style {}` text
-    // visibly (mirrors `a11y::use_reduced_motion_css`). Adapt the container tag so
-    // restricted parents (`<tr>`, `<tbody>`, `<ul>`, `<ol>`) never receive invalid
-    // `<span>`/`<div>` or bare `<style>` direct children.
-    match as_tag.content_model() {
-        TagContentModel::Table => rsx! {
-            tfoot {
-                style: "position: absolute; width: 0; height: 0; border: 0; padding: 0; margin: 0; overflow: hidden;",
-                aria_hidden: true,
-                tr {
-                    td {
-                        style: "position: absolute; width: 0; height: 0; padding: 0; border: 0; overflow: hidden; \
-                                animation: {key_name} {delay_ms}ms linear forwards;",
-                        aria_hidden: true,
-                        onanimationend: move |_| on_fire.call(()),
-                        style { style: "display: none;", "{keyframes}" }
-                    }
-                }
-            }
-        },
-        TagContentModel::TableRow => rsx! {
-            td {
-                style: "position: absolute; width: 0; height: 0; padding: 0; border: 0; overflow: hidden; \
-                        animation: {key_name} {delay_ms}ms linear forwards;",
-                aria_hidden: true,
-                onanimationend: move |_| on_fire.call(()),
-                style { style: "display: none;", "{keyframes}" }
-            }
-        },
-        TagContentModel::TableBody => rsx! {
-            tr {
-                style: "position: absolute; width: 0; height: 0; overflow: hidden;",
-                aria_hidden: true,
-                td {
-                    style: "position: absolute; width: 0; height: 0; padding: 0; border: 0; overflow: hidden; \
-                            animation: {key_name} {delay_ms}ms linear forwards;",
-                    aria_hidden: true,
-                    onanimationend: move |_| on_fire.call(()),
-                    style { style: "display: none;", "{keyframes}" }
-                }
-            }
-        },
-        TagContentModel::List => rsx! {
-            li {
-                style: "position: absolute; width: 0; height: 0; padding: 0; border: 0; list-style: none; \
-                        overflow: hidden; animation: {key_name} {delay_ms}ms linear forwards;",
-                aria_hidden: true,
-                onanimationend: move |_| on_fire.call(()),
-                style { style: "display: none;", "{keyframes}" }
-            }
-        },
-        TagContentModel::Flow => rsx! {
-            style { style: "display: none;", "{keyframes}" }
-            span {
-                style: "position: absolute; width: 0; height: 0; overflow: hidden; \
-                        animation: {key_name} {delay_ms}ms linear forwards;",
-                aria_hidden: true,
-                onanimationend: move |_| on_fire.call(()),
-            }
-        },
+/// Sleep via `dioxus-timers`, staying pending when called outside a Tokio
+/// runtime on native targets (e.g., synchronous headless `VirtualDom` or SSR tests).
+pub(crate) async fn sleep_or_pending(duration: Duration) {
+    #[cfg(not(target_family = "wasm"))]
+    if tokio::runtime::Handle::try_current().is_err() {
+        tracing::debug!(
+            target: "dioxus_dnd::timer",
+            ?duration,
+            "no Tokio runtime active; delay timer stays pending until cancelled"
+        );
+        std::future::pending::<()>().await;
     }
+    dioxus_timers::sleep(duration).await;
 }
 
-/// Timer-free long-press clock using a no-op CSS animation; unmounting
-/// cancels the pending `animationend` automatically.
+/// Cross-platform one-shot delay timer backed by `dioxus-timers`; unmounting
+/// cancels the spawned timer task automatically without injecting DOM nodes.
+#[component]
+pub(crate) fn DelayTimer(
+    delay: Duration,
+    #[props(default)] generation: u64,
+    on_fire: EventHandler<()>,
+) -> Element {
+    let fire = use_callback(move |()| on_fire.call(()));
+    let mut task = use_hook(|| CopyValue::new(None::<Task>));
+    use_effect(use_reactive!(|(delay, generation)| {
+        let _ = generation;
+        let prev = task.write().take();
+        if let Some(prev) = prev {
+            prev.cancel();
+        }
+        let handle = spawn(async move {
+            sleep_or_pending(delay).await;
+            fire.call(());
+        });
+        task.set(Some(handle));
+    }));
+    use_drop(move || {
+        let prev = task.try_write().while_alive().and_then(|mut slot| slot.take());
+        if let Some(prev) = prev {
+            prev.cancel();
+        }
+    });
+    rsx! {}
+}
+
+/// Long-press clock backed by [`DelayTimer`]; unmounting cancels the pending
+/// hold automatically.
 #[component]
 pub(crate) fn HoldTimer(
     pointer_id: PointerId,
     #[props(default = HOLD_DELAY)] delay: Duration,
-    #[props(default)] as_tag: ElementTag,
     on_hold: EventHandler<PointerId>,
 ) -> Element {
     rsx! {
-        CssAnimationTimer {
-            key_name: "dnd-hold-timer",
+        DelayTimer {
             delay,
-            as_tag,
+            generation: u64::from(pointer_id.0.cast_unsigned()),
             on_fire: move |()| on_hold.call(pointer_id),
         }
     }
