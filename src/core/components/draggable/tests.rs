@@ -1,5 +1,3 @@
-use dioxus::core::AttributeValue;
-
 use crate::core::types::{Direction, Rect};
 
 use super::keyboard::{keyboard_drop_points, nav_key, NavKey};
@@ -217,24 +215,30 @@ fn init_draggable_test_converter() {
 #[test]
 fn nav_keys_mirror_under_rtl() {
     for dir in [Direction::Ltr, Direction::Rtl] {
-        assert_eq!(nav_key(&Key::ArrowDown, dir), Some(NavKey::Next));
-        assert_eq!(nav_key(&Key::ArrowUp, dir), Some(NavKey::Prev));
-        assert_eq!(nav_key(&Key::Enter, dir), None);
+        assert_eq!(
+            nav_key(&Key::Named(NamedKey::ArrowDown), dir),
+            Some(NavKey::Next)
+        );
+        assert_eq!(
+            nav_key(&Key::Named(NamedKey::ArrowUp), dir),
+            Some(NavKey::Prev)
+        );
+        assert_eq!(nav_key(&Key::Named(NamedKey::Enter), dir), None);
     }
     assert_eq!(
-        nav_key(&Key::ArrowRight, Direction::Ltr),
+        nav_key(&Key::Named(NamedKey::ArrowRight), Direction::Ltr),
         Some(NavKey::Descend)
     );
     assert_eq!(
-        nav_key(&Key::ArrowLeft, Direction::Ltr),
+        nav_key(&Key::Named(NamedKey::ArrowLeft), Direction::Ltr),
         Some(NavKey::Ascend)
     );
     assert_eq!(
-        nav_key(&Key::ArrowRight, Direction::Rtl),
+        nav_key(&Key::Named(NamedKey::ArrowRight), Direction::Rtl),
         Some(NavKey::Ascend)
     );
     assert_eq!(
-        nav_key(&Key::ArrowLeft, Direction::Rtl),
+        nav_key(&Key::Named(NamedKey::ArrowLeft), Direction::Rtl),
         Some(NavKey::Descend)
     );
 }
@@ -342,7 +346,7 @@ fn tr_draggable_uses_td_capture_shield_and_headless_pointer_drag_delivers_drop()
     use std::cell::Cell;
     use std::collections::HashMap;
 
-    use dioxus::core::{ElementId, Event as CoreEvent, WriteMutations};
+    use dioxus::core::{BorrowedAttributeValue, ElementId, Event as CoreEvent, WriteMutations};
     use dioxus::html::input_data::{MouseButton, MouseButtonSet};
     use dioxus::html::PlatformEventData;
 
@@ -352,35 +356,103 @@ fn tr_draggable_uses_td_capture_shield_and_headless_pointer_drag_delivers_drop()
     #[derive(Default)]
     struct IdTracker {
         by_id: HashMap<String, ElementId>,
+        nodes: Vec<(Option<ElementId>, Option<String>, Vec<usize>)>,
+        stack: Vec<usize>,
+        by_element_id: HashMap<ElementId, usize>,
+    }
+    impl IdTracker {
+        fn ensure_root(&mut self) {
+            if self.nodes.is_empty() {
+                self.nodes.push((Some(ElementId::ROOT), None, Vec::new()));
+                self.by_element_id.insert(ElementId::ROOT, 0);
+            }
+        }
     }
     impl WriteMutations for IdTracker {
-        fn append_children(&mut self, _: ElementId, _: usize) {}
-        fn assign_node_id(&mut self, _: &'static [u8], _: ElementId) {}
-        fn create_placeholder(&mut self, _: ElementId) {}
-        fn create_text_node(&mut self, _: &str, _: ElementId) {}
-        fn load_template(&mut self, _: dioxus::core::Template, _: usize, _: ElementId) {}
-        fn replace_node_with(&mut self, _: ElementId, _: usize) {}
-        fn replace_placeholder_with_nodes(&mut self, _: &'static [u8], _: usize) {}
-        fn insert_nodes_after(&mut self, _: ElementId, _: usize) {}
-        fn insert_nodes_before(&mut self, _: ElementId, _: usize) {}
+        fn can_cache_template_roots(&mut self) -> bool {
+            false
+        }
+        fn push_id(&mut self, id: ElementId) {
+            self.ensure_root();
+            let k = self.by_element_id[&id];
+            self.stack.push(k);
+        }
+        fn child(&mut self, index: usize) {
+            let top = self.stack.pop().unwrap();
+            let c = self.nodes[top].2[index];
+            self.stack.push(c);
+        }
+        fn pop(&mut self) {
+            self.stack.pop();
+        }
+        fn create_element(&mut self, _: &str, _: Option<&str>) {
+            self.ensure_root();
+            let k = self.nodes.len();
+            self.nodes.push((None, None, Vec::new()));
+            self.stack.push(k);
+        }
+        fn create_text(&mut self, _: &str) {
+            self.ensure_root();
+            let k = self.nodes.len();
+            self.nodes.push((None, None, Vec::new()));
+            self.stack.push(k);
+        }
+        fn clone(&mut self) {
+            let top = *self.stack.last().unwrap();
+            let id_attr = self.nodes[top].1.clone();
+            let k = self.nodes.len();
+            self.nodes.push((None, id_attr, Vec::new()));
+            *self.stack.last_mut().unwrap() = k;
+        }
+        fn append_children(&mut self, m: usize) {
+            let split = self.stack.len() - m;
+            let children = self.stack.split_off(split);
+            let parent = *self.stack.last().unwrap();
+            self.nodes[parent].2.extend(children);
+        }
+        fn replace_with(&mut self, m: usize) {
+            let split = self.stack.len() - m;
+            self.stack.truncate(split);
+            self.stack.pop();
+        }
+        fn insert_after(&mut self, m: usize) {
+            let split = self.stack.len() - m;
+            self.stack.truncate(split);
+        }
+        fn insert_before(&mut self, m: usize) {
+            let split = self.stack.len() - m;
+            self.stack.truncate(split);
+        }
         fn set_attribute(
             &mut self,
-            name: &'static str,
-            _: Option<&'static str>,
-            value: &AttributeValue,
-            id: ElementId,
+            name: &str,
+            _: Option<&str>,
+            value: BorrowedAttributeValue<'_>,
         ) {
             if name == "id" {
-                if let AttributeValue::Text(text) = value {
-                    self.by_id.insert(text.clone(), id);
+                if let BorrowedAttributeValue::Text(text) = value {
+                    let top = *self.stack.last().unwrap();
+                    self.nodes[top].1 = Some(text.to_string());
+                    if let Some(id) = self.nodes[top].0 {
+                        self.by_id.insert(text.to_string(), id);
+                    }
                 }
             }
         }
-        fn set_node_text(&mut self, _: &str, _: ElementId) {}
-        fn create_event_listener(&mut self, _: &'static str, _: ElementId) {}
-        fn remove_event_listener(&mut self, _: &'static str, _: ElementId) {}
-        fn remove_node(&mut self, _: ElementId) {}
-        fn push_root(&mut self, _: ElementId) {}
+        fn set_text(&mut self, _: &str) {}
+        fn add_event_listener(&mut self, _: &str) {}
+        fn remove_event_listener(&mut self, _: &str) {}
+        fn remove(&mut self) {
+            self.stack.pop();
+        }
+        fn set_id(&mut self, id: ElementId) {
+            let top = *self.stack.last().unwrap();
+            self.nodes[top].0 = Some(id);
+            self.by_element_id.insert(id, top);
+            if let Some(ref text) = self.nodes[top].1 {
+                self.by_id.insert(text.clone(), id);
+            }
+        }
     }
 
     fn fire_pointer(dom: &mut VirtualDom, id: ElementId, name: &'static str, data: TestSimPointer) {
@@ -678,7 +750,7 @@ fn merge_with_drop_zone_chains_onmounted_and_composes_sorted_tr_attrs() {
     use std::pin::Pin;
     use std::task::{Context, Waker};
 
-    use dioxus::core::{ElementId, Event as CoreEvent, WriteMutations};
+    use dioxus::core::{BorrowedAttributeValue, ElementId, Event as CoreEvent, WriteMutations};
     use dioxus::html::PlatformEventData;
 
     use crate::core::components::{use_drop_zone_attrs, DropZoneOptions};
@@ -690,35 +762,103 @@ fn merge_with_drop_zone_chains_onmounted_and_composes_sorted_tr_attrs() {
     #[derive(Default)]
     struct IdTracker {
         by_id: HashMap<String, ElementId>,
+        nodes: Vec<(Option<ElementId>, Option<String>, Vec<usize>)>,
+        stack: Vec<usize>,
+        by_element_id: HashMap<ElementId, usize>,
+    }
+    impl IdTracker {
+        fn ensure_root(&mut self) {
+            if self.nodes.is_empty() {
+                self.nodes.push((Some(ElementId::ROOT), None, Vec::new()));
+                self.by_element_id.insert(ElementId::ROOT, 0);
+            }
+        }
     }
     impl WriteMutations for IdTracker {
-        fn append_children(&mut self, _: ElementId, _: usize) {}
-        fn assign_node_id(&mut self, _: &'static [u8], _: ElementId) {}
-        fn create_placeholder(&mut self, _: ElementId) {}
-        fn create_text_node(&mut self, _: &str, _: ElementId) {}
-        fn load_template(&mut self, _: dioxus::core::Template, _: usize, _: ElementId) {}
-        fn replace_node_with(&mut self, _: ElementId, _: usize) {}
-        fn replace_placeholder_with_nodes(&mut self, _: &'static [u8], _: usize) {}
-        fn insert_nodes_after(&mut self, _: ElementId, _: usize) {}
-        fn insert_nodes_before(&mut self, _: ElementId, _: usize) {}
+        fn can_cache_template_roots(&mut self) -> bool {
+            false
+        }
+        fn push_id(&mut self, id: ElementId) {
+            self.ensure_root();
+            let k = self.by_element_id[&id];
+            self.stack.push(k);
+        }
+        fn child(&mut self, index: usize) {
+            let top = self.stack.pop().unwrap();
+            let c = self.nodes[top].2[index];
+            self.stack.push(c);
+        }
+        fn pop(&mut self) {
+            self.stack.pop();
+        }
+        fn create_element(&mut self, _: &str, _: Option<&str>) {
+            self.ensure_root();
+            let k = self.nodes.len();
+            self.nodes.push((None, None, Vec::new()));
+            self.stack.push(k);
+        }
+        fn create_text(&mut self, _: &str) {
+            self.ensure_root();
+            let k = self.nodes.len();
+            self.nodes.push((None, None, Vec::new()));
+            self.stack.push(k);
+        }
+        fn clone(&mut self) {
+            let top = *self.stack.last().unwrap();
+            let id_attr = self.nodes[top].1.clone();
+            let k = self.nodes.len();
+            self.nodes.push((None, id_attr, Vec::new()));
+            *self.stack.last_mut().unwrap() = k;
+        }
+        fn append_children(&mut self, m: usize) {
+            let split = self.stack.len() - m;
+            let children = self.stack.split_off(split);
+            let parent = *self.stack.last().unwrap();
+            self.nodes[parent].2.extend(children);
+        }
+        fn replace_with(&mut self, m: usize) {
+            let split = self.stack.len() - m;
+            self.stack.truncate(split);
+            self.stack.pop();
+        }
+        fn insert_after(&mut self, m: usize) {
+            let split = self.stack.len() - m;
+            self.stack.truncate(split);
+        }
+        fn insert_before(&mut self, m: usize) {
+            let split = self.stack.len() - m;
+            self.stack.truncate(split);
+        }
         fn set_attribute(
             &mut self,
-            name: &'static str,
-            _: Option<&'static str>,
-            value: &AttributeValue,
-            id: ElementId,
+            name: &str,
+            _: Option<&str>,
+            value: BorrowedAttributeValue<'_>,
         ) {
             if name == "id" {
-                if let AttributeValue::Text(text) = value {
-                    self.by_id.insert(text.clone(), id);
+                if let BorrowedAttributeValue::Text(text) = value {
+                    let top = *self.stack.last().unwrap();
+                    self.nodes[top].1 = Some(text.to_string());
+                    if let Some(id) = self.nodes[top].0 {
+                        self.by_id.insert(text.to_string(), id);
+                    }
                 }
             }
         }
-        fn set_node_text(&mut self, _: &str, _: ElementId) {}
-        fn create_event_listener(&mut self, _: &'static str, _: ElementId) {}
-        fn remove_event_listener(&mut self, _: &'static str, _: ElementId) {}
-        fn remove_node(&mut self, _: ElementId) {}
-        fn push_root(&mut self, _: ElementId) {}
+        fn set_text(&mut self, _: &str) {}
+        fn add_event_listener(&mut self, _: &str) {}
+        fn remove_event_listener(&mut self, _: &str) {}
+        fn remove(&mut self) {
+            self.stack.pop();
+        }
+        fn set_id(&mut self, id: ElementId) {
+            let top = *self.stack.last().unwrap();
+            self.nodes[top].0 = Some(id);
+            self.by_element_id.insert(id, top);
+            if let Some(ref text) = self.nodes[top].1 {
+                self.by_id.insert(text.clone(), id);
+            }
+        }
     }
 
     #[derive(Clone, Props)]

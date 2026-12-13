@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **Breaking:** Upgraded `dioxus`, `dioxus-desktop`, `dioxus-ssr`, and added `dioxus-timers` at `=0.8.0-alpha.4` (matching `dx` CLI `0.8.0-alpha.4`), narrowing library `dioxus` features from `["minimal", "document", "mounted"]` to `["macro", "html", "signals", "hooks", "document", "mounted"]` (dropping `launch`).
+- Replaced `web-sys`-only pointer capture (`features = ["web"]`) with Dioxus 0.8 native `MountedData::{set,release}_pointer_capture` (generation-fenced `PointerCapture`), enabling native pointer capture across web (even without the `web` feature), `dioxus-desktop`, and native renderers; narrowed the `web` feature to synchronous FLIP/settle/grab-offset rects, `TransitionEvent::property_name`, `Performance::now` clock, and window Escape/blur cancel hooks.
+- Replaced CSS `@keyframes` / `animationend` timers (`HoldTimer`, `ExpandTimer`, and `AutoScroll`'s 60 Hz clock) with zero-DOM `dioxus-timers::sleep` (`gloo-timers` on wasm32, Tokio on native; no injected `<style>` keyframes or sentinel DOM nodes).
+- Replaced `AutoScroll` `onwheel`/hover `get_scroll_offset` polling with native `onscroll` (`ScrollEvent` / `ScrollData`) so scrollbar drags, touch, wheel, keyboard, and programmatic scrolls fire `on_scroll` synchronously.
+- Migrated standalone desktop examples (`desktop-showcase`, `desktop-multiwindow`, `probe`) from the removed `window().new_window(dom, cfg)` API to declarative `dioxus::desktop::Window` children, and updated internal key/VDOM APIs to `Key::Named(NamedKey::...)` and `dioxus::core::NoOpMutations`.
+
+### Fixed
+
+- Scoped `WorldMembership` by OS host window (`HostWindowToken` / `tao::window::WindowId`) so declarative `dioxus::desktop::Window { MultiWindowProvider { ... } }` portals nested inside another window's provider automatically join `DndWorld` as fresh windows without inheriting the outer window's `WindowGeometry`.
+- Hardened Dioxus 0.8 signal/task lifecycles: added `TryAccess::while_alive` to avoid masking `AlreadyBorrowed*` behind `try_*`, dropped `CopyValue` write guards before `Task::cancel()`, guarded `AutoScroll`'s initial mount offset probe against overwriting live `onscroll` updates, and moved `DragBridge` hooks into `DragBridgeLegs` for unconditional hook order.
+
 ## 4.0.0 - 2026-12-03
 
 ### Added

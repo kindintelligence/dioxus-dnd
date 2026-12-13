@@ -40,15 +40,19 @@ Draggable::<Piece> { payload: piece, touch: TouchSense::Immediate, PieceFace {} 
 
 ## Pointer capture and `PointerKind`
 
-Dioxus 0.8 alpha has no pointer-capture API, so off-element tracking adapts by target:
+Off-element tracking uses Dioxus 0.8's native `MountedData::{set,release}_pointer_capture` across
+renderers, with automatic fallback:
 
-- **Web (`web` feature, recommended):** Real pointer capture engages when a mouse drag starts (or
-  the pointer leaves before promotion) so child clicks/double-clicks stay intact, trailing post-drag
-  clicks are swallowed, and Escape or window blur cancels pointer drags.
-- **Web (default):** Best-effort fallback; straying does not cancel, and external releases reconcile
-  on return via held-button state.
-- **Desktop (`dioxus-desktop`):** Renders an invisible full-viewport `position: fixed` capture
-  substitute while dragging (verified on WebKitGTK).
+- **Web (default and `web` feature):** Native pointer capture engages synchronously when a mouse
+  drag starts (or the pointer leaves before promotion) so child clicks/double-clicks stay intact
+  and trailing post-drag clicks are swallowed - no `web` feature required. Enabling the `web`
+  feature additionally adds synchronous FLIP/settle/grab-offset rects,
+  `TransitionEvent::property_name`, `Performance::now` clock, and window-level Escape or blur
+  cancellation for pointer drags.
+- **Desktop (`dioxus-desktop`) and native renderers:** Uses native `MountedData` pointer capture
+  over async IPC. While the async capture request is in flight - or on renderers that return
+  `NotSupported` - an invisible full-viewport `position: fixed` capture substitute stands in
+  automatically, and off-window releases reconcile on return via held-button state.
 - **Touch and pen:** Implicitly captured by browsers everywhere.
 
 `PointerKind` (`Mouse`, `Touch`, `Pen`, non-exhaustive) is embedded in `DragMode::Pointer(kind)`
@@ -64,7 +68,8 @@ and exposed via `DndContext::pointer_kind() -> Option<PointerKind>`. Host glue c
 - **Two fingers never drag:** A second finger cancels an active touch press or drag into a pinch.
 - **Self-contained sortables lack keyboard drag:** Pair them with `ReorderButtons`
   ([Accessibility](accessibility.md)).
-- **Desktop capture substitute is `position: fixed`:** A transformed ancestor clips it.
+- **Fallback capture substitute is `position: fixed`:** While async pointer capture is pending or on
+  renderers without native pointer capture, a transformed ancestor clips the fallback shield.
 
 ## Related
 

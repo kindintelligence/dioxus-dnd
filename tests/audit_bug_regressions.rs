@@ -19,13 +19,31 @@ use dioxus_dnd::test::{drag_sim, rerender, DragSimProbe};
 
 // --- Minimal headless DOM event harness -----------------------------------
 
+type TrackedNode = (
+    Option<ElementId>,
+    Option<String>,
+    Option<String>,
+    Vec<usize>,
+);
+
 #[derive(Default)]
 struct ElementIdTracker {
     by_id: HashMap<String, ElementId>,
     by_test_id: HashMap<String, ElementId>,
+    nodes: Vec<TrackedNode>,
+    stack: Vec<usize>,
+    by_element_id: HashMap<ElementId, usize>,
 }
 
 impl ElementIdTracker {
+    fn ensure_root(&mut self) {
+        if self.nodes.is_empty() {
+            self.nodes
+                .push((Some(ElementId::ROOT), None, None, Vec::new()));
+            self.by_element_id.insert(ElementId::ROOT, 0);
+        }
+    }
+
     fn id(&self, key: &str) -> ElementId {
         *self
             .by_id
@@ -36,39 +54,103 @@ impl ElementIdTracker {
 }
 
 impl dioxus::core::WriteMutations for ElementIdTracker {
-    fn append_children(&mut self, _id: ElementId, _m: usize) {}
-    fn assign_node_id(&mut self, _path: &'static [u8], _id: ElementId) {}
-    fn create_placeholder(&mut self, _id: ElementId) {}
-    fn create_text_node(&mut self, _value: &str, _id: ElementId) {}
-    fn load_template(&mut self, _template: dioxus::core::Template, _index: usize, _id: ElementId) {}
-    fn replace_node_with(&mut self, _id: ElementId, _m: usize) {}
-    fn replace_placeholder_with_nodes(&mut self, _path: &'static [u8], _m: usize) {}
-    fn insert_nodes_after(&mut self, _id: ElementId, _m: usize) {}
-    fn insert_nodes_before(&mut self, _id: ElementId, _m: usize) {}
+    fn can_cache_template_roots(&mut self) -> bool {
+        false
+    }
+    fn push_id(&mut self, id: ElementId) {
+        self.ensure_root();
+        let k = self.by_element_id[&id];
+        self.stack.push(k);
+    }
+    fn child(&mut self, index: usize) {
+        let top = self.stack.pop().unwrap();
+        let c = self.nodes[top].3[index];
+        self.stack.push(c);
+    }
+    fn pop(&mut self) {
+        self.stack.pop();
+    }
+    fn create_element(&mut self, _tag: &str, _ns: Option<&str>) {
+        self.ensure_root();
+        let k = self.nodes.len();
+        self.nodes.push((None, None, None, Vec::new()));
+        self.stack.push(k);
+    }
+    fn create_text(&mut self, _value: &str) {
+        self.ensure_root();
+        let k = self.nodes.len();
+        self.nodes.push((None, None, None, Vec::new()));
+        self.stack.push(k);
+    }
+    fn clone(&mut self) {
+        let top = *self.stack.last().unwrap();
+        let id_attr = self.nodes[top].1.clone();
+        let test_id_attr = self.nodes[top].2.clone();
+        let k = self.nodes.len();
+        self.nodes.push((None, id_attr, test_id_attr, Vec::new()));
+        *self.stack.last_mut().unwrap() = k;
+    }
+    fn append_children(&mut self, m: usize) {
+        let split = self.stack.len() - m;
+        let children = self.stack.split_off(split);
+        let parent = *self.stack.last().unwrap();
+        self.nodes[parent].3.extend(children);
+    }
+    fn replace_with(&mut self, m: usize) {
+        let split = self.stack.len() - m;
+        self.stack.truncate(split);
+        self.stack.pop();
+    }
+    fn insert_after(&mut self, m: usize) {
+        let split = self.stack.len() - m;
+        self.stack.truncate(split);
+    }
+    fn insert_before(&mut self, m: usize) {
+        let split = self.stack.len() - m;
+        self.stack.truncate(split);
+    }
     fn set_attribute(
         &mut self,
-        name: &'static str,
-        _ns: Option<&'static str>,
-        value: &dioxus::core::AttributeValue,
-        id: ElementId,
+        name: &str,
+        _ns: Option<&str>,
+        value: dioxus::core::BorrowedAttributeValue<'_>,
     ) {
-        if let dioxus::core::AttributeValue::Text(text) = value {
+        if let dioxus::core::BorrowedAttributeValue::Text(text) = value {
+            let top = *self.stack.last().unwrap();
             match name {
                 "id" => {
-                    self.by_id.insert(text.clone(), id);
+                    self.nodes[top].1 = Some(text.to_string());
+                    if let Some(id) = self.nodes[top].0 {
+                        self.by_id.insert(text.to_string(), id);
+                    }
                 }
                 "data-test-id" => {
-                    self.by_test_id.insert(text.clone(), id);
+                    self.nodes[top].2 = Some(text.to_string());
+                    if let Some(id) = self.nodes[top].0 {
+                        self.by_test_id.insert(text.to_string(), id);
+                    }
                 }
                 _ => {}
             }
         }
     }
-    fn set_node_text(&mut self, _value: &str, _id: ElementId) {}
-    fn create_event_listener(&mut self, _name: &'static str, _id: ElementId) {}
-    fn remove_event_listener(&mut self, _name: &'static str, _id: ElementId) {}
-    fn remove_node(&mut self, _id: ElementId) {}
-    fn push_root(&mut self, _id: ElementId) {}
+    fn set_text(&mut self, _value: &str) {}
+    fn add_event_listener(&mut self, _name: &str) {}
+    fn remove_event_listener(&mut self, _name: &str) {}
+    fn remove(&mut self) {
+        self.stack.pop();
+    }
+    fn set_id(&mut self, id: ElementId) {
+        let top = *self.stack.last().unwrap();
+        self.nodes[top].0 = Some(id);
+        self.by_element_id.insert(id, top);
+        if let Some(ref text) = self.nodes[top].1 {
+            self.by_id.insert(text.clone(), id);
+        }
+        if let Some(ref text) = self.nodes[top].2 {
+            self.by_test_id.insert(text.clone(), id);
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -1410,8 +1492,8 @@ fn first_match_with_default_recovery_radius_prefers_strategy_two_exact_hit_over_
 
 // --- HoldTimer inside <tr Draggable / SortableItem> emits valid HTML ------
 
-#[test]
-fn hold_timer_inside_tr_draggable_and_sortable_item_emits_no_div_or_bare_style() {
+#[tokio::test(start_paused = true)]
+async fn hold_timer_inside_tr_draggable_and_sortable_item_emits_no_div_or_bare_style() {
     fn draggable_table_app() -> Element {
         rsx! {
             DndProvider::<u32> {
@@ -1446,10 +1528,25 @@ fn hold_timer_inside_tr_draggable_and_sortable_item_emits_no_div_or_bare_style()
     let drag_html = dioxus_ssr::render(&drag_dom);
     let drag_tr = element_slice_for(&drag_html, "tr", r#"data-test-id="drag-tr""#);
     assert!(
-        drag_tr.contains("dnd-hold-timer"),
-        "precondition: HoldTimer must be active after pointerdown on Tr Draggable: {drag_tr}"
+        !drag_tr.contains("<div") && !drag_tr.contains("<style"),
+        "HoldTimer backed by dioxus-timers must emit zero sentinel DOM nodes inside <tr>: {drag_tr}"
     );
     assert_no_direct_div_or_style_outside_cells(drag_tr, "Draggable(Tr) HoldTimer");
+    assert!(
+        !drag_tr.contains(r#"data-dragging="true""#),
+        "delay activation must not start before 200ms elapses: {drag_tr}"
+    );
+
+    tokio::time::advance(Duration::from_millis(200)).await;
+    tokio::task::yield_now().await;
+    flush_tracked(&mut drag_dom, &mut drag_ids);
+    let active_drag_html = dioxus_ssr::render(&drag_dom);
+    let active_drag_tr = element_slice_for(&active_drag_html, "tr", r#"data-test-id="drag-tr""#);
+    assert!(
+        active_drag_tr.contains(r#"data-dragging="true""#),
+        "HoldTimer must activate Draggable(Tr) drag after 200ms: {active_drag_tr}"
+    );
+    assert_no_direct_div_or_style_outside_cells(active_drag_tr, "Draggable(Tr) active drag");
 
     fn sortable_table_app() -> Element {
         rsx! {
@@ -1488,10 +1585,21 @@ fn hold_timer_inside_tr_draggable_and_sortable_item_emits_no_div_or_bare_style()
     let sort_html = dioxus_ssr::render(&sort_dom);
     let sort_tr = element_slice_for(&sort_html, "tr", r#"data-test-id="sort-tr""#);
     assert!(
-        sort_tr.contains("dnd-hold-timer"),
-        "precondition: HoldTimer must be active after pointerdown on Tr SortableItem: {sort_tr}"
+        !sort_tr.contains("<div") && !sort_tr.contains("<style"),
+        "HoldTimer backed by dioxus-timers must emit zero sentinel DOM nodes inside SortableItem(Tr): {sort_tr}"
     );
     assert_no_direct_div_or_style_outside_cells(sort_tr, "SortableItem(Tr) HoldTimer");
+
+    tokio::time::advance(Duration::from_millis(200)).await;
+    tokio::task::yield_now().await;
+    flush_tracked(&mut sort_dom, &mut sort_ids);
+    let active_sort_html = dioxus_ssr::render(&sort_dom);
+    let active_sort_tr = element_slice_for(&active_sort_html, "tr", r#"data-test-id="sort-tr""#);
+    assert!(
+        active_sort_tr.contains(r#"data-dragging="true""#),
+        "HoldTimer must activate SortableItem(Tr) drag after 200ms: {active_sort_tr}"
+    );
+    assert_no_direct_div_or_style_outside_cells(active_sort_tr, "SortableItem(Tr) active drag");
 }
 
 // --- SortableList/Grid(Tbody) inside <table> emits no bare div/style ------
@@ -1666,7 +1774,16 @@ fn sortable_item_preserves_caller_onclick_handler() {
                         position: 0,
                         attributes: vec![
                             Attribute::new("data-test-id", "clickable-card", None, false),
-                            dioxus::html::events::onclick(move |_| clicked.set(true)),
+                            Attribute::new(
+                                "onclick",
+                                dioxus::core::AttributeValue::listener(
+                                    move |_: Event<dioxus::html::PlatformEventData>| {
+                                        clicked.set(true);
+                                    },
+                                ),
+                                None,
+                                false,
+                            ),
                         ],
                         "card"
                     }
@@ -1684,7 +1801,16 @@ fn sortable_item_preserves_caller_onclick_handler() {
                                 None,
                                 false,
                             ),
-                            dioxus::html::events::onclick(move |_| clicked_with_sel.set(true)),
+                            Attribute::new(
+                                "onclick",
+                                dioxus::core::AttributeValue::listener(
+                                    move |_: Event<dioxus::html::PlatformEventData>| {
+                                        clicked_with_sel.set(true);
+                                    },
+                                ),
+                                None,
+                                false,
+                            ),
                         ],
                         "selectable-card"
                     }
@@ -2524,15 +2650,10 @@ fn tree_node_target_rtl_x_offset_and_expand_timer_ordering_and_post_render_refre
     rerender(&mut order_dom);
 
     let order_html = dioxus_ssr::render(&order_dom);
-    let label_pos = order_html
-        .find("folder-label")
-        .expect("folder-label must render");
-    let timer_pos = order_html
-        .find("dnd-tree-expand")
-        .expect("ExpandTimer must render when hovering Into");
     assert!(
-        label_pos < timer_pos,
-        "TreeNodeTarget children must render BEFORE ExpandTimer: {order_html}"
+        order_html.contains(r#"<div data-intent="into"><span>folder-label</span></div>"#)
+            && !order_html.contains("dnd-tree-expand"),
+        "ExpandTimer backed by dioxus-timers must emit zero DOM nodes around children: {order_html}"
     );
 
     #[derive(Clone, Props)]

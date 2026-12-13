@@ -1,6 +1,6 @@
 # dioxus-dnd documentation
 
-Targets dioxus-dnd `4.0.0` with Dioxus `0.8.0-alpha.1` (`cargo add dioxus-dnd`).
+Targets dioxus-dnd `5.0.0-alpha.1` with Dioxus `0.8.0-alpha.4` (`cargo add dioxus-dnd`).
 
 Two paired layers:
 
@@ -36,7 +36,7 @@ Two paired layers:
 | Testing | [concepts/testing.md](concepts/testing.md) | [api/testing.md](api/testing.md) |
 | Debugging | [concepts/debugging.md](concepts/debugging.md) | [api/debugging.md](api/debugging.md) |
 
-20 interactive demos run live in the [gallery](https://kindintelligence.github.io/dioxus-dnd/).
+21 interactive demos run live in the [gallery](https://kindintelligence.github.io/dioxus-dnd/).
 
 ## Linting & conventions
 

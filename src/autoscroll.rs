@@ -4,12 +4,14 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use dioxus::core::Task;
 use dioxus::html::geometry::PixelsVector2D;
 use dioxus::html::{MountedData, ScrollBehavior};
 use dioxus::prelude::*;
 
-use crate::core::components::{pointer_client, TagContentModel};
+use crate::core::components::pointer_client;
 use crate::core::hooks::{use_rect_refresh_provider, use_rect_refresh_thunk};
+use crate::core::platform::TryAccess;
 use crate::core::{client_point, platform, ElementTag, Point, PointerKind, Rect};
 
 static NEXT_SCROLL_CONTAINER: AtomicU64 = AtomicU64::new(1);
@@ -286,16 +288,8 @@ pub fn frame_delta(velocity: Point, elapsed: Duration) -> Point {
     Point::new(velocity.x * elapsed, velocity.y * elapsed)
 }
 
-#[must_use]
-fn animation_elapsed(elapsed_seconds: f32) -> Duration {
-    let elapsed_seconds = f64::from(elapsed_seconds);
-    if elapsed_seconds.is_finite() && elapsed_seconds > 0.0 {
-        Duration::from_secs_f64(elapsed_seconds.min(1.0))
-    } else {
-        // Fallback to the 16 ms clock cadence when the renderer omits elapsed_time.
-        Duration::from_millis(16)
-    }
-}
+/// Frame cadence used by the async auto-scroll clock (`~60 Hz`).
+const SCROLL_TICK: Duration = Duration::from_millis(16);
 
 /// Mouse drags report held buttons; touch/pen commonly report pressure > 0.
 #[must_use]
@@ -343,97 +337,125 @@ impl Drop for ResetFlag {
     }
 }
 
-/// Leaf animation clock isolated from `AutoScroll` so 60Hz ticks do not re-render `{children}`.
+/// Whether reporting a scroll offset should clear previously blocked edge axes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BlockedAxes {
+    Keep,
+    Clear,
+}
+
+/// Origin of a reported scroll offset so live events cancel stale mount probes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScrollSource {
+    InitialMount,
+    Live,
+}
+
+/// Monotonic timestamp for measuring elapsed auto-scroll frame deltas.
+#[derive(Clone, Copy)]
+enum MonotonicStamp {
+    #[cfg(not(target_family = "wasm"))]
+    Native(tokio::time::Instant),
+    #[cfg(all(target_family = "wasm", feature = "web"))]
+    WebMs(f64),
+    Fallback,
+}
+
+impl MonotonicStamp {
+    fn now() -> Self {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            if tokio::runtime::Handle::try_current().is_ok() {
+                Self::Native(tokio::time::Instant::now())
+            } else {
+                Self::Fallback
+            }
+        }
+        #[cfg(all(target_family = "wasm", feature = "web"))]
+        {
+            web_sys::window()
+                .and_then(|w| w.performance())
+                .map(|p| p.now())
+                .filter(|ms| ms.is_finite())
+                .map_or(Self::Fallback, Self::WebMs)
+        }
+        #[cfg(all(target_family = "wasm", not(feature = "web")))]
+        {
+            Self::Fallback
+        }
+    }
+
+    fn elapsed_since(self, earlier: Self) -> Duration {
+        let delta = match (self, earlier) {
+            #[cfg(not(target_family = "wasm"))]
+            (Self::Native(now), Self::Native(prev)) => now.saturating_duration_since(prev),
+            #[cfg(all(target_family = "wasm", feature = "web"))]
+            (Self::WebMs(now), Self::WebMs(prev)) => {
+                let ms = (now - prev).max(0.0);
+                if ms.is_finite() {
+                    Duration::from_secs_f64((ms / 1000.0).min(1.0))
+                } else {
+                    Duration::ZERO
+                }
+            }
+            _ => SCROLL_TICK,
+        };
+        if delta.is_zero() {
+            SCROLL_TICK
+        } else {
+            delta
+        }
+    }
+}
+
+/// Leaf timer loop isolated from `AutoScroll` so starting/stopping the 60 Hz
+/// tick loop does not re-render `{children}` and emits zero DOM nodes.
 #[component]
-fn ScrollClockSentinel(
+fn ScrollClock(
     active_clock: Signal<Option<ClockToken>>,
     latest_pointer: Signal<Option<Point>>,
-    as_tag: ElementTag,
     on_tick: Callback<(Point, Duration, ClockToken)>,
 ) -> Element {
-    let mut clock_generation = use_signal(|| 0u64);
-    let Some(token) = active_clock() else {
-        return rsx! {};
-    };
-    let tick = (token.epoch, clock_generation());
-    let on_end = move |event: AnimationEvent| {
-        let elapsed = animation_elapsed(event.data().elapsed_time());
-        if let Some(point) = *latest_pointer.peek() {
-            on_tick.call((point, elapsed, token));
+    let mut task = use_hook(|| CopyValue::new(None::<Task>));
+    use_effect(move || {
+        let prev = task.write().take();
+        if let Some(prev) = prev {
+            prev.cancel();
         }
-        if *active_clock.peek() == Some(token) {
-            clock_generation += 1;
+        let Some(token) = active_clock() else {
+            return;
+        };
+        let handle = spawn(async move {
+            let mut last_tick = MonotonicStamp::now();
+            loop {
+                crate::core::components::sleep_or_pending(SCROLL_TICK).await;
+                if *active_clock.peek() != Some(token) {
+                    break;
+                }
+                let now = MonotonicStamp::now();
+                let elapsed = now.elapsed_since(last_tick);
+                last_tick = now;
+                let point = *latest_pointer.peek();
+                if let Some(point) = point {
+                    on_tick.call((point, elapsed, token));
+                }
+                if *active_clock.peek() != Some(token) {
+                    break;
+                }
+            }
+        });
+        task.set(Some(handle));
+    });
+    use_drop(move || {
+        let prev = task
+            .try_write()
+            .while_alive()
+            .and_then(|mut slot| slot.take());
+        if let Some(prev) = prev {
+            prev.cancel();
         }
-    };
-    // Single-item keyed `for` forces DOM replacement on each tick so the CSS animation restarts.
-    match as_tag.content_model() {
-        TagContentModel::Flow => rsx! {
-            for (epoch, generation) in [tick] {
-                div {
-                    key: "{epoch}-{generation}",
-                    style: "position: absolute; width: 0; height: 0; overflow: hidden; \
-                            animation: dnd-scroll-clock 16ms linear forwards;",
-                    aria_hidden: true,
-                    onanimationend: on_end,
-                }
-            }
-        },
-        TagContentModel::List => rsx! {
-            for (epoch, generation) in [tick] {
-                li {
-                    key: "{epoch}-{generation}",
-                    style: "position: absolute; width: 0; height: 0; padding: 0; border: 0; \
-                            list-style: none; overflow: hidden; \
-                            animation: dnd-scroll-clock 16ms linear forwards;",
-                    aria_hidden: true,
-                    onanimationend: on_end,
-                }
-            }
-        },
-        TagContentModel::Table => rsx! {
-            for (epoch, generation) in [tick] {
-                tfoot {
-                    key: "{epoch}-{generation}",
-                    style: "position: absolute; width: 0; height: 0; border: 0; padding: 0; margin: 0; overflow: hidden;",
-                    aria_hidden: true,
-                    tr {
-                        td {
-                            style: "position: absolute; width: 0; height: 0; padding: 0; border: 0; \
-                                    overflow: hidden; animation: dnd-scroll-clock 16ms linear forwards;",
-                            aria_hidden: true,
-                            onanimationend: on_end,
-                        }
-                    }
-                }
-            }
-        },
-        TagContentModel::TableRow => rsx! {
-            for (epoch, generation) in [tick] {
-                td {
-                    key: "{epoch}-{generation}",
-                    style: "position: absolute; width: 0; height: 0; padding: 0; border: 0; \
-                            overflow: hidden; animation: dnd-scroll-clock 16ms linear forwards;",
-                    aria_hidden: true,
-                    onanimationend: on_end,
-                }
-            }
-        },
-        TagContentModel::TableBody => rsx! {
-            for (epoch, generation) in [tick] {
-                tr {
-                    key: "{epoch}-{generation}",
-                    style: "position: absolute; width: 0; height: 0; overflow: hidden;",
-                    aria_hidden: true,
-                    td {
-                        style: "position: absolute; width: 0; height: 0; padding: 0; border: 0; \
-                                overflow: hidden; animation: dnd-scroll-clock 16ms linear forwards;",
-                        aria_hidden: true,
-                        onanimationend: on_end,
-                    }
-                }
-            }
-        },
-    }
+    });
+    rsx! {}
 }
 
 /// Scrollable container that auto-scrolls while a drag hovers near its edges.
@@ -457,9 +479,9 @@ pub fn AutoScroll(
     /// HTML element tag to render (defaults to [`ElementTag::Div`]).
     #[props(default)]
     as_tag: ElementTag,
-    /// Fired with the scroll offset when it changes (after auto-scroll, wheel,
-    /// or pointer moves), following the rect-refresh ping. Suitable for driving
-    /// windowed lists.
+    /// Fired with the scroll offset when it changes (on mount, auto-scroll,
+    /// or native `scroll` events), following the rect-refresh ping. Suitable
+    /// for driving windowed lists.
     #[props(default)]
     on_scroll: Option<EventHandler<Point>>,
     #[props(extends = div, extends = GlobalAttributes)] attributes: Vec<Attribute>,
@@ -488,9 +510,8 @@ pub fn AutoScroll(
     let mut native_drag_depth = use_signal(|| 0u32);
     let scroll_id =
         use_hook(|| ScrollContainerId(NEXT_SCROLL_CONTAINER.fetch_add(1, Ordering::Relaxed)));
-    let (coordinator, is_root) = use_hook(|| match try_consume_context::<ScrollCoordinator>() {
-        Some(existing) => (existing, false),
-        None => (ScrollCoordinator::new(), true),
+    let coordinator = use_hook(|| {
+        try_consume_context::<ScrollCoordinator>().unwrap_or_else(ScrollCoordinator::new)
     });
     use_context_provider(|| coordinator);
     use_drop(move || {
@@ -512,45 +533,44 @@ pub fn AutoScroll(
         refresh.refresh_all();
     };
     let last_offset = use_signal(Point::default);
-    // Coalesce async scroll-offset reads to one in-flight round-trip (re-arming
-    // once if another ping arrives mid-read; mirrors sortable's reanchor_rects).
-    let sample_busy = use_signal(|| false);
-    let sample_pending = use_signal(|| false);
-
-    let sample = move || {
-        let Some(m) = mounted.peek().clone() else {
-            return;
-        };
-        let mut sample_busy = sample_busy;
-        let mut sample_pending = sample_pending;
-        if *sample_busy.peek() {
-            sample_pending.set(true);
+    // Cancel/ignore the initial mount-time offset probe once any live scroll arrives.
+    let mount_probe_task = use_hook(|| CopyValue::new(None::<Task>));
+    let has_live_scroll = use_hook(|| CopyValue::new(false));
+    use_drop(move || {
+        let mut mount_probe_task = mount_probe_task;
+        let prev = mount_probe_task
+            .try_write()
+            .while_alive()
+            .and_then(|mut slot| slot.take());
+        if let Some(prev) = prev {
+            prev.cancel();
+        }
+    });
+    let report_scroll = move |now: Point, blocked: BlockedAxes, source: ScrollSource| {
+        if !now.x.is_finite() || !now.y.is_finite() {
             return;
         }
-        sample_busy.set(true);
-        let mut last_offset = last_offset;
-        let mut coordinator = coordinator;
-        spawn(async move {
-            loop {
-                if let Ok(o) = m.get_scroll_offset().await {
-                    let now = Point::new(o.x, o.y);
-                    if *last_offset.peek() != now {
-                        last_offset.set(now);
-                        coordinator.clear_blocked(scroll_id);
-                        notify_refresh();
-                        if let Some(h) = &on_scroll {
-                            h.call(now);
-                        }
-                    }
-                }
-                if *sample_pending.peek() {
-                    sample_pending.set(false);
-                } else {
-                    break;
-                }
+        if matches!(source, ScrollSource::Live) {
+            let mut has_live_scroll = has_live_scroll;
+            has_live_scroll.set(true);
+            let mut mount_probe_task = mount_probe_task;
+            let prev = mount_probe_task.write().take();
+            if let Some(prev) = prev {
+                prev.cancel();
             }
-            sample_busy.set(false);
-        });
+        }
+        let mut last_offset = last_offset;
+        if *last_offset.peek() != now {
+            last_offset.set(now);
+            if matches!(blocked, BlockedAxes::Clear) {
+                let mut coordinator = coordinator;
+                coordinator.clear_blocked(scroll_id);
+            }
+            notify_refresh();
+            if let Some(h) = &on_scroll {
+                h.call(now);
+            }
+        }
     };
 
     let on_tick = use_callback(
@@ -667,19 +687,15 @@ pub fn AutoScroll(
                             active_clock.set(None);
                         } else if moved {
                             if let Some(after) = after {
-                                // Reuse the already-read offset instead of triggering an extra IPC read via sample().
-                                let now = Point::new(after.x, after.y);
-                                let mut last_offset = last_offset;
-                                if *last_offset.peek() != now {
-                                    last_offset.set(now);
-                                    notify_refresh();
-                                    if let Some(h) = &on_scroll {
-                                        h.call(now);
-                                    }
-                                }
+                                // Reuse the already-read offset so the subsequent native scroll
+                                // event deduplicates cleanly without clearing blocked axes.
+                                report_scroll(
+                                    Point::new(after.x, after.y),
+                                    BlockedAxes::Keep,
+                                    ScrollSource::Live,
+                                );
                             } else {
                                 notify_refresh();
-                                sample();
                             }
                         }
                     }
@@ -765,7 +781,7 @@ pub fn AutoScroll(
         &mut attributes,
         &[
             "onmounted",
-            "onwheel",
+            "onscroll",
             "ondragenter",
             "ondragover",
             "ondragleave",
@@ -813,9 +829,35 @@ pub fn AutoScroll(
     merged_attrs.push(crate::core::components::event_attr(
         "onmounted",
         move |evt: Event<MountedData>| {
-            mounted.set(Some(evt.data()));
+            let m = evt.data();
+            mounted.set(Some(m.clone()));
+            let mut mount_probe_task = mount_probe_task;
+            let prev = mount_probe_task.write().take();
+            if let Some(prev) = prev {
+                prev.cancel();
+            }
+            if *has_live_scroll.read() {
+                return;
+            }
             // Report any restored initial scroll offset so windowed lists start aligned.
-            sample();
+            let handle = spawn(async move {
+                // `NotSupported` / `OperationFailed` simply omit initial offset reporting;
+                // subsequent `onscroll` events still deliver live offsets.
+                if let Ok(o) = m.get_scroll_offset().await {
+                    let already_scrolled = has_live_scroll
+                        .try_read()
+                        .while_alive()
+                        .is_none_or(|flag| *flag);
+                    if !already_scrolled {
+                        report_scroll(
+                            Point::new(o.x, o.y),
+                            BlockedAxes::Clear,
+                            ScrollSource::InitialMount,
+                        );
+                    }
+                }
+            });
+            mount_probe_task.set(Some(handle));
         },
     ));
     merged_attrs.push(crate::core::components::event_attr(
@@ -839,10 +881,6 @@ pub fn AutoScroll(
             } else {
                 stop_clock(ClockOwner::Pointer);
             }
-            // Only poll scroll offset on hover when `on_scroll` is wired and no auto-scroll tick owns it.
-            if on_scroll.is_some() && active_clock.peek().is_none() {
-                sample();
-            }
         },
     ));
     merged_attrs.push(crate::core::components::event_attr(
@@ -851,10 +889,16 @@ pub fn AutoScroll(
             end_gesture(ClockOwner::Pointer);
         },
     ));
-    // Async offset read resolves after the browser applies the wheel scroll.
     merged_attrs.push(crate::core::components::event_attr(
-        "onwheel",
-        move |_: WheelEvent| sample(),
+        "onscroll",
+        move |evt: ScrollEvent| {
+            let data = evt.data();
+            report_scroll(
+                Point::new(data.scroll_left(), data.scroll_top()),
+                BlockedAxes::Clear,
+                ScrollSource::Live,
+            );
+        },
     ));
     if !attributes.is_empty() {
         merged_attrs.extend(attributes);
@@ -862,94 +906,16 @@ pub fn AutoScroll(
     }
     debug_assert!(merged_attrs.is_sorted_by_key(|attr| (attr.name, attr.namespace)));
 
-    let keyframes = is_root.then(|| {
-        rsx! {
-            style { style: "display: none;",
-                "@keyframes dnd-scroll-clock {{ from {{ opacity: 0.99; }} to {{ opacity: 1; }} }}"
-            }
-        }
-    });
-    let (before_css, inside_css, after_css) = match (as_tag, as_tag.content_model(), keyframes) {
-        (_, _, None) => (None, None, None),
-        (ElementTag::Li | ElementTag::Th | ElementTag::Td, _, Some(css)) => (None, Some(css), None),
-        (_, TagContentModel::Table, Some(css)) => (
-            None,
-            Some(rsx! {
-                tfoot {
-                    aria_hidden: true,
-                    style: "position: absolute; width: 0; height: 0; border: 0; padding: 0; margin: 0; overflow: hidden;",
-                    tr {
-                        td {
-                            style: "padding: 0; border: 0;",
-                            {css}
-                        }
-                    }
-                }
-            }),
-            None,
-        ),
-        (_, TagContentModel::TableRow, Some(css)) => (
-            None,
-            Some(rsx! {
-                td {
-                    style: "position: absolute; width: 0; height: 0; padding: 0; border: 0; overflow: hidden;",
-                    aria_hidden: true,
-                    {css}
-                }
-            }),
-            None,
-        ),
-        (ElementTag::Tfoot, TagContentModel::TableBody, Some(css)) => (
-            None,
-            Some(rsx! {
-                tr {
-                    aria_hidden: true,
-                    style: "position: absolute; width: 0; height: 0; overflow: hidden;",
-                    td {
-                        style: "padding: 0; border: 0;",
-                        {css}
-                    }
-                }
-            }),
-            None,
-        ),
-        (_, TagContentModel::TableBody, Some(css)) => (
-            None,
-            None,
-            Some(rsx! {
-                tfoot {
-                    aria_hidden: true,
-                    style: "position: absolute; width: 0; height: 0; border: 0; padding: 0; margin: 0;",
-                    tr {
-                        td {
-                            style: "padding: 0; border: 0;",
-                            {css}
-                        }
-                    }
-                }
-            }),
-        ),
-        (_, _, Some(css)) => (Some(css), None, None),
-    };
-
-    let host = crate::core::components::render_element_tag!(
+    crate::core::components::render_element_tag!(
         as_tag,
         ..merged_attrs,
         {children}
-        {inside_css}
-        ScrollClockSentinel {
+        ScrollClock {
             active_clock,
             latest_pointer,
-            as_tag,
             on_tick,
         }
-    );
-
-    rsx! {
-        {before_css}
-        {host}
-        {after_css}
-    }
+    )
 }
 
 #[cfg(test)]
@@ -983,38 +949,76 @@ mod tests {
         }
     }
 
-    #[test]
-    fn external_pointer_prop_changes_start_and_stop_the_clock() {
-        let state = Rc::new(Cell::new(AutoScrollTrigger::Disabled));
+    #[tokio::test(start_paused = true)]
+    async fn scroll_clock_ticks_at_cadence_and_stops_when_cleared() {
+        let ticks = Rc::new(Cell::new(0usize));
+        let token_handle: Rc<std::cell::RefCell<Option<Signal<Option<ClockToken>>>>> =
+            Rc::new(std::cell::RefCell::new(None));
+
+        #[derive(Clone, Props)]
+        struct ClockAppProps {
+            ticks: Rc<Cell<usize>>,
+            token_handle: Rc<std::cell::RefCell<Option<Signal<Option<ClockToken>>>>>,
+        }
+        impl PartialEq for ClockAppProps {
+            fn eq(&self, other: &Self) -> bool {
+                Rc::ptr_eq(&self.ticks, &other.ticks)
+            }
+        }
+        fn clock_app(props: ClockAppProps) -> Element {
+            let active_clock = use_signal(|| None::<ClockToken>);
+            let latest_pointer = use_signal(|| Some(Point::new(5.0, 5.0)));
+            *props.token_handle.borrow_mut() = Some(active_clock);
+            let ticks = props.ticks.clone();
+            let on_tick =
+                use_callback(move |(_pt, elapsed, _tok): (Point, Duration, ClockToken)| {
+                    assert_eq!(elapsed, SCROLL_TICK);
+                    ticks.set(ticks.get() + 1);
+                });
+            rsx! {
+                ScrollClock { active_clock, latest_pointer, on_tick }
+            }
+        }
+
         let mut dom = VirtualDom::new_with_props(
-            dynamic_pointer_app,
-            DynamicPointerProps {
-                state: state.clone(),
+            clock_app,
+            ClockAppProps {
+                ticks: ticks.clone(),
+                token_handle: token_handle.clone(),
             },
         );
         dom.rebuild_in_place();
         flush_effects(&mut dom);
-        assert!(!dioxus_ssr::render(&dom).contains("position: absolute; width: 0"));
+        tokio::time::advance(Duration::from_millis(50)).await;
+        dom.process_events();
+        assert_eq!(ticks.get(), 0, "idle clock must not tick");
 
-        state.set(AutoScrollTrigger::External(Point::new(5.0, 5.0)));
-        dom.mark_dirty(ScopeId::APP);
+        let mut active = token_handle.borrow().expect("signal captured");
+        dom.in_runtime(|| {
+            active.set(Some(ClockToken {
+                owner: ClockOwner::External,
+                epoch: 1,
+            }));
+        });
         flush_effects(&mut dom);
-        assert!(dioxus_ssr::render(&dom).contains("position: absolute; width: 0"));
+        for _ in 0..2 {
+            tokio::time::advance(SCROLL_TICK).await;
+            tokio::task::yield_now().await;
+            dom.process_events();
+            dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        }
+        let after_start = ticks.get();
+        assert!(after_start >= 1, "active clock must tick on 16ms cadence");
 
-        state.set(AutoScrollTrigger::Auto);
-        dom.mark_dirty(ScopeId::APP);
+        dom.in_runtime(|| {
+            active.set(None);
+        });
         flush_effects(&mut dom);
-        assert!(!dioxus_ssr::render(&dom).contains("position: absolute; width: 0"));
-
-        state.set(AutoScrollTrigger::External(Point::new(5.0, 5.0)));
-        dom.mark_dirty(ScopeId::APP);
-        flush_effects(&mut dom);
-        assert!(dioxus_ssr::render(&dom).contains("position: absolute; width: 0"));
-
-        state.set(AutoScrollTrigger::Active);
-        dom.mark_dirty(ScopeId::APP);
-        flush_effects(&mut dom);
-        assert!(!dioxus_ssr::render(&dom).contains("position: absolute; width: 0"));
+        let at_stop = ticks.get();
+        tokio::time::advance(Duration::from_millis(100)).await;
+        tokio::task::yield_now().await;
+        dom.process_events();
+        assert_eq!(ticks.get(), at_stop, "cleared clock must stop ticking");
     }
 
     #[test]
@@ -1050,8 +1054,6 @@ mod tests {
             frame_delta(Point::new(100.0, 100.0), Duration::from_secs(5)),
             Point::new(10.0, 10.0)
         );
-        assert_eq!(animation_elapsed(0.0), Duration::from_millis(16));
-        assert_eq!(animation_elapsed(f32::NAN), Duration::from_millis(16));
     }
 
     fn coordinator_probe() -> Element {
@@ -1113,20 +1115,16 @@ mod tests {
     }
 
     #[test]
-    fn clock_sentinel_renders_after_children_to_preserve_nth_child() {
+    fn autoscroll_emits_no_sentinel_dom_nodes_or_keyframes() {
         let state = Rc::new(Cell::new(AutoScrollTrigger::External(Point::new(5.0, 5.0))));
         let mut dom =
             VirtualDom::new_with_props(dynamic_pointer_app, DynamicPointerProps { state });
         dom.rebuild_in_place();
         flush_effects(&mut dom);
         let html = dioxus_ssr::render(&dom);
-        let child_pos = html.find("receiver").expect("child rendered");
-        let sentinel_pos = html
-            .find("position: absolute; width: 0")
-            .expect("clock sentinel rendered");
         assert!(
-            sentinel_pos > child_pos,
-            "clock sentinel must follow children so :first-child/:nth-child stay stable: {html}"
+            !html.contains("<style") && !html.contains("aria-hidden"),
+            "AutoScroll timer must not inject <style> or sentinel DOM nodes: {html}"
         );
     }
 
@@ -1216,28 +1214,7 @@ mod tests {
     }
 
     #[test]
-    fn nested_autoscroll_emits_keyframes_style_only_once() {
-        fn app() -> Element {
-            rsx! {
-                AutoScroll {
-                    AutoScroll {
-                        "nested"
-                    }
-                }
-            }
-        }
-        let mut dom = VirtualDom::new(app);
-        dom.rebuild_in_place();
-        let html = dioxus_ssr::render(&dom);
-        assert_eq!(
-            html.matches("@keyframes dnd-scroll-clock").count(),
-            1,
-            "nested AutoScroll must emit keyframes stylesheet only at the coordinator root: {html}"
-        );
-    }
-
-    #[test]
-    fn autoscroll_as_tag_adapts_sentinel_and_keyframes_for_list_and_table_tags() {
+    fn autoscroll_as_tag_emits_no_sentinel_or_style_in_list_and_table_tags() {
         fn list_app() -> Element {
             rsx! {
                 AutoScroll {
@@ -1251,16 +1228,11 @@ mod tests {
         list_dom.rebuild_in_place();
         flush_effects(&mut list_dom);
         let list_html = dioxus_ssr::render(&list_dom);
-        let ul_start = list_html.find("<ul").expect("<ul> rendered");
-        let ul_end = list_html.find("</ul>").expect("</ul> rendered");
-        let ul_inner = &list_html[ul_start..ul_end];
         assert!(
-            !ul_inner.contains("<div") && !ul_inner.contains("<style"),
-            "AutoScroll(Ul) must keep <div> and <style> out of <ul>: {list_html}"
-        );
-        assert!(
-            ul_inner.contains("dnd-scroll-clock"),
-            "active AutoScroll(Ul) must mount <li> clock sentinel: {list_html}"
+            !list_html.contains("<div")
+                && !list_html.contains("<style")
+                && !list_html.contains("aria-hidden"),
+            "AutoScroll(Ul) must not emit <div>, <style>, or sentinel nodes: {list_html}"
         );
 
         fn tbody_app() -> Element {
@@ -1278,17 +1250,12 @@ mod tests {
         tbody_dom.rebuild_in_place();
         flush_effects(&mut tbody_dom);
         let tbody_html = dioxus_ssr::render(&tbody_dom);
-        let tbody_start = tbody_html.find("<tbody").expect("<tbody> rendered");
-        let tbody_end = tbody_html.find("</tbody>").expect("</tbody> rendered");
-        let tbody_inner = &tbody_html[tbody_start..tbody_end];
         assert!(
-            !tbody_inner.contains("<div") && !tbody_inner.contains("<style"),
-            "AutoScroll(Tbody) must keep <div> and <style> out of <tbody>: {tbody_html}"
-        );
-        assert!(
-            tbody_html[tbody_end..].contains("<tfoot")
-                && tbody_html[tbody_end..].contains("@keyframes dnd-scroll-clock"),
-            "AutoScroll(Tbody) must wrap keyframes <style> in <tfoot>: {tbody_html}"
+            !tbody_html.contains("<div")
+                && !tbody_html.contains("<style")
+                && !tbody_html.contains("<tfoot")
+                && !tbody_html.contains("aria-hidden"),
+            "AutoScroll(Tbody) must not emit <div>, <style>, <tfoot>, or sentinel nodes: {tbody_html}"
         );
     }
 }

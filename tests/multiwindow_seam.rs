@@ -12,7 +12,7 @@
 //! window (verified by source reading of dioxus-desktop's tao proxy), and
 //! anything webview/OS-level. Those stay in the display-session probe.
 
-use dioxus::dioxus_core::NoOpMutations;
+use dioxus::core::NoOpMutations;
 use dioxus::prelude::*;
 use std::cell::RefCell;
 

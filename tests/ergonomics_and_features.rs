@@ -1929,9 +1929,7 @@ fn use_dnd_inside_sortable_provider_panics_with_sortable_hint() {
     );
     dom.rebuild_in_place();
     let child_scope = scope_slot.get().expect("child scope mounted");
-    dom.in_scope(child_scope, || {
-        let _ = use_dnd::<u32>();
-    });
+    let _ = dom.in_scope(child_scope, use_dnd::<u32>);
 }
 
 #[test]
@@ -1939,55 +1937,33 @@ fn use_dnd_inside_sortable_provider_panics_with_sortable_hint() {
 fn use_dnd_outside_any_provider_panics_mentioning_dnd_provider_and_child_component() {
     let mut dom = VirtualDom::new(|| rsx! {});
     dom.rebuild_in_place();
-    dom.in_scope(ScopeId::APP, || {
-        let _ = use_dnd::<u32>();
-    });
+    let _ = dom.in_scope(ScopeId::APP, use_dnd::<u32>);
 }
 
 #[test]
-#[should_panic(expected = "outside a `SortableGroup<u32>`")]
-fn sortable_item_outside_sortable_group_panics_mentioning_sortable_group() {
-    #[derive(Clone, Props)]
-    struct ScopeProps {
-        scope_slot: Rc<Cell<Option<ScopeId>>>,
-    }
-    impl PartialEq for ScopeProps {
-        fn eq(&self, other: &Self) -> bool {
-            Rc::ptr_eq(&self.scope_slot, &other.scope_slot)
-        }
-    }
-
-    #[component]
-    fn ChildScopeProbe(props: ScopeProps) -> Element {
-        props.scope_slot.set(Some(dioxus::core::current_scope_id()));
-        rsx! {}
-    }
-
-    fn app(props: ScopeProps) -> Element {
+fn sortable_item_outside_sortable_group_triggers_error_boundary() {
+    fn app() -> Element {
+        let saw_error = use_context::<Rc<Cell<bool>>>();
         rsx! {
             SortableProvider::<u32> {
-                ChildScopeProbe { scope_slot: props.scope_slot }
+                ErrorBoundary {
+                    handle_error: move |errors: ErrorContext| {
+                        saw_error.set(errors.error().is_some());
+                        rsx! {}
+                    },
+                    SortableItem::<u32> { id: 1u32, position: 0, "orphan" }
+                }
             }
         }
     }
-
-    let scope_slot = Rc::new(Cell::new(None));
-    let mut dom = VirtualDom::new_with_props(
-        app,
-        ScopeProps {
-            scope_slot: scope_slot.clone(),
-        },
-    );
+    let saw_error = Rc::new(Cell::new(false));
+    let mut dom = VirtualDom::new(app).with_root_context(saw_error.clone());
     dom.rebuild_in_place();
-    let child_scope = scope_slot.get().expect("child scope mounted");
-    dom.in_scope(child_scope, || {
-        let props = dioxus::core::fc_to_builder(SortableItem::<u32>)
-            .id(1u32)
-            .position(0)
-            .children(rsx! { "orphan" })
-            .build();
-        let _ = SortableItem(props);
-    });
+    dom.render_immediate(&mut dioxus::core::NoOpMutations);
+    assert!(
+        saw_error.get(),
+        "SortableItem outside SortableGroup must fail and surface to ErrorBoundary"
+    );
 }
 
 // --- `DragSim` label/auto-layout + keyboard traversal -----------------------

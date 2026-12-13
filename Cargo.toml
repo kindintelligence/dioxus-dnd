@@ -1,6 +1,6 @@
 [package]
 name = "dioxus-dnd"
-version = "4.0.0"
+version = "5.0.0-alpha.1"
 edition = "2021"
 rust-version = "1.88"
 description = "Modular, accessible drag-and-drop for Dioxus: sortable lists, kanban boards, trees, grids, file drops, multi-select, touch support and more"
@@ -47,33 +47,32 @@ constructible_struct_adds_field = { required-update = "minor" }
 
 [dependencies]
 # Alpha releases can change APIs without a semver boundary. Keep this release
-# on alpha.1; the exact requirement also accepts git patches at that version.
+# on alpha.4; the exact requirement also accepts git patches at that version.
 # `document` is the cross-renderer bridge used to activate FileDropZone's
 # hidden native file input on click; it adds behavior only, never CSS.
-dioxus = { version = "=0.8.0-alpha.1", default-features = false, features = ["minimal", "document", "mounted"] }
+# Omit `launch` / renderers so downstream apps choose their own renderer.
+dioxus = { version = "=0.8.0-alpha.4", default-features = false, features = ["macro", "html", "signals", "hooks", "document", "mounted"] }
+dioxus-timers = "=0.8.0-alpha.4"
 serde = { version = "1", optional = true }
 serde_json = { version = "1", optional = true }
 # `web` feature only. Cargo unifies every 0.3 requirement to a single web-sys,
 # which `MountedData::downcast::<web_sys::Element>()` needs (it matches only
-# when the type is identical); 0.3.98 is the floor dioxus-web 0.8.0-alpha.1
-# pulls. Not an exact pin, so apps on a newer web-sys still build. `Element`
-# brings `set_pointer_capture` and scroll offsets; `DomRect` and `Node` enable
-# synchronous parent-relative FLIP measurements and exact grab offsets;
-# `Location` supplies the missing dioxus-web document/history feature
-# (including in minimal downstream web builds). `Window`, `EventTarget`,
+# when the type is identical); 0.3.98 is the floor dioxus-web pulls. Not an
+# exact pin, so apps on a newer web-sys still build. `Element` brings scroll
+# offsets and capture fallback; `DomRect` and `Node` enable synchronous
+# parent-relative FLIP measurements and exact grab offsets; `Location` supplies
+# the missing dioxus-web document/history feature; `Window`, `EventTarget`,
 # `Event` and `KeyboardEvent` let a pointer drag hear Escape and the window
 # losing focus (`platform::watch_for_cancel`).
-web-sys = { version = "0.3.98", optional = true, features = ["DomRect", "Element", "Event", "EventTarget", "KeyboardEvent", "Location", "Node", "TransitionEvent", "Window"] }
+web-sys = { version = "0.3.98", optional = true, features = ["DomRect", "Element", "Event", "EventTarget", "KeyboardEvent", "Location", "Node", "Performance", "TransitionEvent", "Window"] }
 # `web` feature only, and already in the graph through web-sys: a window
 # listener needs a JS closure (`Closure`), which Dioxus 0.8 has no API for.
 # Elements are still reached through Dioxus' downcast, not JsCast.
 wasm-bindgen = { version = "0.2.100", optional = true }
 # `desktop` feature only: `MultiWindowProvider` and its lower-level
 # geometry-feed/cross-window-bridge pieces touch tao through
-# dioxus-desktop, and the bridge's cursor poller sleeps on the tokio
-# runtime dioxus-desktop already drives.
-dioxus-desktop = { version = "=0.8.0-alpha.1", optional = true }
-tokio = { version = "1", default-features = false, features = ["time", "sync"], optional = true }
+# dioxus-desktop, and the Linux X11 worker uses `tokio::sync::oneshot`.
+dioxus-desktop = { version = "=0.8.0-alpha.4", optional = true }
 # `StreamExt::next` for the channel a pointer drag's window listeners send on
 # (`platform::watch_for_cancel`). Already in the graph through dioxus-hooks,
 # so it adds no crate.
@@ -82,6 +81,13 @@ futures-util = { version = "0.3", default-features = false }
 # and platform-model tripwires (`warn`). Dioxus core/signals already compile
 # tracing, so making it a direct dependency adds no crate to the base graph.
 tracing = "0.1"
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+# Already in the native graph via `dioxus-timers`; `rt` lets timers check
+# `Handle::try_current()` so synchronous headless `VirtualDom` / SSR tests
+# stay pending instead of panicking, and `time` provides `tokio::time::Instant`
+# for monotonic auto-scroll elapsed deltas (compatible with paused test clocks).
+tokio = { version = "1", default-features = false, features = ["rt", "time"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The X11 dead-space release leg queries the root pointer + button mask
@@ -102,16 +108,16 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["NSEven
 default = []
 ## Typed DataTransfer payloads in `external::typed` (serde round-trip).
 serde = ["dep:serde", "dep:serde_json"]
-## Native pointer capture via `web-sys` for capture-solid mouse pointer-drags
-## on web (keeps your styled `DragOverlay`), synchronous FLIP/settle rects,
-## and Escape or window blur ending a pointer drag. Off by default; the core
-## stays dependency-free and mouse pointer-drag falls back to best-effort.
+## Synchronous web DOM helpers via `web-sys`: synchronous FLIP/settle rects,
+## exact grab offsets, `TransitionEvent::property_name`, and Escape or window
+## blur ending a pointer drag. Pointer capture works natively via Dioxus's
+## `MountedData` even without this feature. Off by default.
 web = ["dep:web-sys", "dep:wasm-bindgen"]
 ## Desktop windowing glue for multi-window drag worlds (`crate::desktop`):
 ## `MultiWindowProvider` is the one-per-window convenience; the lower-level
 ## `use_window_geometry_feed` + `DragBridge` remain available for custom
 ## wiring. Off by default; pulls dioxus-desktop (wry/tao).
-desktop = ["dep:dioxus-desktop", "dep:tokio", "dep:x11rb", "dep:objc2-app-kit"]
+desktop = ["dep:dioxus-desktop", "tokio/sync", "dep:x11rb", "dep:objc2-app-kit"]
 
 # The browser-suite fixture app uses the typed transport, which is
 # serde-gated (its doc header runs it with `--features web,serde`);
@@ -125,10 +131,9 @@ required-features = ["serde"]
 # `MountedData::get_client_rect()`, and dioxus-web only fires `onmounted` /
 # implements those methods when this feature is on. Without it, rects stay
 # empty, hit-testing finds nothing, and drags stick without dropping.
-dioxus = { version = "=0.8.0-alpha.1", default-features = false, features = ["minimal", "launch", "web", "document", "mounted", "router"] }
-dioxus-ssr = "=0.8.0-alpha.1"
-# dioxus-web 0.8.0-alpha.1's `document` feature forgets to enable web-sys'
-# `Location`; features are additive, so enabling it here fixes the build.
+dioxus = { version = "=0.8.0-alpha.4", default-features = false, features = ["minimal", "launch", "web", "document", "mounted", "router"] }
+dioxus-ssr = "=0.8.0-alpha.4"
+# dioxus-web's `document` feature still omits web-sys' `Location` on 0.8.0-alpha.4.
 web-sys = { version = "0.3", features = ["Location"] }
 bytes = "1"
 # serde derive for the typed-transport tests and fixtures (the library's
@@ -137,5 +142,6 @@ serde = { version = "1", features = ["derive"] }
 # The gallery's Reading list page wires DndStrings to dioxus-i18n (the
 # Fluent-based crate the Dioxus docs recommend); the library itself stays
 # dependency-free.
-dioxus-i18n = "0.7.0-alpha.1"
+dioxus-i18n = "=0.7.0-alpha.1"
 unic-langid = { version = "0.9", features = ["macros"] }
+tokio = { version = "1", features = ["rt", "time", "macros", "test-util"] }

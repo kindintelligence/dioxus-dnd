@@ -31,7 +31,7 @@ pub fn LiveRegion<T: DndPayload>(
 
 #[must_use]
 pub(crate) fn is_activation_key(key: &Key) -> bool {
-    matches!(key, Key::Enter) || matches!(key, Key::Character(c) if c == " ")
+    matches!(key, Key::Named(NamedKey::Enter)) || matches!(key, Key::Character(c) if c == " ")
 }
 
 #[must_use]
@@ -162,10 +162,10 @@ mod tests {
 
     #[test]
     fn activation_keys_match_enter_and_space_only() {
-        assert!(is_activation_key(&Key::Enter));
+        assert!(is_activation_key(&Key::Named(NamedKey::Enter)));
         assert!(is_activation_key(&Key::Character(" ".into())));
-        assert!(!is_activation_key(&Key::Escape));
-        assert!(!is_activation_key(&Key::ArrowDown));
+        assert!(!is_activation_key(&Key::Named(NamedKey::Escape)));
+        assert!(!is_activation_key(&Key::Named(NamedKey::ArrowDown)));
         assert!(!is_activation_key(&Key::Character("a".into())));
     }
 

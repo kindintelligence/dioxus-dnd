@@ -345,7 +345,7 @@ pub fn SortableGrid(
     });
     let mut gesture = use_signal(|| GesturePhase::Idle);
     // Whether native pointer capture engaged; gates the capture-substitute overlay.
-    let mut captured = use_signal(|| false);
+    let captured = platform::use_pointer_capture();
     // Consecutive empty-held moves seen mid-drag (lost-release debounce).
     let mut empty_held_moves = use_signal(|| 0u8);
     let mut step = move |event: GestureEvent| -> GestureEffect {
@@ -354,8 +354,8 @@ pub fn SortableGrid(
         if next != previous {
             gesture.set(next);
         }
-        if matches!(next, GesturePhase::Idle) && *captured.peek() {
-            captured.set(false);
+        if matches!(next, GesturePhase::Idle) {
+            captured.clear();
         }
         fx
     };
@@ -510,7 +510,7 @@ pub fn SortableGrid(
                 measure_rect(render_key.clone(), m, mounteds, rects, generations);
             };
             let on_tile_down = move |evt: PointerEvent| {
-                if !primary_press(&evt) {
+                if !primary_press(&evt) || !matches!(*gesture.peek(), GesturePhase::Idle) {
                     return;
                 }
                 // Suppress focus, text selection, and native <img>/<a> drag hijack (mirrors Draggable).
@@ -521,14 +521,30 @@ pub fn SortableGrid(
                 capture_anchor(anchor_ctx);
                 let pid = PointerId::new(evt.pointer_id());
                 drag_state.set(GridDragState::Pressed { from: ix });
-                captured.set(match mounted_at(ix, index_keys, mounteds) {
-                    Some(n) => platform::capture_pointer(&n, pid),
-                    None => false,
-                });
                 feed(GestureEvent::Down {
                     at: pointer_client(&evt),
                     pointer_id: pid,
                 });
+                if let Some(n) = mounted_at(ix, index_keys, mounteds) {
+                    use crate::core::platform::TryAccess;
+                    captured.acquire(
+                        &n,
+                        pid,
+                        move || {
+                            gesture.try_peek().while_alive().is_some_and(|p| {
+                                matches!(
+                                    *p,
+                                    GesturePhase::Pressed { pointer_id, .. }
+                                        | GesturePhase::Dragging { pointer_id, .. }
+                                        if pointer_id == pid
+                                )
+                            })
+                        },
+                        || {},
+                    );
+                } else {
+                    captured.clear();
+                }
             };
             let tile_content = render.call(ix);
             render_element_tag!(item_tag, key: key_str, {
@@ -544,7 +560,7 @@ pub fn SortableGrid(
         })
         .collect();
 
-    let show_shield = current_drag.is_dragging() && !captured();
+    let show_shield = current_drag.is_dragging() && !captured.is_captured();
     let has_aux = reduced_motion_css.is_some() || show_shield;
     let grid_aux = rsx! {
         {reduced_motion_css.clone()}

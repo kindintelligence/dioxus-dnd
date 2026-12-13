@@ -29,7 +29,7 @@ pub fn use_dnd_world<T: Clone + 'static>() -> DndWorld<T> {
 /// Call anywhere below `DndProvider`.
 #[must_use]
 pub fn use_joined_window<T: Clone + 'static>() -> Option<JoinedWindow<T>> {
-    try_use_context::<WorldMembership<T>>().and_then(|m| m.0)
+    try_use_context::<WorldMembership<T>>().and_then(|m| m.joined)
 }
 
 #[cfg(test)]

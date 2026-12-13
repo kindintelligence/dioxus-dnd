@@ -43,7 +43,7 @@ jobs:
       - name: Install Dioxus CLI
         uses: taiki-e/install-action@6c6fd71fe4fb72c3697d269963d0e15df8adedad # v2.85.10
         with:
-          tool: dioxus-cli@0.8.0-alpha.1
+          tool: dioxus-cli@0.8.0-alpha.4
 
       - name: Build gallery
         run: dx build --example gallery --platform web --features web,serde --release --debug-symbols=false --base-path /dioxus-dnd/

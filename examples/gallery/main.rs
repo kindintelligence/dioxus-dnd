@@ -237,7 +237,7 @@ const TAILWIND_CSS: &str = include_str!("tailwind.css");
 
 #[component]
 fn App() -> Element {
-    provide_workflow_model();
+    use_workflow_model();
     rsx! {
         style { {TAILWIND_CSS} }
         style { {BASE_CSS} }

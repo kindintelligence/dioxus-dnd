@@ -531,63 +531,59 @@ mod tests {
     fn refresh_all_rects_allows_reentrant_window_mutation_and_skips_removed_windows() {
         let called = std::rc::Rc::new(RefCell::new(Vec::<&'static str>::new()));
         let called_app = called.clone();
-        let mut dom = VirtualDom::new_with_props(
-            |called: std::rc::Rc<RefCell<Vec<&'static str>>>| {
-                let world = use_hook(DndWorld::<String>::new);
-                // Seed a SettleFlag in this test runtime via a throwaway provider.
-                use_dnd_provider::<String>();
-                let settle = use_context::<SettleFlag<String>>();
-                let key_b_slot = use_hook(|| std::rc::Rc::new(RefCell::new(None::<WindowKey>)));
-                let called_a = called.clone();
-                let key_b_for_a = key_b_slot.clone();
-                let refresh_a = use_callback(move |_: ()| {
-                    called_a.borrow_mut().push("A");
-                    if let Some(key_b) = *key_b_for_a.borrow() {
-                        world.leave(key_b);
-                    }
-                });
-                let called_b = called.clone();
-                let refresh_b = use_callback(move |_: ()| {
-                    called_b.borrow_mut().push("B");
-                });
-                let geom_a = use_hook(WindowGeometry::new);
-                let geom_b = use_hook(WindowGeometry::new);
-                let reg_a = use_hook(ZoneRegistry::<String>::new);
-                let reg_b = use_hook(ZoneRegistry::<String>::new);
-                let key_a = use_hook(|| world.join(geom_a, reg_a, settle, refresh_a));
-                let key_b = use_hook(|| {
-                    let k = world.join(geom_b, reg_b, settle, refresh_b);
-                    *key_b_slot.borrow_mut() = Some(k);
-                    k
-                });
+        fn app(called: std::rc::Rc<RefCell<Vec<&'static str>>>) -> Element {
+            let world = use_hook(DndWorld::<String>::new);
+            // Seed a SettleFlag in this test runtime via a throwaway provider.
+            use_dnd_provider::<String>();
+            let settle = use_context::<SettleFlag<String>>();
+            let key_b_slot = use_hook(|| std::rc::Rc::new(RefCell::new(None::<WindowKey>)));
+            let called_a = called.clone();
+            let key_b_for_a = key_b_slot.clone();
+            let refresh_a = use_callback(move |_: ()| {
+                called_a.borrow_mut().push("A");
+                if let Some(key_b) = *key_b_for_a.borrow() {
+                    world.leave(key_b);
+                }
+            });
+            let called_b = called.clone();
+            let refresh_b = use_callback(move |_: ()| {
+                called_b.borrow_mut().push("B");
+            });
+            let geom_a = use_hook(WindowGeometry::new);
+            let geom_b = use_hook(WindowGeometry::new);
+            let reg_a = use_hook(ZoneRegistry::<String>::new);
+            let reg_b = use_hook(ZoneRegistry::<String>::new);
+            let key_a = use_hook(|| world.join(geom_a, reg_a, settle, refresh_a));
+            let key_b = use_hook(|| {
+                let k = world.join(geom_b, reg_b, settle, refresh_b);
+                *key_b_slot.borrow_mut() = Some(k);
+                k
+            });
 
-                world.refresh_window_rects(key_b);
-                world.refresh_all_rects();
-                assert!(world.record(key_a).is_some());
-                assert!(world.record(key_b).is_none());
-                rsx! {}
-            },
-            called_app,
-        );
+            world.refresh_window_rects(key_b);
+            world.refresh_all_rects();
+            assert!(world.record(key_a).is_some());
+            assert!(world.record(key_b).is_none());
+            rsx! {}
+        }
+        let mut dom = VirtualDom::new_with_props(app, called_app);
         dom.rebuild_in_place();
         assert_eq!(*called.borrow(), vec!["B", "A"]);
     }
 
     #[test]
     fn bridging_read_subscribes_reactively_to_set_bridging() {
-        use dioxus::dioxus_core::NoOpMutations;
+        use dioxus::core::NoOpMutations;
 
         let world_slot = std::rc::Rc::new(RefCell::new(None::<DndWorld<String>>));
         let slot_for_app = world_slot.clone();
-        let mut dom = VirtualDom::new_with_props(
-            |slot: std::rc::Rc<RefCell<Option<DndWorld<String>>>>| {
-                let world = use_hook(DndWorld::<String>::new);
-                *slot.borrow_mut() = Some(world);
-                let enabled = world.bridging_read();
-                rsx! { span { if enabled { "bridging-on" } else { "bridging-off" } } }
-            },
-            slot_for_app,
-        );
+        fn app(slot: std::rc::Rc<RefCell<Option<DndWorld<String>>>>) -> Element {
+            let world = use_hook(DndWorld::<String>::new);
+            *slot.borrow_mut() = Some(world);
+            let enabled = world.bridging_read();
+            rsx! { span { if enabled { "bridging-on" } else { "bridging-off" } } }
+        }
+        let mut dom = VirtualDom::new_with_props(app, slot_for_app);
         dom.rebuild_in_place();
         let world = world_slot.borrow().expect("world created");
         assert!(dioxus_ssr::render(&dom).contains("bridging-on"));

@@ -42,11 +42,12 @@ AutoScroll {
 
 ## Scrolling, sentinels, and ARIA
 
-- **Windowing signal:** Row `onvisible` sentinels recover `scroll_top` from IntersectionObserver
-  clip crossings (`index * row_height`) across wheel, scrollbar, and programmatic scrolls. Keep an
-  overscan buffer on both sides so crossings fire before blank space shows.
-- **Mid-drag scrolling:** `AutoScroll` fires `on_scroll` to re-slice during edge-scroll and pings
-  the rect-refresh channel so mounted zones re-measure; custom scroll surfaces should call
+- **Windowing signal:** `AutoScroll::on_scroll` listens directly to native `onscroll` (`ScrollData`)
+  across wheel, scrollbar drag, touch, keyboard, programmatic, and edge auto-scroll movement. Keep
+  an overscan buffer on both sides so rows mount before scrolling into view; row `onvisible`
+  sentinels remain an optional alternative for custom non-`AutoScroll` containers.
+- **Mid-drag scrolling:** `AutoScroll` fires `on_scroll` to re-slice and pings the rect-refresh
+  channel so mounted zones re-measure; custom scroll surfaces should call
   `use_rect_refresh().refresh_all()` ([Auto-scroll](autoscroll.md)).
 - **Screen-reader position:** Forward `aria-setsize` and `aria-posinset` alongside `label` and
   `role: "list"` / `role: "listitem"` ([Accessibility](accessibility.md)).

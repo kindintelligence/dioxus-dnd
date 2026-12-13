@@ -14,7 +14,7 @@ mod widgets;
 use std::time::Duration;
 
 use dioxus::desktop::tao::dpi::LogicalSize;
-use dioxus::desktop::{window, Config, WindowBuilder};
+use dioxus::desktop::{Config, Window, WindowBuilder, WindowConfig};
 use dioxus::prelude::*;
 use dioxus_dnd::prelude::*;
 
@@ -48,18 +48,6 @@ fn mission_control() -> Element {
         let satellite = spawn_model.new_satellite(n);
         let mut satellites = spawn_model.satellites;
         satellites.write().push(satellite);
-        let dom = world
-            .vdom(satellite_window)
-            .with_root_context(spawn_model.clone())
-            .with_root_context(satellite);
-        window().new_window(
-            dom,
-            Config::new().with_window(
-                WindowBuilder::new()
-                    .with_title(format!("dioxus-dnd - satellite {n}"))
-                    .with_inner_size(LogicalSize::new(400.0, 620.0)),
-            ),
-        );
     };
 
     let joined = world.windows().len();
@@ -67,6 +55,7 @@ fn mission_control() -> Element {
         1 => "1 linked".to_string(),
         n => format!("{n} linked"),
     };
+    let open_satellites = model.satellites.read().clone();
     rsx! {
         Chrome {
             header: rsx! {
@@ -89,13 +78,32 @@ fn mission_control() -> Element {
                 empty_hint: "All widgets deployed".to_string(),
             }
         }
+        for satellite in open_satellites {
+            Window {
+                key: "{satellite.zone}",
+                config: WindowConfig::new().with_window(
+                    WindowBuilder::new()
+                        .with_title(format!("dioxus-dnd - satellite {}", satellite.n))
+                        .with_inner_size(LogicalSize::new(400.0, 620.0)),
+                ),
+                onclose: {
+                    let mut satellites = model.satellites;
+                    move |_| {
+                        // Only unmount the child `Window` here; `SatelliteWindow`'s
+                        // `use_drop` returns widgets and drops `DndScope` once unmounted.
+                        satellites.write().retain(|open| open.zone != satellite.zone);
+                    }
+                },
+                SatelliteWindow { satellite }
+            }
+        }
     }
 }
 
-fn satellite_window() -> Element {
+#[component]
+fn SatelliteWindow(satellite: Satellite) -> Element {
     let model = use_context::<Model>();
     ticker::use_ticker(model.clone());
-    let satellite = use_context::<Satellite>();
     use_demo_layout(model.clone(), WindowRole::Satellite(satellite.n));
     use_satellite_cleanup(model, satellite);
     rsx! {

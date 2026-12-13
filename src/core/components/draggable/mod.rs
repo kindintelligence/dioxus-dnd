@@ -58,7 +58,7 @@ struct DraggableRuntime<T: DndPayload> {
     pending_activation: CopyValue<PendingActivation>,
     phase: Signal<GesturePhase>,
     session: CopyValue<Option<DragSessionId>>,
-    captured: Signal<bool>,
+    captured: platform::PointerCapture,
     hold_pid: Signal<Option<PointerId>>,
     press: CopyValue<PressState>,
     node: CopyValue<Option<Rc<MountedData>>>,
@@ -174,7 +174,7 @@ pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> Dragg
     let phase = use_signal(|| GesturePhase::Idle);
     // Local copy of the owned drag session; guards async measurements and teardown.
     let session = use_hook(|| CopyValue::new(None::<DragSessionId>));
-    let captured = use_signal(|| false);
+    let captured = platform::use_pointer_capture();
     let hold_pid = use_signal(|| None::<PointerId>);
     let press = use_hook(|| CopyValue::new(PressState::default()));
     let mut node = use_hook(|| CopyValue::new(None::<Rc<MountedData>>));
@@ -320,8 +320,9 @@ pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> Dragg
     }));
     let is_dragging = is_dragging_memo();
     // Check local `phase()` first so idle draggables never subscribe to `dnd.dragging()` here.
-    let show_shield =
-        matches!(phase(), GesturePhase::Dragging { .. }) && dnd.dragging() && !captured();
+    let show_shield = matches!(phase(), GesturePhase::Dragging { .. })
+        && dnd.dragging()
+        && !captured.is_captured();
     let active_hold_pid = hold_pid();
 
     let resolved_role = match (role, default_role) {

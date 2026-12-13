@@ -15,9 +15,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
-use dioxus::core::{
-    AttributeValue, ElementId, Template, TemplateAttribute, TemplateNode, WriteMutations,
-};
+use dioxus::core::{BorrowedAttributeValue, ElementId, WriteMutations};
 use dioxus::prelude::*;
 use dioxus_dnd::prelude::*;
 use dioxus_dnd::test::{drag_sim, DragSimProbe};
@@ -222,38 +220,14 @@ impl dioxus::html::HasTransitionData for SimTransition {
     }
 }
 
-#[derive(Clone)]
-struct SimAnimation {
-    name: &'static str,
-}
-
-impl dioxus::html::HasAnimationData for SimAnimation {
-    fn animation_name(&self) -> String {
-        self.name.to_string()
-    }
-    fn pseudo_element(&self) -> String {
-        String::new()
-    }
-    fn elapsed_time(&self) -> f32 {
-        0.5
-    }
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-}
-
 struct SimEventConverter;
 
 impl dioxus::html::HtmlEventConverter for SimEventConverter {
     fn convert_animation_data(
         &self,
-        event: &dioxus::html::PlatformEventData,
+        _: &dioxus::html::PlatformEventData,
     ) -> dioxus::html::AnimationData {
-        let data = event
-            .downcast::<SimAnimation>()
-            .expect("SimAnimation")
-            .clone();
-        dioxus::html::AnimationData::new(data)
+        unimplemented!()
     }
     fn convert_before_input_data(
         &self,
@@ -371,13 +345,12 @@ type NodeKey = usize;
 #[derive(Debug, Clone)]
 enum SimNodeKind {
     Element {
-        tag: &'static str,
-        attrs: BTreeMap<(Option<&'static str>, &'static str), String>,
+        tag: String,
+        attrs: BTreeMap<(Option<String>, String), String>,
         styles: BTreeMap<String, String>,
-        listeners: BTreeSet<&'static str>,
+        listeners: BTreeSet<String>,
     },
     Text(String),
-    Comment,
 }
 
 #[derive(Debug, Clone)]
@@ -386,12 +359,13 @@ struct SimNode {
     parent: Option<NodeKey>,
     children: Vec<NodeKey>,
     element_id: Option<ElementId>,
+    pending_mount: bool,
 }
 
-type RectResolver = Box<dyn Fn(&SimElementView) -> Rect>;
+type RectResolver = Box<dyn Fn(&SimElementView<'_>) -> Rect>;
 
-struct SimElementView {
-    tag: &'static str,
+struct SimElementView<'a> {
+    tag: &'a str,
     index_in_parent: usize,
 }
 
@@ -415,25 +389,26 @@ impl Default for DomSimulator {
 }
 
 impl DomSimulator {
-    fn with_rect_resolver(resolver: impl Fn(&SimElementView) -> Rect + 'static) -> Self {
+    fn with_rect_resolver(resolver: impl Fn(&SimElementView<'_>) -> Rect + 'static) -> Self {
         init_sim_events();
         let root_node = SimNode {
             kind: SimNodeKind::Element {
-                tag: "div",
+                tag: "div".to_string(),
                 attrs: BTreeMap::new(),
                 styles: BTreeMap::new(),
                 listeners: BTreeSet::new(),
             },
             parent: None,
             children: Vec::new(),
-            element_id: Some(ElementId(0)),
+            element_id: Some(ElementId::ROOT),
+            pending_mount: false,
         };
         let mut by_element_id = HashMap::new();
-        by_element_id.insert(ElementId(0), 0);
+        by_element_id.insert(ElementId::ROOT, 0);
         Self {
             nodes: vec![root_node],
             root: 0,
-            stack: vec![0],
+            stack: Vec::new(),
             by_element_id,
             queued_mounts: Vec::new(),
             mounted_rects: HashMap::new(),
@@ -506,7 +481,7 @@ impl DomSimulator {
             .unwrap_or(0);
         match &self.nodes[key].kind {
             SimNodeKind::Element { tag, .. } => (self.rect_resolver)(&SimElementView {
-                tag,
+                tag: tag.as_str(),
                 index_in_parent,
             }),
             _ => Rect::new(0.0, 0.0, 0.0, 0.0),
@@ -530,6 +505,7 @@ impl DomSimulator {
             parent: None,
             children: Vec::new(),
             element_id: None,
+            pending_mount: false,
         });
         key
     }
@@ -540,48 +516,26 @@ impl DomSimulator {
         }
     }
 
-    fn instantiate_template_node(&mut self, tmpl: &TemplateNode) -> NodeKey {
-        match tmpl {
-            TemplateNode::Element {
-                tag,
-                attrs,
-                children,
-                ..
-            } => {
-                let key = self.alloc_node(SimNodeKind::Element {
-                    tag,
-                    attrs: BTreeMap::new(),
-                    styles: BTreeMap::new(),
-                    listeners: BTreeSet::new(),
-                });
-                for attr in *attrs {
-                    if let TemplateAttribute::Static {
-                        name,
-                        value,
-                        namespace,
-                    } = attr
-                    {
-                        self.apply_set_attribute(key, name, *namespace, value);
-                    }
-                }
-                for child in *children {
-                    let child_key = self.instantiate_template_node(child);
-                    self.nodes[child_key].parent = Some(key);
-                    self.nodes[key].children.push(child_key);
-                }
-                key
-            }
-            TemplateNode::Text { text } => self.alloc_node(SimNodeKind::Text((*text).to_string())),
-            TemplateNode::Dynamic { .. } => self.alloc_node(SimNodeKind::Comment),
+    fn deep_clone_node(&mut self, key: NodeKey) -> NodeKey {
+        let kind = match &self.nodes[key].kind {
+            SimNodeKind::Element {
+                tag, attrs, styles, ..
+            } => SimNodeKind::Element {
+                tag: tag.clone(),
+                attrs: attrs.clone(),
+                styles: styles.clone(),
+                listeners: BTreeSet::new(),
+            },
+            SimNodeKind::Text(t) => SimNodeKind::Text(t.clone()),
+        };
+        let children = self.nodes[key].children.clone();
+        let new_key = self.alloc_node(kind);
+        for child in children {
+            let cloned_child = self.deep_clone_node(child);
+            self.nodes[cloned_child].parent = Some(new_key);
+            self.nodes[new_key].children.push(cloned_child);
         }
-    }
-
-    fn load_child(&self, path: &[u8]) -> NodeKey {
-        let mut cur = *self.stack.last().expect("non-empty mutation stack");
-        for &idx in path {
-            cur = self.nodes[cur].children[idx as usize];
-        }
-        cur
+        new_key
     }
 
     fn pop_many(&mut self, m: usize) -> Vec<NodeKey> {
@@ -596,13 +550,7 @@ impl DomSimulator {
     /// Mirrors `dioxus-interpreter-js`'s `setAttributeInner`: setting `style`
     /// without `AttributeValue::None` preserves any previously set inline CSS
     /// properties omitted from the new string.
-    fn apply_set_attribute(
-        &mut self,
-        key: NodeKey,
-        name: &'static str,
-        ns: Option<&'static str>,
-        value: &str,
-    ) {
+    fn apply_set_attribute(&mut self, key: NodeKey, name: &str, ns: Option<&str>, value: &str) {
         let SimNodeKind::Element { attrs, styles, .. } = &mut self.nodes[key].kind else {
             return;
         };
@@ -623,18 +571,16 @@ impl DomSimulator {
             for (prop, old_val) in existing {
                 styles.entry(prop).or_insert(old_val);
             }
-            attrs.insert((None, "style"), value.to_string());
+            attrs.insert((None, "style".to_string()), value.to_string());
             return;
         }
-        attrs.insert((ns, name), value.to_string());
+        attrs.insert(
+            (ns.map(str::to_string), name.to_string()),
+            value.to_string(),
+        );
     }
 
-    fn apply_remove_attribute(
-        &mut self,
-        key: NodeKey,
-        name: &'static str,
-        ns: Option<&'static str>,
-    ) {
+    fn apply_remove_attribute(&mut self, key: NodeKey, name: &str, ns: Option<&str>) {
         let SimNodeKind::Element { attrs, styles, .. } = &mut self.nodes[key].kind else {
             return;
         };
@@ -642,9 +588,9 @@ impl DomSimulator {
             styles.remove(&name.trim().to_ascii_lowercase());
         } else if ns.is_none() && name == "style" {
             styles.clear();
-            attrs.remove(&(None, "style"));
+            attrs.remove(&(None, "style".to_string()));
         } else {
-            attrs.remove(&(ns, name));
+            attrs.remove(&(ns.map(str::to_string), name.to_string()));
         }
     }
 
@@ -697,9 +643,9 @@ impl DomSimulator {
             .unwrap_or_else(|| panic!("node {key} has no assigned ElementId"))
     }
 
-    fn tag(&self, key: NodeKey) -> Option<&'static str> {
+    fn tag(&self, key: NodeKey) -> Option<&str> {
         match &self.nodes[key].kind {
-            SimNodeKind::Element { tag, .. } => Some(tag),
+            SimNodeKind::Element { tag, .. } => Some(tag.as_str()),
             _ => None,
         }
     }
@@ -708,7 +654,7 @@ impl DomSimulator {
         match &self.nodes[key].kind {
             SimNodeKind::Element { attrs, .. } => attrs
                 .iter()
-                .find(|((ns, k), _)| ns.is_none() && *k == name)
+                .find(|((ns, k), _)| ns.is_none() && k == name)
                 .map(|(_, v)| v.as_str()),
             _ => None,
         }
@@ -748,16 +694,6 @@ impl DomSimulator {
         self.flush(dom);
     }
 
-    fn dispatch_animation_end(&mut self, dom: &mut VirtualDom, key: NodeKey, name: &'static str) {
-        let id = self.element_id_of(key);
-        let payload: Rc<dyn std::any::Any> = Rc::new(dioxus::html::PlatformEventData::new(
-            Box::new(SimAnimation { name }),
-        ));
-        dom.runtime()
-            .handle_event("animationend", Event::new(payload, true), id);
-        self.flush(dom);
-    }
-
     // --- Structural & Style Invariants ---------------------------------------
 
     /// Validates HTML5 parent-child content models across all live mounted elements.
@@ -768,17 +704,19 @@ impl DomSimulator {
             let SimNodeKind::Element { tag, attrs, .. } = &self.nodes[key].kind else {
                 continue;
             };
-            if let Some(id_val) = attrs.get(&(None, "id")).filter(|v| !v.is_empty()) {
+            if let Some(id_val) = attrs
+                .get(&(None, "id".to_string()))
+                .filter(|v| !v.is_empty())
+            {
                 if !seen_ids.insert(id_val.clone()) {
                     violations.push(format!("duplicate HTML id={id_val:?} on <{tag}>"));
                 }
             }
             for &child in &self.nodes[key].children {
                 match &self.nodes[child].kind {
-                    SimNodeKind::Comment => {}
                     SimNodeKind::Text(t) => {
                         if matches!(
-                            *tag,
+                            tag.as_str(),
                             "table" | "thead" | "tbody" | "tfoot" | "tr" | "colgroup" | "ul" | "ol"
                         ) && !t.trim().is_empty()
                         {
@@ -787,15 +725,15 @@ impl DomSimulator {
                         }
                     }
                     SimNodeKind::Element { tag: child_tag, .. } => {
-                        let valid = match *tag {
+                        let valid = match tag.as_str() {
                             "table" => matches!(
-                                *child_tag,
+                                child_tag.as_str(),
                                 "caption" | "colgroup" | "thead" | "tbody" | "tfoot" | "tr"
                             ),
-                            "thead" | "tbody" | "tfoot" => *child_tag == "tr",
-                            "tr" => matches!(*child_tag, "th" | "td"),
-                            "colgroup" => *child_tag == "col",
-                            "ul" | "ol" => *child_tag == "li",
+                            "thead" | "tbody" | "tfoot" => child_tag == "tr",
+                            "tr" => matches!(child_tag.as_str(), "th" | "td"),
+                            "colgroup" => child_tag == "col",
+                            "ul" | "ol" => child_tag == "li",
                             _ => true,
                         };
                         if !valid {
@@ -844,20 +782,20 @@ impl DomSimulator {
                 continue;
             };
             let label = attrs
-                .get(&(None, "id"))
-                .or_else(|| attrs.get(&(None, "data-test-id")))
+                .get(&(None, "id".to_string()))
+                .or_else(|| attrs.get(&(None, "data-test-id".to_string())))
                 .map(|s| format!("#{s}"))
                 .unwrap_or_default();
 
             for &attr_name in TRANSIENT_ATTRS {
-                if let Some(v) = attrs.get(&(None, attr_name)) {
+                if let Some(v) = attrs.get(&(None, attr_name.to_string())) {
                     violations.push(format!(
                         "<{tag}{label}> retained transient attr {attr_name}={v:?} at rest"
                     ));
                 }
             }
-            if attrs.contains_key(&(None, "data-sortable-item"))
-                && attrs.contains_key(&(None, "data-dnd-motion"))
+            if attrs.contains_key(&(None, "data-sortable-item".to_string()))
+                && attrs.contains_key(&(None, "data-dnd-motion".to_string()))
             {
                 violations.push(format!(
                     "<{tag}{label}> retained SortableItem data-dnd-motion at rest"
@@ -878,8 +816,8 @@ impl DomSimulator {
 
             if let Some(transition) = styles.get("transition") {
                 let allowed_flip = allow_flip_rest_transition
-                    && attrs.contains_key(&(None, "data-dnd-motion"))
-                    && !attrs.contains_key(&(None, "data-sortable-item"))
+                    && attrs.contains_key(&(None, "data-dnd-motion".to_string()))
+                    && !attrs.contains_key(&(None, "data-sortable-item".to_string()))
                     && transition.starts_with("transform ");
                 if transition != "none" && !allowed_flip {
                     violations.push(format!(
@@ -948,7 +886,6 @@ impl DomSimulator {
     fn dump_node(&self, key: NodeKey, indent: usize, out: &mut String) {
         let pad = "  ".repeat(indent);
         match &self.nodes[key].kind {
-            SimNodeKind::Comment => {}
             SimNodeKind::Text(t) => {
                 if !t.trim().is_empty() {
                     out.push_str(&format!("{pad}{t:?}\n"));
@@ -958,7 +895,7 @@ impl DomSimulator {
                 tag, attrs, styles, ..
             } => {
                 let id_part = attrs
-                    .get(&(None, "id"))
+                    .get(&(None, "id".to_string()))
                     .map(|v| format!(" id={v:?}"))
                     .unwrap_or_default();
                 let style_summary = if styles.is_empty() {
@@ -1001,9 +938,45 @@ fn parse_inline_styles(raw: &str) -> BTreeMap<String, String> {
 }
 
 impl WriteMutations for DomSimulator {
-    fn append_children(&mut self, id: ElementId, m: usize) {
-        let parent = self.by_element_id[&id];
+    fn push_id(&mut self, id: ElementId) {
+        let key = self.by_element_id[&id];
+        self.stack.push(key);
+    }
+
+    fn child(&mut self, index: usize) {
+        let top = self.stack.pop().expect("non-empty mutation stack");
+        let child = self.nodes[top].children[index];
+        self.stack.push(child);
+    }
+
+    fn pop(&mut self) {
+        self.stack.pop().expect("non-empty mutation stack");
+    }
+
+    fn create_element(&mut self, tag: &str, _ns: Option<&str>) {
+        let key = self.alloc_node(SimNodeKind::Element {
+            tag: tag.to_string(),
+            attrs: BTreeMap::new(),
+            styles: BTreeMap::new(),
+            listeners: BTreeSet::new(),
+        });
+        self.stack.push(key);
+    }
+
+    fn create_text(&mut self, value: &str) {
+        let key = self.alloc_node(SimNodeKind::Text(value.to_string()));
+        self.stack.push(key);
+    }
+
+    fn clone(&mut self) {
+        let top = *self.stack.last().expect("non-empty mutation stack");
+        let cloned = self.deep_clone_node(top);
+        *self.stack.last_mut().expect("non-empty mutation stack") = cloned;
+    }
+
+    fn append_children(&mut self, m: usize) {
         let children = self.pop_many(m);
+        let parent = *self.stack.last().expect("non-empty mutation stack");
         for child in children {
             self.detach(child);
             self.nodes[child].parent = Some(parent);
@@ -1011,40 +984,12 @@ impl WriteMutations for DomSimulator {
         }
     }
 
-    fn assign_node_id(&mut self, path: &'static [u8], id: ElementId) {
-        let node = self.load_child(path);
-        self.nodes[node].element_id = Some(id);
-        self.by_element_id.insert(id, node);
-    }
-
-    fn create_placeholder(&mut self, id: ElementId) {
-        let key = self.alloc_node(SimNodeKind::Comment);
-        self.nodes[key].element_id = Some(id);
-        self.by_element_id.insert(id, key);
-        self.stack.push(key);
-    }
-
-    fn create_text_node(&mut self, value: &str, id: ElementId) {
-        let key = self.alloc_node(SimNodeKind::Text(value.to_string()));
-        self.nodes[key].element_id = Some(id);
-        self.by_element_id.insert(id, key);
-        self.stack.push(key);
-    }
-
-    fn load_template(&mut self, template: Template, index: usize, id: ElementId) {
-        let root_tmpl = &template.roots()[index];
-        let key = self.instantiate_template_node(root_tmpl);
-        self.nodes[key].element_id = Some(id);
-        self.by_element_id.insert(id, key);
-        self.stack.push(key);
-    }
-
-    fn replace_node_with(&mut self, id: ElementId, m: usize) {
-        let target = self.by_element_id[&id];
+    fn replace_with(&mut self, m: usize) {
         let replacement = self.pop_many(m);
+        let target = self.stack.pop().expect("replace_with target on stack");
         let parent = self.nodes[target]
             .parent
-            .expect("replace_node_with target has parent");
+            .expect("replace_with target has parent");
         for &node in &replacement {
             self.detach(node);
             self.nodes[node].parent = Some(parent);
@@ -1058,29 +1003,9 @@ impl WriteMutations for DomSimulator {
         self.nodes[parent].children.splice(pos..=pos, replacement);
     }
 
-    fn replace_placeholder_with_nodes(&mut self, path: &'static [u8], m: usize) {
-        // Pop `m` replacement nodes before resolving `path` against the remaining stack top.
-        let replacement = self.pop_many(m);
-        let target = self.load_child(path);
-        let parent = self.nodes[target]
-            .parent
-            .expect("placeholder target has parent");
-        for &node in &replacement {
-            self.detach(node);
-            self.nodes[node].parent = Some(parent);
-        }
-        let pos = self.nodes[parent]
-            .children
-            .iter()
-            .position(|&c| c == target)
-            .expect("placeholder found in parent");
-        self.nodes[target].parent = None;
-        self.nodes[parent].children.splice(pos..=pos, replacement);
-    }
-
-    fn insert_nodes_after(&mut self, id: ElementId, m: usize) {
-        let anchor = self.by_element_id[&id];
+    fn insert_after(&mut self, m: usize) {
         let inserted = self.pop_many(m);
+        let anchor = *self.stack.last().expect("insert_after anchor on stack");
         let parent = self.nodes[anchor].parent.expect("anchor has parent");
         for &node in &inserted {
             self.detach(node);
@@ -1096,9 +1021,9 @@ impl WriteMutations for DomSimulator {
             .splice((pos + 1)..(pos + 1), inserted);
     }
 
-    fn insert_nodes_before(&mut self, id: ElementId, m: usize) {
-        let anchor = self.by_element_id[&id];
+    fn insert_before(&mut self, m: usize) {
         let inserted = self.pop_many(m);
+        let anchor = *self.stack.last().expect("insert_before anchor on stack");
         let parent = self.nodes[anchor].parent.expect("anchor has parent");
         for &node in &inserted {
             self.detach(node);
@@ -1112,61 +1037,66 @@ impl WriteMutations for DomSimulator {
         self.nodes[parent].children.splice(pos..pos, inserted);
     }
 
-    fn set_attribute(
-        &mut self,
-        name: &'static str,
-        ns: Option<&'static str>,
-        value: &AttributeValue,
-        id: ElementId,
-    ) {
-        let key = self.by_element_id[&id];
+    fn set_attribute(&mut self, name: &str, ns: Option<&str>, value: BorrowedAttributeValue<'_>) {
+        let key = *self.stack.last().expect("non-empty mutation stack");
         match value {
-            AttributeValue::Text(s) => self.apply_set_attribute(key, name, ns, s),
-            AttributeValue::Float(f) => self.apply_set_attribute(key, name, ns, &f.to_string()),
-            AttributeValue::Int(n) => self.apply_set_attribute(key, name, ns, &n.to_string()),
-            AttributeValue::Bool(b) => {
-                self.apply_set_attribute(key, name, ns, if *b { "true" } else { "false" })
+            BorrowedAttributeValue::Text(s) => self.apply_set_attribute(key, name, ns, s),
+            BorrowedAttributeValue::Float(f) => {
+                self.apply_set_attribute(key, name, ns, &f.to_string())
             }
-            AttributeValue::None => self.apply_remove_attribute(key, name, ns),
+            BorrowedAttributeValue::Int(n) => {
+                self.apply_set_attribute(key, name, ns, &n.to_string())
+            }
+            BorrowedAttributeValue::Bool(b) => {
+                self.apply_set_attribute(key, name, ns, if b { "true" } else { "false" })
+            }
+            BorrowedAttributeValue::None => self.apply_remove_attribute(key, name, ns),
             _ => {}
         }
     }
 
-    fn set_node_text(&mut self, value: &str, id: ElementId) {
-        let key = self.by_element_id[&id];
+    fn set_text(&mut self, value: &str) {
+        let key = *self.stack.last().expect("non-empty mutation stack");
         if let SimNodeKind::Text(t) = &mut self.nodes[key].kind {
             *t = value.to_string();
         }
     }
 
-    fn create_event_listener(&mut self, name: &'static str, id: ElementId) {
+    fn add_event_listener(&mut self, name: &str) {
+        let key = *self.stack.last().expect("non-empty mutation stack");
         if name == "mounted" {
-            self.queued_mounts.push(id);
+            if let Some(id) = self.nodes[key].element_id {
+                self.queued_mounts.push(id);
+            } else {
+                self.nodes[key].pending_mount = true;
+            }
             return;
         }
-        let key = self.by_element_id[&id];
         if let SimNodeKind::Element { listeners, .. } = &mut self.nodes[key].kind {
-            listeners.insert(name);
+            listeners.insert(name.to_string());
         }
     }
 
-    fn remove_event_listener(&mut self, name: &'static str, id: ElementId) {
-        if let Some(&key) = self.by_element_id.get(&id) {
-            if let SimNodeKind::Element { listeners, .. } = &mut self.nodes[key].kind {
-                listeners.remove(name);
-            }
+    fn remove_event_listener(&mut self, name: &str) {
+        let key = *self.stack.last().expect("non-empty mutation stack");
+        if let SimNodeKind::Element { listeners, .. } = &mut self.nodes[key].kind {
+            listeners.remove(name);
         }
     }
 
-    fn remove_node(&mut self, id: ElementId) {
-        if let Some(&key) = self.by_element_id.get(&id) {
-            self.detach(key);
-        }
+    fn remove(&mut self) {
+        let key = self.stack.pop().expect("non-empty mutation stack");
+        self.detach(key);
     }
 
-    fn push_root(&mut self, id: ElementId) {
-        let key = self.by_element_id[&id];
-        self.stack.push(key);
+    fn set_id(&mut self, id: ElementId) {
+        let key = *self.stack.last().expect("non-empty mutation stack");
+        self.nodes[key].element_id = Some(id);
+        self.by_element_id.insert(id, key);
+        if self.nodes[key].pending_mount {
+            self.nodes[key].pending_mount = false;
+            self.queued_mounts.push(id);
+        }
     }
 }
 
@@ -1640,8 +1570,8 @@ fn sortable_list_and_grid_consecutive_pointer_drags_reset_z_index_position_and_n
     sim.assert_clean_at_rest(false);
 }
 
-#[test]
-fn tree_selectable_draggable_and_flip_item_semantic_tags_clean_across_transitions() {
+#[tokio::test(start_paused = true)]
+async fn tree_selectable_draggable_and_flip_item_semantic_tags_clean_across_transitions() {
     type FlipState = (Signal<Vec<u32>>, Signal<usize>);
     thread_local! {
         static ORDER: RefCell<Option<FlipState>> = const { RefCell::new(None) };
@@ -1732,11 +1662,10 @@ fn tree_selectable_draggable_and_flip_item_semantic_tags_clean_across_transition
         sim.flush(&mut dom);
         assert_eq!(sim.attr(folder, "data-intent"), Some("into"));
 
-        // Fire spring-expand CSS sentinel animationend and release.
-        let sentinels = sim.find_all_with_attr("aria-hidden");
-        for s in sentinels {
-            sim.dispatch_animation_end(&mut dom, s, "dnd-tree-expand");
-        }
+        // Advance spring-expand delay timer (400ms) and release.
+        tokio::time::advance(Duration::from_millis(400)).await;
+        tokio::task::yield_now().await;
+        sim.flush(&mut dom);
         assert!(EXPANDED.with_borrow(|e| *e));
         let _ = dsim.release(&dom);
         sim.flush(&mut dom);
@@ -2244,8 +2173,8 @@ fn tailwind_escape_selector(tok: &str) -> String {
     out
 }
 
-#[test]
-fn touch_hold_capture_shield_autoscroll_file_drop_and_settle_slot_preserve_html5_and_rest() {
+#[tokio::test(start_paused = true)]
+async fn touch_hold_capture_shield_autoscroll_file_drop_and_settle_slot_preserve_html5_and_rest() {
     fn app() -> Element {
         let mut landed = use_signal(|| false);
         rsx! {
@@ -2358,10 +2287,10 @@ fn touch_hold_capture_shield_autoscroll_file_drop_and_settle_slot_preserve_html5
             SimPointer::touch_down(Point::new(20.0, 20.0), pid),
         );
 
-        // Fire the touch `HoldTimer` (`dnd-hold-arm`) so drag activates and `CaptureShield` mounts.
-        for sentinel in sim.find_all_with_attr("aria-hidden") {
-            sim.dispatch_animation_end(&mut dom, sentinel, "dnd-hold-arm");
-        }
+        // Advance the touch `HoldTimer` (250ms) so drag activates and `CaptureShield` mounts.
+        tokio::time::advance(Duration::from_millis(250)).await;
+        tokio::task::yield_now().await;
+        sim.flush(&mut dom);
         sim.dispatch_pointer(
             &mut dom,
             node,

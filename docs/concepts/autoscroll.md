@@ -38,9 +38,9 @@ AutoScroll {
 
 ## Offsets and external gating
 
-- **`on_scroll`:** Reports the updated `Point` offset after rect refresh (used for windowed lists).
-  Programmatic scrolls with the pointer at rest go unreported until the next event; update state
-  manually or use `onvisible` sentinels.
+- **`on_scroll`:** Listens directly to native `onscroll` (`ScrollData`) and reports the updated
+  `Point` offset after rect refresh across wheel, trackpad, scrollbar drag, touch, keyboard,
+  programmatic, and auto-scroll movement (plus any restored initial offset on mount).
 - **`trigger` (`AutoScrollTrigger`):** Overrides the default `Auto` contact heuristic. Use
   `Disabled` to suppress pointer scrolling (e.g., during drop-settle), `Active` to scroll on any
   pointer move, or `External(point)` to feed client coordinates from outside DOM events (used by

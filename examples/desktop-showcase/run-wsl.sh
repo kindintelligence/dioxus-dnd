@@ -2,8 +2,9 @@
 set -euo pipefail
 
 # WSL launches the same Mission Control charts example used on Windows. The
-# shared Rust source uses use_dnd_model, DndScope, DndWorld::vdom, and
-# MultiWindowProvider, so this path cannot drift back to the old manual wiring.
+# shared Rust source uses use_dnd_model, DndScope, declarative
+# dioxus::desktop::Window children, and MultiWindowProvider, so this path
+# cannot drift back to the old manual wiring.
 example_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 if [[ -r /proc/sys/kernel/osrelease ]] \

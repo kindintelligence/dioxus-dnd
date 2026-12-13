@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use dioxus::prelude::*;
 
-use crate::core::components::CssAnimationTimer;
+use crate::core::components::DelayTimer;
 use crate::core::hooks::is_zone_over;
 use crate::core::{
     try_use_rect_refresh, use_dnd, use_joined_window, use_parent_zone, use_zone_id,
@@ -587,17 +587,12 @@ fn resolve_drop_intent<T: Clone + 'static>(
     cb.call((payload, second)).then_some(second)
 }
 
-/// Renderer-neutral spring-loaded folder timer using a zero-size CSS animation
-/// sentinel; unmounting cancels any pending `animationend` automatically.
+/// Spring-loaded folder timer backed by `dioxus-timers`; unmounting cancels
+/// the pending timer automatically without injecting DOM nodes.
 #[component]
-fn ExpandTimer(delay: Duration, as_tag: ElementTag, on_fire: EventHandler<()>) -> Element {
+fn ExpandTimer(delay: Duration, on_fire: EventHandler<()>) -> Element {
     rsx! {
-        CssAnimationTimer {
-            key_name: "dnd-tree-expand",
-            delay,
-            as_tag,
-            on_fire,
-        }
+        DelayTimer { delay, on_fire }
     }
 }
 
@@ -932,7 +927,6 @@ pub fn TreeNodeTarget<T: DndPayload>(
         if let Some(delay) = timer_delay {
             ExpandTimer {
                 delay,
-                as_tag,
                 on_fire: on_expand_fire,
             }
         }
@@ -1141,7 +1135,7 @@ mod tests {
             ctx.enter(leaf_zone);
             ctx.update_pointer(Point::new(50.0, 40.0));
         });
-        dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
         let upper_center_html = dioxus_ssr::render(&dom);
         assert!(
             upper_center_html.contains(r#"data-intent="before""#),
@@ -1151,7 +1145,7 @@ mod tests {
         dom.in_runtime(|| {
             ctx.update_pointer(Point::new(50.0, 60.0));
         });
-        dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
         let lower_center_html = dioxus_ssr::render(&dom);
         assert!(
             lower_center_html.contains(r#"data-intent="after""#),
@@ -1162,7 +1156,7 @@ mod tests {
             ctx.enter(into_only_zone);
             ctx.update_pointer(Point::new(50.0, 210.0));
         });
-        dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
         let rejected_band_html = dioxus_ssr::render(&dom);
         assert!(
             !rejected_band_html.contains("data-intent"),
@@ -1584,12 +1578,12 @@ mod tests {
     fn flush_effects(dom: &mut VirtualDom) {
         for _ in 0..3 {
             dom.process_events();
-            dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+            dom.render_immediate(&mut dioxus::core::NoOpMutations);
         }
     }
 
-    #[test]
-    fn tree_target_spring_loaded_expand_zero_delay_and_css_sentinel() {
+    #[tokio::test(start_paused = true)]
+    async fn tree_target_spring_loaded_expand_zero_delay_and_timer() {
         use crate::core::hooks::use_rect_refresh_thunk;
         use crate::core::{DndContext, DndProvider, DropEffect, Point, ZoneRegistry};
         use std::cell::{Cell, RefCell};
@@ -1692,8 +1686,10 @@ mod tests {
         );
         let instant_html = dioxus_ssr::render(&dom);
         assert!(
-            !instant_html.contains("dnd-tree-expand"),
-            "zero-delay expand must not mount a CSS animation sentinel: {instant_html}"
+            !instant_html.contains("dnd-tree-expand")
+                && !instant_html.contains("@keyframes")
+                && !instant_html.contains("aria-hidden"),
+            "zero-delay expand must not inject keyframes or sentinels: {instant_html}"
         );
 
         dom.in_runtime(|| {
@@ -1715,6 +1711,8 @@ mod tests {
             vec![NodeId(10), NodeId(10)]
         );
 
+        // Hover delayed folder (500ms): no DOM sentinel injected, does not fire early,
+        // and leaving Into band cancels the pending timer.
         dom.in_runtime(|| {
             ctx.enter(delayed_zone);
             ctx.update_pointer(Point::new(50.0, 150.0));
@@ -1722,29 +1720,54 @@ mod tests {
         flush_effects(&mut dom);
         let delayed_html = dioxus_ssr::render(&dom);
         assert!(
-            delayed_html.contains("@keyframes dnd-tree-expand"),
-            "delayed spring-load must inject @keyframes sentinel: {delayed_html}"
+            !delayed_html.contains("dnd-tree-expand")
+                && !delayed_html.contains("@keyframes")
+                && !delayed_html.contains("aria-hidden"),
+            "delayed spring-load must not inject DOM sentinels or keyframes: {delayed_html}"
         );
-        assert!(
-            delayed_html.contains("animation: dnd-tree-expand 500ms linear forwards;"),
-            "delayed spring-load must animate for delay ms: {delayed_html}"
-        );
-        assert!(
-            delayed_html.contains("aria-hidden=true")
-                || delayed_html.contains(r#"aria-hidden="true""#),
-            "sentinel must be aria-hidden: {delayed_html}"
+        tokio::time::advance(Duration::from_millis(300)).await;
+        tokio::task::yield_now().await;
+        flush_effects(&mut dom);
+        assert_eq!(
+            EXPANDED.with_borrow(|v| v.clone()),
+            vec![NodeId(10), NodeId(10)],
+            "500ms timer must not fire at 300ms"
         );
 
+        // Leave Into band before 500ms -> cancels timer.
         dom.in_runtime(|| {
             ctx.update_pointer(Point::new(50.0, 190.0));
         });
         flush_effects(&mut dom);
-        let after_html = dioxus_ssr::render(&dom);
-        assert!(
-            !after_html.contains("dnd-tree-expand"),
-            "leaving Into band must unmount the CSS sentinel: {after_html}"
+        tokio::time::advance(Duration::from_millis(500)).await;
+        tokio::task::yield_now().await;
+        flush_effects(&mut dom);
+        assert_eq!(
+            EXPANDED.with_borrow(|v| v.clone()),
+            vec![NodeId(10), NodeId(10)],
+            "leaving Into band must cancel the pending spring-load timer"
         );
 
+        // Re-enter delayed folder and let full 500ms elapse -> fires expand + refresh ping.
+        let pings_before = pings.get();
+        dom.in_runtime(|| {
+            ctx.update_pointer(Point::new(50.0, 150.0));
+        });
+        flush_effects(&mut dom);
+        tokio::time::advance(Duration::from_millis(500)).await;
+        tokio::task::yield_now().await;
+        flush_effects(&mut dom);
+        assert_eq!(
+            EXPANDED.with_borrow(|v| v.clone()),
+            vec![NodeId(10), NodeId(10), NodeId(20)],
+            "500ms timer must fire on_expand once elapsed"
+        );
+        assert!(
+            pings.get() > pings_before,
+            "delayed expand must ping RectRefresh"
+        );
+
+        // Table row (`ElementTag::Tr`) injects zero extra <td> sentinels and fires at 350ms.
         dom.in_runtime(|| {
             ctx.enter(table_zone);
             ctx.update_pointer(Point::new(50.0, 250.0));
@@ -1752,12 +1775,16 @@ mod tests {
         flush_effects(&mut dom);
         let tr_html = dioxus_ssr::render(&dom);
         assert!(
-            tr_html.contains(r#"<tr data-intent="into"><td>table-folder</td><td "#),
-            "ElementTag::Tr must place its spring-load sentinel inside a valid <td> after children: {tr_html}"
+            tr_html.contains(r#"<tr data-intent="into"><td>table-folder</td></tr>"#),
+            "ElementTag::Tr must not inject any extra <td> or <style> sentinel: {tr_html}"
         );
-        assert!(
-            tr_html.contains("animation: dnd-tree-expand 350ms linear forwards;"),
-            "table-row sentinel must carry the 350ms animation: {tr_html}"
+        tokio::time::advance(Duration::from_millis(350)).await;
+        tokio::task::yield_now().await;
+        flush_effects(&mut dom);
+        assert_eq!(
+            EXPANDED.with_borrow(|v| v.clone()),
+            vec![NodeId(10), NodeId(10), NodeId(20), NodeId(30)],
+            "350ms timer on Tr must fire on_expand"
         );
     }
 
@@ -1828,7 +1855,7 @@ mod tests {
             // Local (18, 90) inside (10, 20, 200, 100): After band, floor(18 / 16) = 1.
             ctx.update_pointer(Point::new(28.0, 110.0));
         });
-        dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
         let after_html = dioxus_ssr::render(&dom);
         assert!(
             after_html.contains(r#"<li data-intent="after" data-target-depth="1">"#),
@@ -1838,7 +1865,7 @@ mod tests {
         dom.in_runtime(|| {
             ctx.update_pointer(Point::new(14.0, 110.0));
         });
-        dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
         let outdent_html = dioxus_ssr::render(&dom);
         assert!(
             outdent_html.contains(r#"data-target-depth="0""#),
@@ -1961,7 +1988,7 @@ mod tests {
             ctx.update_pointer(p);
             update_drag_hover(reg, &mut ctx, None, p, DropEffect::Move);
         });
-        dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
         let cycle_html = dioxus_ssr::render(&dom);
         assert!(
             cycle_html.contains(r#"data-rejected="true" id="cycle-row""#)
@@ -1978,7 +2005,7 @@ mod tests {
             ctx.update_pointer(p);
             update_drag_hover(reg, &mut ctx, None, p, DropEffect::Move);
         });
-        dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
         let disallowed_band_html = dioxus_ssr::render(&dom);
         assert!(
             disallowed_band_html.contains(r#"data-rejected="true" id="into-only-row""#)
@@ -1996,7 +2023,7 @@ mod tests {
             ctx.update_pointer(p);
             update_drag_hover(reg, &mut ctx, None, p, DropEffect::Move);
         });
-        dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
         let accepted_html = dioxus_ssr::render(&dom);
         assert!(
             accepted_html.contains(r#"data-intent="into""#),
@@ -2013,7 +2040,7 @@ mod tests {
             ctx.set_proposed_effect(DropEffect::None);
             update_drag_hover(reg, &mut ctx, None, p, DropEffect::None);
         });
-        dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
         let none_effect_html = dioxus_ssr::render(&dom);
         assert!(
             none_effect_html.contains(r#"data-rejected="true" id="open-row""#)
@@ -2027,7 +2054,7 @@ mod tests {
             ctx.set_proposed_effect(DropEffect::Move);
             update_drag_hover(reg, &mut ctx, None, p, DropEffect::Move);
         });
-        dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
         let left_html = dioxus_ssr::render(&dom);
         assert!(
             !left_html.contains("data-rejected") && !left_html.contains("data-intent"),

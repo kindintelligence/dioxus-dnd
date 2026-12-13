@@ -141,7 +141,7 @@ fn const_fn_builders_and_geometry_evaluate_in_const_context() {
     assert_eq!(rect_center, Point::new(60.0, 45.0));
     assert_eq!(rect_shifted, Rect::new(15.0, 17.0, 100.0, 50.0));
 
-    let mut dom = VirtualDom::new(|| {
+    fn selection_app() -> Element {
         let items = use_signal(|| vec![1u32]);
         let anchor = use_signal(|| Some(1u32));
         let single = wrap_selection_single(items);
@@ -149,7 +149,8 @@ fn const_fn_builders_and_geometry_evaluate_in_const_context() {
         assert!(single.is_selected(&1));
         assert!(paired.is_selected(&1));
         rsx! {}
-    });
+    }
+    let mut dom = VirtualDom::new(selection_app);
     dom.rebuild_in_place();
 }
 
@@ -180,14 +181,15 @@ fn standard_trait_impls_and_conversions() {
         "expected Display for ScaleFactor(1.5) to contain \"1.5\", got {rendered_scale:?}"
     );
 
-    let mut dom = VirtualDom::new(|| {
+    fn registry_app() -> Element {
         let mut registry = use_hook(ZoneRegistry::<u32>::new);
         let on_drop = use_callback(|_: DropOutcome<u32>| {});
         let reg = use_hook(|| registry.register(ZoneRecord::new(ZoneId::new(42), on_drop)));
         let zone_id: ZoneId = reg.zone_id();
         assert_eq!(zone_id, ZoneId::new(42));
         rsx! {}
-    });
+    }
+    let mut dom = VirtualDom::new(registry_app);
     dom.rebuild_in_place();
 
     fn assert_eq_trait<T: Eq>() {}

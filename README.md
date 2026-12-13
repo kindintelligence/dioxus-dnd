@@ -4,7 +4,7 @@
 [![Documentation](https://docs.rs/dioxus-dnd/badge.svg)](https://docs.rs/dioxus-dnd)
 [![Downloads](https://img.shields.io/crates/d/dioxus-dnd.svg)](https://crates.io/crates/dioxus-dnd)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE-MIT)
-[![Dioxus 0.8 alpha](https://img.shields.io/badge/dioxus-0.8.0--alpha.1-0E6B63)](https://dioxuslabs.com)
+[![Dioxus 0.8 alpha](https://img.shields.io/badge/dioxus-0.8.0--alpha.4-0E6B63)](https://dioxuslabs.com)
 [![MSRV 1.88](https://img.shields.io/badge/rustc-1.88%2B-orange.svg)](https://releases.rs/docs/1.88.0/)
 [![CI](https://github.com/kindintelligence/dioxus-dnd/actions/workflows/ci.yml/badge.svg)](https://github.com/kindintelligence/dioxus-dnd/actions/workflows/ci.yml)
 
@@ -50,11 +50,13 @@ cargo add dioxus-dnd --features web
 
 | dioxus-dnd | Dioxus | Rust |
 |---|---|---|
+| `5.0.0-alpha.1` | `=0.8.0-alpha.4` | 1.88+ |
 | `4.0` | `=0.8.0-alpha.1` | 1.88+ |
 | `2.1` - `3.x` | `0.7.x` | 1.85+ |
 
-Core has no renderer dependency. Enable `web` for native browser pointer capture and synchronous
-FLIP animations. See [Feature flags](#feature-flags).
+Core has no renderer dependency (pointer capture works natively via `MountedData`). Enable `web`
+for synchronous FLIP/settle measurements and Escape/blur pointer-drag cancel. See
+[Feature flags](#feature-flags).
 
 ## Quick start
 
@@ -176,14 +178,15 @@ Details and WCAG 2.2 compliance table:
 
 ## Multi-window desktop drags
 
-Enable `features = ["desktop"]`, create one `DndWorld<T>` with `use_dnd_world`, and wrap each
-window in `MultiWindowProvider<T>`. Payloads stay live Rust values across windows - no serialization
-required:
+Enable `features = ["desktop"]`, create one `DndWorld<T>` with `use_dnd_world`, render sibling
+windows declaratively with `dioxus_desktop::Window`, and wrap each window in
+`MultiWindowProvider<T>`. Payloads stay live Rust values across windows - no serialization required:
 
 ```rust,no_run
 #[cfg(feature = "desktop")]
 mod multi_window {
     use dioxus::prelude::*;
+    use dioxus_desktop::{Window, WindowBuilder, WindowConfig};
     use dioxus_dnd::prelude::*;
 
     #[derive(Clone, PartialEq)]
@@ -196,24 +199,27 @@ mod multi_window {
     }
 
     fn board_window() -> Element {
-        let world = use_dnd_world::<Card>();
-        let model = use_dnd_model(Model::new);
-        let tray_model = model.clone();
-        let open_tray = move |_| {
-            dioxus_desktop::window().new_window(
-                world.vdom(tray_window).with_root_context(tray_model.clone()),
-                Default::default(),
-            );
-        };
+        let _world = use_dnd_world::<Card>();
+        let _model = use_dnd_model(Model::new);
+        let mut show_tray = use_signal(|| false);
         rsx! {
             MultiWindowProvider::<Card> {
-                button { onclick: open_tray, "Open tray" }
+                button { onclick: move |_| show_tray.set(true), "Open tray" }
                 /* zones, overlay, live region */
+            }
+            if show_tray() {
+                Window {
+                    config: WindowConfig::new()
+                        .with_window(WindowBuilder::new().with_title("Tray")),
+                    onclose: move |_| show_tray.set(false),
+                    TrayWindow {}
+                }
             }
         }
     }
 
-    fn tray_window() -> Element {
+    #[component]
+    fn TrayWindow() -> Element {
         let _model = use_context::<Model>();
         rsx! {
             MultiWindowProvider::<Card> {
@@ -231,7 +237,7 @@ See [docs/concepts/multi-window.md](docs/concepts/multi-window.md) and
 
 | Feature | Default | What it enables |
 |---|---|---|
-| `web` | off | Native browser pointer capture (`web-sys`) and synchronous `FlipItem` / `SettleSlot` measurements. Recommended for web builds. |
+| `web` | off | Synchronous `FlipItem` / `SettleSlot` / grab-offset DOM measurements (`web-sys`), `TransitionEvent::property_name`, `Performance::now` clock, and window Escape/blur cancel hooks. Recommended for web builds (pointer capture works natively via `MountedData` without it). |
 | `serde` | off | Typed JSON `DataTransfer` interop across separate apps (`TypedDragSource`, `TypedDropZone`). |
 | `desktop` | off | `MultiWindowProvider`, window geometry feed, and cross-window pointer bridge (`dioxus-desktop`). |
 
@@ -239,8 +245,8 @@ See [docs/concepts/multi-window.md](docs/concepts/multi-window.md) and
 
 | Platform | Status |
 |---|---|
-| Web (`features = ["web"]`) | Full pointer capture, touch auto-sense, keyboard, synchronous FLIP & settle. |
-| Desktop single-window | Full pointer (via capture substitute), keyboard, and native file picker. |
+| Web (`features = ["web"]`) | Native pointer capture (`MountedData`), touch auto-sense, keyboard, synchronous FLIP & settle, Escape/blur cancel. |
+| Desktop single-window | Native pointer capture (`MountedData`, with capture-substitute fallback), keyboard, and native file picker. |
 | Desktop multi-window: Linux/X11 | Verified end-to-end (cross-window hover, ghost handoff, drops, dead-space release). |
 | Desktop multi-window: Linux/Wayland | Gracefully stays per-window (Wayland forbids global cursor coordinates). |
 | Desktop multi-window: Windows (WebView2) | Verified end-to-end (mouse, touch, modifiers, close-order churn). |

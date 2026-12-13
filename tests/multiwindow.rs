@@ -17,7 +17,7 @@
 
 use std::cell::RefCell;
 
-use dioxus::dioxus_core::NoOpMutations;
+use dioxus::core::NoOpMutations;
 use dioxus::prelude::*;
 use dioxus_dnd::core::ZoneLocation;
 use dioxus_dnd::prelude::*;

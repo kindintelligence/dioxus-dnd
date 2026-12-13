@@ -361,7 +361,8 @@ pub fn FlipItem(
             return;
         }
         let generation = *measurement_generation.read();
-        if let Some(m) = mounted.read().clone() {
+        let node = mounted.read().clone();
+        if let Some(m) = node {
             spawn(async move {
                 let _ = m.get_client_rect().await;
                 if measurement_generation

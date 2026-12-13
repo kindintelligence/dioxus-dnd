@@ -13,11 +13,11 @@ import sys
 import tomllib
 
 root, scratch = map(pathlib.Path, sys.argv[1:])
-revision = "f9519967a6fb3e85bf3c1a2e2bf816a85033f752"
+revision = "d1d883956cb9d762e1f14d1429b03e3ccb4234ac"
 packages = tomllib.loads((root / "Cargo.lock").read_text())["package"]
 # These packages come from the Dioxus workspace. Patch the whole family so
 # core/signals/HTML types cannot split between registry and git copies.
-names = sorted({p["name"] for p in packages if p["version"] == "0.8.0-alpha.1"})
+names = sorted({p["name"] for p in packages if p["version"] == "0.8.0-alpha.4"})
 manifest = f'''[package]
 name = "dioxus-dnd-git-compat"
 version = "0.0.0"
@@ -26,7 +26,7 @@ publish = false
 
 [dependencies]
 dioxus-dnd = {{ path = "{root}", features = ["web", "desktop", "serde"] }}
-dioxus = {{ version = "=0.8.0-alpha.1", default-features = false, features = ["minimal", "document", "mounted", "web", "router", "ssr"] }}
+dioxus = {{ version = "=0.8.0-alpha.4", default-features = false, features = ["minimal", "document", "mounted", "web", "router", "ssr"] }}
 
 [patch.crates-io]
 '''
@@ -67,12 +67,12 @@ import json
 import sys
 
 packages = json.load(open(sys.argv[1]))["packages"]
-family = [p for p in packages if p["version"] == "0.8.0-alpha.1"]
+family = [p for p in packages if p["version"] == "0.8.0-alpha.4"]
 assert any(p["name"] == "dioxus" for p in family)
 for package in family:
     source = package.get("source") or ""
-    assert source.startswith("git+https://github.com/DioxusLabs/dioxus?rev=f9519967"), package["name"]
-    assert source.endswith("#f9519967a6fb3e85bf3c1a2e2bf816a85033f752"), package["name"]
-assert not any(p["name"] == "dioxus" and p["version"] != "0.8.0-alpha.1" for p in packages)
-print("Verified one coherent Dioxus family at f9519967.")
+    assert source.startswith("git+https://github.com/DioxusLabs/dioxus?rev=d1d88395"), package["name"]
+    assert source.endswith("#d1d883956cb9d762e1f14d1429b03e3ccb4234ac"), package["name"]
+assert not any(p["name"] == "dioxus" and p["version"] != "0.8.0-alpha.4" for p in packages)
+print("Verified one coherent Dioxus family at d1d88395.")
 PY
