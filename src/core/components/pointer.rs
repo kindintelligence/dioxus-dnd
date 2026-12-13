@@ -66,7 +66,10 @@ pub(crate) fn DelayTimer(
         task.set(Some(handle));
     }));
     use_drop(move || {
-        let prev = task.try_write().while_alive().and_then(|mut slot| slot.take());
+        let prev = task
+            .try_write()
+            .while_alive()
+            .and_then(|mut slot| slot.take());
         if let Some(prev) = prev {
             prev.cancel();
         }

@@ -6,6 +6,7 @@ use futures_util::StreamExt;
 
 use crate::core::activation::{ActivationConstraint, DelayTolerance};
 use crate::core::monitor::CancelReason;
+use crate::core::platform::TryAccess;
 use crate::core::registry::UnmountedWarnContext;
 use crate::core::session::DragCompletion;
 use crate::core::state::{DndContext, DragStart};
@@ -14,7 +15,6 @@ use crate::core::types::{
     TouchSense,
 };
 use crate::core::world::{JoinedWindow, WindowRecord};
-use crate::core::platform::TryAccess;
 use crate::core::{
     platform, transition_with, GestureEffect, GestureEvent, GesturePhase, Promotion,
 };
@@ -132,7 +132,12 @@ fn handle_source_completion<T: DndPayload>(mut rt: DraggableRuntime<T>, result: 
     if let Some(mut w) = rt.cancel_watch.try_write().while_alive() {
         *w = None;
     }
-    if rt.hold_pid.try_peek().while_alive().is_some_and(|h| h.is_some()) {
+    if rt
+        .hold_pid
+        .try_peek()
+        .while_alive()
+        .is_some_and(|h| h.is_some())
+    {
         if let Some(mut h) = rt.hold_pid.try_write().while_alive() {
             *h = None;
         }

@@ -86,8 +86,7 @@ pub fn use_dnd_provider<T: Clone + 'static>() -> DndContext<T> {
     let membership = use_hook(move || {
         let host_window = super::platform::current_host_window_token();
         let ancestor = try_consume_context::<WorldMembership<T>>();
-        let has_same_window_ancestor =
-            ancestor.is_some_and(|a| a.is_same_window(host_window));
+        let has_same_window_ancestor = ancestor.is_some_and(|a| a.is_same_window(host_window));
         let ancestor_geometry = ancestor
             .filter(|a| !a.is_same_window(host_window))
             .and_then(|a| a.joined)

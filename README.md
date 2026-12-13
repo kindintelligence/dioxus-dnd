@@ -50,7 +50,8 @@ cargo add dioxus-dnd --features web
 
 | dioxus-dnd | Dioxus | Rust |
 |---|---|---|
-| `4.0` | `=0.8.0-alpha.4` | 1.88+ |
+| `5.0.0-alpha.1` | `=0.8.0-alpha.4` | 1.88+ |
+| `4.0` | `=0.8.0-alpha.1` | 1.88+ |
 | `2.1` - `3.x` | `0.7.x` | 1.85+ |
 
 Core has no renderer dependency (pointer capture works natively via `MountedData`). Enable `web`

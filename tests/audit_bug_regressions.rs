@@ -19,7 +19,12 @@ use dioxus_dnd::test::{drag_sim, rerender, DragSimProbe};
 
 // --- Minimal headless DOM event harness -----------------------------------
 
-type TrackedNode = (Option<ElementId>, Option<String>, Option<String>, Vec<usize>);
+type TrackedNode = (
+    Option<ElementId>,
+    Option<String>,
+    Option<String>,
+    Vec<usize>,
+);
 
 #[derive(Default)]
 struct ElementIdTracker {

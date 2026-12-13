@@ -550,13 +550,7 @@ impl DomSimulator {
     /// Mirrors `dioxus-interpreter-js`'s `setAttributeInner`: setting `style`
     /// without `AttributeValue::None` preserves any previously set inline CSS
     /// properties omitted from the new string.
-    fn apply_set_attribute(
-        &mut self,
-        key: NodeKey,
-        name: &str,
-        ns: Option<&str>,
-        value: &str,
-    ) {
+    fn apply_set_attribute(&mut self, key: NodeKey, name: &str, ns: Option<&str>, value: &str) {
         let SimNodeKind::Element { attrs, styles, .. } = &mut self.nodes[key].kind else {
             return;
         };
@@ -580,7 +574,10 @@ impl DomSimulator {
             attrs.insert((None, "style".to_string()), value.to_string());
             return;
         }
-        attrs.insert((ns.map(str::to_string), name.to_string()), value.to_string());
+        attrs.insert(
+            (ns.map(str::to_string), name.to_string()),
+            value.to_string(),
+        );
     }
 
     fn apply_remove_attribute(&mut self, key: NodeKey, name: &str, ns: Option<&str>) {
@@ -707,7 +704,10 @@ impl DomSimulator {
             let SimNodeKind::Element { tag, attrs, .. } = &self.nodes[key].kind else {
                 continue;
             };
-            if let Some(id_val) = attrs.get(&(None, "id".to_string())).filter(|v| !v.is_empty()) {
+            if let Some(id_val) = attrs
+                .get(&(None, "id".to_string()))
+                .filter(|v| !v.is_empty())
+            {
                 if !seen_ids.insert(id_val.clone()) {
                     violations.push(format!("duplicate HTML id={id_val:?} on <{tag}>"));
                 }

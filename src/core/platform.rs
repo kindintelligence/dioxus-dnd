@@ -43,7 +43,9 @@ impl<T> TryAccess<T> for Result<T, BorrowMutError> {
         match self {
             Ok(value) => Some(value),
             Err(BorrowMutError::Dropped(_)) => None,
-            Err(err @ (BorrowMutError::AlreadyBorrowed(_) | BorrowMutError::AlreadyBorrowedMut(_))) => {
+            Err(
+                err @ (BorrowMutError::AlreadyBorrowed(_) | BorrowMutError::AlreadyBorrowedMut(_)),
+            ) => {
                 let at = std::panic::Location::caller();
                 tracing::warn!(target: "dioxus_dnd::signal", %at, "unexpected concurrent signal write: {err}");
                 debug_assert!(false, "unexpected concurrent signal write: {err}");
@@ -498,8 +500,8 @@ mod tests {
 
     #[test]
     fn pointer_capture_handles_sync_async_aba_err_and_pending_release() {
-        use std::cell::{Cell, RefCell};
         use dioxus::html::{MountedError, MountedResult, RenderedElementBacking};
+        use std::cell::{Cell, RefCell};
 
         #[derive(Default)]
         struct DeferredSlot {
@@ -703,13 +705,21 @@ mod tests {
         dom.process_events();
         *backing.next_capture.borrow_mut() = Some(press2_fut.clone());
         dom.in_scope(ScopeId::APP, || {
-            cap.acquire(&async_node, PointerId(1), || true, || panic!("press2 failed"));
+            cap.acquire(
+                &async_node,
+                PointerId(1),
+                || true,
+                || panic!("press2 failed"),
+            );
         });
         dom.process_events();
         // Press 1's stale future fails -> must NOT fire Press 1's on_failed against Press 2.
         press1_fut.resolve(Err(MountedError::NotSupported));
         dom.process_events();
-        assert!(!press1_failed.get(), "cancelled press 1 must not run on_failed");
+        assert!(
+            !press1_failed.get(),
+            "cancelled press 1 must not run on_failed"
+        );
         assert!(!dom.in_runtime(|| cap.is_captured_peek()));
         press2_fut.resolve(Ok(()));
         dom.process_events();
@@ -726,7 +736,10 @@ mod tests {
         dom.process_events();
         active_err.resolve(Err(MountedError::NotSupported));
         dom.process_events();
-        assert!(active_failed.get(), "active async Err must invoke on_failed");
+        assert!(
+            active_failed.get(),
+            "active async Err must invoke on_failed"
+        );
 
         let inactive_err = DeferredFuture::new();
         let inactive_failed = Rc::new(Cell::new(false));

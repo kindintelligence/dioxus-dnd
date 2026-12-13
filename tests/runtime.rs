@@ -4499,7 +4499,9 @@ struct DeferredScrollRead(std::rc::Rc<RefCell<DeferredScrollSlot>>);
 
 impl DeferredScrollRead {
     fn new() -> Self {
-        Self(std::rc::Rc::new(RefCell::new(DeferredScrollSlot::default())))
+        Self(std::rc::Rc::new(
+            RefCell::new(DeferredScrollSlot::default()),
+        ))
     }
 
     fn resolve(&self, pt: Point) {
@@ -4841,9 +4843,7 @@ impl dioxus::html::HtmlEventConverter for TestHtmlEventConverter {
         &self,
         event: &dioxus::html::PlatformEventData,
     ) -> dioxus::html::ScrollData {
-        let data = *event
-            .downcast::<TestScroll>()
-            .expect("TestScroll payload");
+        let data = *event.downcast::<TestScroll>().expect("TestScroll payload");
         dioxus::html::ScrollData::new(data)
     }
     fn convert_selection_data(
@@ -5020,9 +5020,11 @@ fn dispatch_click(dom: &mut VirtualDom, target: ElementId, modifiers: Modifiers)
 
 fn dispatch_scroll(dom: &mut VirtualDom, target: ElementId, left: f64, top: f64) {
     init_test_event_converter();
-    let payload: std::rc::Rc<dyn std::any::Any> = std::rc::Rc::new(
-        dioxus::html::PlatformEventData::new(Box::new(TestScroll { left, top })),
-    );
+    let payload: std::rc::Rc<dyn std::any::Any> =
+        std::rc::Rc::new(dioxus::html::PlatformEventData::new(Box::new(TestScroll {
+            left,
+            top,
+        })));
     let event = Event::new(payload, false);
     dom.runtime().handle_event("scroll", event, target);
     dom.process_events();
@@ -6871,7 +6873,8 @@ fn auto_scroll_native_onscroll_reports_offset_and_deduplicates() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn auto_scroll_live_onscroll_cancels_stale_mount_probe_clears_blocked_and_stops_external_to_active() {
+async fn auto_scroll_live_onscroll_cancels_stale_mount_probe_clears_blocked_and_stops_external_to_active(
+) {
     let scrolled = std::rc::Rc::new(RefCell::new(Vec::<Point>::new()));
     let trigger = std::rc::Rc::new(Cell::new(AutoScrollTrigger::Auto));
 

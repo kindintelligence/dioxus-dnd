@@ -447,7 +447,10 @@ fn ScrollClock(
         task.set(Some(handle));
     });
     use_drop(move || {
-        let prev = task.try_write().while_alive().and_then(|mut slot| slot.take());
+        let prev = task
+            .try_write()
+            .while_alive()
+            .and_then(|mut slot| slot.take());
         if let Some(prev) = prev {
             prev.cancel();
         }
@@ -507,8 +510,9 @@ pub fn AutoScroll(
     let mut native_drag_depth = use_signal(|| 0u32);
     let scroll_id =
         use_hook(|| ScrollContainerId(NEXT_SCROLL_CONTAINER.fetch_add(1, Ordering::Relaxed)));
-    let coordinator =
-        use_hook(|| try_consume_context::<ScrollCoordinator>().unwrap_or_else(ScrollCoordinator::new));
+    let coordinator = use_hook(|| {
+        try_consume_context::<ScrollCoordinator>().unwrap_or_else(ScrollCoordinator::new)
+    });
     use_context_provider(|| coordinator);
     use_drop(move || {
         let mut coordinator = coordinator;
@@ -966,10 +970,11 @@ mod tests {
             let latest_pointer = use_signal(|| Some(Point::new(5.0, 5.0)));
             *props.token_handle.borrow_mut() = Some(active_clock);
             let ticks = props.ticks.clone();
-            let on_tick = use_callback(move |(_pt, elapsed, _tok): (Point, Duration, ClockToken)| {
-                assert_eq!(elapsed, SCROLL_TICK);
-                ticks.set(ticks.get() + 1);
-            });
+            let on_tick =
+                use_callback(move |(_pt, elapsed, _tok): (Point, Duration, ClockToken)| {
+                    assert_eq!(elapsed, SCROLL_TICK);
+                    ticks.set(ticks.get() + 1);
+                });
             rsx! {
                 ScrollClock { active_clock, latest_pointer, on_tick }
             }

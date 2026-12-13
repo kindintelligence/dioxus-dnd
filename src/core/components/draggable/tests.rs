@@ -1,4 +1,3 @@
-
 use crate::core::types::{Direction, Rect};
 
 use super::keyboard::{keyboard_drop_points, nav_key, NavKey};
@@ -424,7 +423,12 @@ fn tr_draggable_uses_td_capture_shield_and_headless_pointer_drag_delivers_drop()
             let split = self.stack.len() - m;
             self.stack.truncate(split);
         }
-        fn set_attribute(&mut self, name: &str, _: Option<&str>, value: BorrowedAttributeValue<'_>) {
+        fn set_attribute(
+            &mut self,
+            name: &str,
+            _: Option<&str>,
+            value: BorrowedAttributeValue<'_>,
+        ) {
             if name == "id" {
                 if let BorrowedAttributeValue::Text(text) = value {
                     let top = *self.stack.last().unwrap();
@@ -825,7 +829,12 @@ fn merge_with_drop_zone_chains_onmounted_and_composes_sorted_tr_attrs() {
             let split = self.stack.len() - m;
             self.stack.truncate(split);
         }
-        fn set_attribute(&mut self, name: &str, _: Option<&str>, value: BorrowedAttributeValue<'_>) {
+        fn set_attribute(
+            &mut self,
+            name: &str,
+            _: Option<&str>,
+            value: BorrowedAttributeValue<'_>,
+        ) {
             if name == "id" {
                 if let BorrowedAttributeValue::Text(text) = value {
                     let top = *self.stack.last().unwrap();
