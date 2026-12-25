@@ -57,14 +57,14 @@ serde = { version = "1", optional = true }
 serde_json = { version = "1", optional = true }
 # `web` feature only. Cargo unifies every 0.3 requirement to a single web-sys,
 # which `MountedData::downcast::<web_sys::Element>()` needs (it matches only
-# when the type is identical); 0.3.98 is the floor dioxus-web pulls. Not an
+# when the type is identical); 0.3.104 is the floor dioxus-web pulls. Not an
 # exact pin, so apps on a newer web-sys still build. `Element` brings scroll
 # offsets; `DomRect` and `Node` enable synchronous parent-relative FLIP
 # measurements and exact grab offsets; `Location` supplies the missing
 # dioxus-web document/history feature; `Performance` times auto-scroll;
 # `Window`, `EventTarget`, `Event` and `KeyboardEvent` let a pointer drag hear
 # Escape, the window losing focus and any scroll (`platform::watch_window`).
-web-sys = { version = "0.3.98", optional = true, features = ["DomRect", "Element", "Event", "EventTarget", "KeyboardEvent", "Location", "Node", "Performance", "TransitionEvent", "Window"] }
+web-sys = { version = "0.3.104", optional = true, features = ["DomRect", "Element", "Event", "EventTarget", "KeyboardEvent", "Location", "Node", "Performance", "TransitionEvent", "Window"] }
 # `web` feature only, and already in the graph through web-sys: a window
 # listener needs a JS closure (`Closure`), which Dioxus 0.8 has no API for.
 # Elements are still reached through Dioxus' downcast, not JsCast.
