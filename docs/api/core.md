@@ -212,7 +212,8 @@ fn App() -> Element {
   `DndWorld::drop_at_global`, and `DragSim::release`) re-measures the receiving window's zones,
   then takes an exact hit on those fresh rects (detector at `max_distance` 0), and only then the
   best acceptable zone within `recovery_radius`. Choosing the target runs each zone's `accepts`
-  at most once; delivery then re-checks the receiving zone once more. Where rects can only be read asynchronously (desktop), the drop lands once they are.
+  at most once; delivery then re-checks the receiving zone once more. Where rects can only be read
+  asynchronously (desktop), the drop lands once they are.
 
 ## Lifecycle monitoring
 

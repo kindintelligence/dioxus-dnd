@@ -16,8 +16,8 @@ and [examples/desktop-multiwindow/](../../examples/desktop-multiwindow/) (board 
   directly.
 - `use_dnd_world::<T>()` creates and provides the world once; declarative `dioxus::desktop::Window`
   children inherit it automatically from context, and `world.vdom(root)` remains available to
-  pre-seed separate `VirtualDom`s while keeping normal `.with_root_context(...)` chaining. The world lives
-  while its creator or any of those windows does.
+  pre-seed separate `VirtualDom`s while keeping normal `.with_root_context(...)` chaining. The
+  world lives while its creator or any of those windows does.
 - A release picks its zone the same way on every platform: the receiving window's zones are
   re-measured, then an exact hit wins, then the nearest acceptable zone within the recovery
   radius, whether the webview or the host bridge saw the release.
