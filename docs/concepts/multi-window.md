@@ -10,17 +10,21 @@ and [examples/desktop-multiwindow/](../../examples/desktop-multiwindow/) (board 
 
 ## The mental model
 
-- `DndWorld<T>` shares drag state across multiple desktop `VirtualDom`s on the main thread via
-  Dioxus's thread-local signal storage, so a write in window A re-renders window B directly.
-- `use_dnd_world::<T>()` creates and provides the world once; `world.vdom(root)` pre-seeds sibling
-  windows while keeping normal `.with_root_context(...)` chaining. The world lives while its
-  creator or any of those windows does.
+- `DndWorld<T>` shares drag state across desktop windows on the main thread via Dioxus's
+  thread-local signal storage, whether windows are declarative `dioxus::desktop::Window` children
+  in one `VirtualDom` or separate `VirtualDom`s, so a write in window A re-renders window B
+  directly.
+- `use_dnd_world::<T>()` creates and provides the world once; declarative `dioxus::desktop::Window`
+  children inherit it automatically from context, and `world.vdom(root)` remains available to
+  pre-seed separate `VirtualDom`s while keeping normal `.with_root_context(...)` chaining. The world lives
+  while its creator or any of those windows does.
 - A release picks its zone the same way on every platform: the receiving window's zones are
   re-measured, then an exact hit wins, then the nearest acceptable zone within the recovery
   radius, whether the webview or the host bridge saw the release.
 - `MultiWindowProvider<T>` (behind the `desktop` feature) wires geometry above `DndProvider<T>` and
   mounts `DragBridge::<T>` inside it, warning once if no world is in context or if nested under a
-  same-type provider.
+  same-type provider in the same OS window (providers inside child `Window` portals join
+  automatically).
 - Zones keep client CSS pixels (`Point`); `WindowGeometry` converts to global desktop coordinates
   (`GlobalPoint`: physical px on Windows/X11, AppKit logical points on macOS) at the world boundary
   only.
@@ -28,28 +32,31 @@ and [examples/desktop-multiwindow/](../../examples/desktop-multiwindow/) (board 
 ## Worked example
 
 ```rust,ignore
-use dioxus::desktop::{window, Config, WindowBuilder};
+use dioxus::desktop::{Window, WindowBuilder, WindowConfig};
 use dioxus::prelude::*;
 use dioxus_dnd::prelude::*;
 
 fn board_window() -> Element {
-    let (world, model) = use_dnd_world_with::<Card, _>(Model::new);
-    let tray_model = model.clone();
-    let open_tray = move |_| {
-        window().new_window(
-            world.vdom(tray_window).with_root_context(tray_model.clone()),
-            Config::new().with_window(WindowBuilder::new().with_title("Tray")),
-        );
-    };
+    let (_world, _model) = use_dnd_world_with::<Card, _>(Model::new);
+    let mut tray_open = use_signal(|| false);
     rsx! {
         MultiWindowProvider::<Card> {
-            button { onclick: open_tray, "Open tray" }
+            button { onclick: move |_| tray_open.set(true), "Open tray" }
             // ... zones, DragOverlay, LiveRegion ...
+        }
+        if tray_open() {
+            Window {
+                config: WindowConfig::new()
+                    .with_window(WindowBuilder::new().with_title("Tray")),
+                onclose: move |_| tray_open.set(false),
+                TrayWindow {}
+            }
         }
     }
 }
 
-fn tray_window() -> Element {
+#[component]
+fn TrayWindow() -> Element {
     let _model = use_context::<Model>();
     rsx! { MultiWindowProvider::<Card> { /* this window's zones */ } }
 }

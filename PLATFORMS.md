@@ -58,9 +58,9 @@ Multi-DPI monitors remain unexercised (single-monitor rig); the earlier
 ### How the bridge works there
 
 WebView2 keeps streaming mouse events to the origin webview outside its
-viewport, yet they target `<html>` (nothing retargets without pointer
-capture) so no component hears them, and tao never sees
-`CursorMoved`/`MouseInput` because the WebView2 child HWND consumes them.
+viewport, yet without active pointer capture they target `<html>` so no
+component hears them, and tao never sees `CursorMoved`/`MouseInput`
+because the WebView2 child HWND consumes them.
 The sealed library bridge uses raw input:
 `DeviceEvent::Button`/`MouseMotion`/`Key` (the keyboard leg feeds live
 modifiers - tao's `ModifiersChanged` never fires because the WebView2 child

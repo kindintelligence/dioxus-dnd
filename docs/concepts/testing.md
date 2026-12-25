@@ -64,7 +64,7 @@ assert_eq!(sim.release(dom.vdom()), Some(FINISHED)); // runs on_drop; None if ca
   state and render wiring rather than internal pointer gestures or live-preview mechanics.
 - **Inspecting state & markup:** Query `over`, `dragging`, `payload`, `announcement`, and
   `completions` directly, or call `rerender(&mut dom)` then assert on `dioxus_ssr::render(&dom)`
-  (add `dioxus-ssr = "=0.8.0-alpha.1"` as a dev-dependency).
+  (add `dioxus-ssr = "=0.8.0-alpha.4"` as a dev-dependency).
 - **Cross-window tests:** Build each window's `VirtualDom` with `world.vdom(root)` (keeps the world
   alive while those windows do), feed window geometry, and register foreign rects with
   `sim.place_in(&dom, window_key, zone, rect)` (see `tests/it/multiwindow.rs`).

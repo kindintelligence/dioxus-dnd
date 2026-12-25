@@ -181,7 +181,7 @@ test("TreeNodeTarget spring-expands collapsed folder, projects X-outdent depth, 
   const folderBox = await folder.boundingBox();
   await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
   await page.mouse.down();
-  // Hover Into band (center) of collapsed folder to fire CSS animationend spring-expand.
+  // Hover Into band (center) of collapsed folder to fire spring-expand delay timer.
   await page.mouse.move(
     folderBox.x + folderBox.width / 2,
     folderBox.y + folderBox.height / 2,

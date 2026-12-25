@@ -26,7 +26,7 @@ fn ScrollableList() -> Element {
 ## `AutoScroll`
 
 Renders a wrapper element (defaults to `div`; customize via `as_tag: ElementTag`) and forwards
-arbitrary attributes (`class`, `style`, `id`, ...), except component-owned mounted, wheel, drag,
+arbitrary attributes (`class`, `style`, `id`, ...), except component-owned mounted, scroll, drag,
 and pointer listeners. Provide your own `overflow` CSS (and optionally
 `overscroll-behavior: contain` to stop wheel/touch chaining; edge-scrolling itself clamps and never
 chains).
@@ -37,7 +37,7 @@ chains).
 | `speed` | `ScrollSpeed` | `ScrollSpeed::PxPerSecond(900.0)` | Maximum scroll velocity (`ScrollSpeed::px_per_second(f64)`). |
 | `axis` | `ScrollAxis` | `Y` | Axes to scroll (`Y`, `X`, or `Both`). |
 | `trigger` | `AutoScrollTrigger` | `Auto` | Controls edge-scroll activation: `Auto` (contact heuristic), `Disabled`, `Active` (any pointer move), or `External(Point)` (host-supplied client coordinates). |
-| `on_scroll` | `Option<EventHandler<Point>>` | `None` | Fired with changed scroll offset after rect refresh (on mount, auto-scroll, wheel/trackpad, or pointer move). Drives virtualized lists via `offset.y`. |
+| `on_scroll` | `Option<EventHandler<Point>>` | `None` | Fired with changed scroll offset after rect refresh (on mount, auto-scroll, or native `scroll` events). Drives virtualized lists via `offset.y`. |
 | `as_tag` | `ElementTag` | `Div` | Semantic HTML element rendered for the scroll container (e.g. `ElementTag::Section`, `ElementTag::Ul`). |
 
 Behavior notes:
@@ -54,11 +54,10 @@ Behavior notes:
   gesture ends.
 - **Rect refresh:** Joins the enclosing `DndProvider`'s rect-refresh channel or anchors its own,
   calling `refresh_all()` after every scroll (idle participants ignore the ping).
-- **Scroll observation:** Wheel events (even under pointer capture) and every `pointermove` (hover
-  or contact) sample offsets through `MountedData`, coalescing to one in-flight read and re-arming
-  once so bursts settle accurately. Initial offset is reported at mount. Programmatic scrolls with
-  no accompanying wheel/pointer event are not observed automatically (update own state or use
-  `onvisible` sentinels).
+- **Scroll observation:** Listens directly to native `onscroll` (`ScrollEvent` / `ScrollData`) so
+  wheel, trackpad, scrollbar drag, touch, keyboard, and programmatic scrolls report offsets
+  synchronously with zero IPC polling, deduplicating unchanged offsets. Any restored initial offset
+  is read once on mount.
 
 ## `ScrollAxis`, `AutoScrollTrigger`, and `ScrollSpeed`
 

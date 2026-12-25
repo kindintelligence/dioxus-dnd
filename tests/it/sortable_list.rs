@@ -2,6 +2,7 @@
 //! through real events, and rows changing mid-drag.
 
 use std::cell::{Cell, RefCell};
+use std::time::Duration;
 
 use dioxus::core::ElementId;
 use dioxus::prelude::*;
@@ -261,19 +262,9 @@ impl ReorderHarness {
         );
     }
 
-    /// Let every pending touch hold timer run out (the 250ms long-press).
-    fn hold_elapses(&mut self) {
-        let timers: Vec<ElementId> = self
-            .ids
-            .listeners
-            .iter()
-            .filter(|(name, _)| *name == "animationend")
-            .map(|(_, id)| *id)
-            .collect();
-        for timer in timers {
-            dispatch_animationend(&mut self.dom, timer, 0.25);
-        }
-        flush_dom(&mut self.dom, &mut self.ids);
+    /// Outlast the 250ms touch hold.
+    async fn hold_elapses(&mut self) {
+        advance(&mut self.dom, &mut self.ids, Duration::from_millis(250)).await;
     }
 
     /// Focus the item that was at `index` when the harness mounted.
@@ -297,14 +288,14 @@ impl ReorderHarness {
     }
 }
 
-#[test]
-fn sortable_list_keeps_a_mouse_drag_when_a_finger_touches_another_row() {
+#[tokio::test(start_paused = true)]
+async fn sortable_list_keeps_a_mouse_drag_when_a_finger_touches_another_row() {
     let fx = ReorderFixture::new(&["a", "b", "c"]);
     let mut list = ReorderHarness::list(&fx);
     list.press_item(0, TestPointer::down(1, Point::new(50.0, 20.0)));
     list.move_to(50.0, 110.0);
     list.press_item(1, TestPointer::touch_down(7, Point::new(50.0, 60.0)));
-    list.hold_elapses();
+    list.hold_elapses().await;
     list.move_to(50.0, 112.0);
     list.release_at(50.0, 112.0);
     assert_eq!(
@@ -509,11 +500,11 @@ fn sortable_list_reorders_from_the_keyboard_and_announces_each_step() {
         "pickup is announced: {:?}",
         list.announcement()
     );
-    list.key_on(0, Key::ArrowDown);
+    list.key_on(0, Key::Named(NamedKey::ArrowDown));
     assert_eq!(list.announcement(), "Over item 2.");
-    list.key_on(0, Key::ArrowDown);
+    list.key_on(0, Key::Named(NamedKey::ArrowDown));
     assert_eq!(list.announcement(), "Over item 3.");
-    list.key_on(0, Key::Enter);
+    list.key_on(0, Key::Named(NamedKey::Enter));
     assert_eq!(
         fx.items(),
         ["b", "c", "a"],
@@ -533,11 +524,11 @@ fn sortable_grid_reorders_from_the_keyboard_in_insert_and_swap_modes() {
         "insert pickup: {:?}",
         insert_grid.announcement()
     );
-    insert_grid.key_on(0, Key::ArrowRight);
+    insert_grid.key_on(0, Key::Named(NamedKey::ArrowRight));
     assert_eq!(insert_grid.announcement(), "Over item 2.");
-    insert_grid.key_on(0, Key::ArrowRight);
+    insert_grid.key_on(0, Key::Named(NamedKey::ArrowRight));
     assert_eq!(insert_grid.announcement(), "Over item 3.");
-    insert_grid.key_on(0, Key::Enter);
+    insert_grid.key_on(0, Key::Named(NamedKey::Enter));
     assert_eq!(insert_fx.items(), ["b", "c", "a"]);
     assert_eq!(insert_grid.announcement(), "Dropped in item 3.");
 
@@ -550,11 +541,11 @@ fn sortable_grid_reorders_from_the_keyboard_in_insert_and_swap_modes() {
         "swap pickup: {:?}",
         swap_grid.announcement()
     );
-    swap_grid.key_on(0, Key::ArrowRight);
+    swap_grid.key_on(0, Key::Named(NamedKey::ArrowRight));
     assert_eq!(swap_grid.announcement(), "Over item 2.");
-    swap_grid.key_on(0, Key::ArrowRight);
+    swap_grid.key_on(0, Key::Named(NamedKey::ArrowRight));
     assert_eq!(swap_grid.announcement(), "Over item 3.");
-    swap_grid.key_on(0, Key::Enter);
+    swap_grid.key_on(0, Key::Named(NamedKey::Enter));
     assert_eq!(swap_fx.items(), ["c", "b", "a"]);
     assert_eq!(swap_grid.announcement(), "Dropped in item 3.");
 }
@@ -569,9 +560,9 @@ fn sortable_list_keyboard_drop_focuses_the_moved_row() {
         let mut list = ReorderHarness::list(&fx);
         list.focus_item(0);
         list.key_on(0, Key::Character(" ".into()));
-        list.key_on(0, Key::ArrowDown);
-        list.key_on(0, Key::ArrowDown);
-        list.key_on(0, Key::Enter);
+        list.key_on(0, Key::Named(NamedKey::ArrowDown));
+        list.key_on(0, Key::Named(NamedKey::ArrowDown));
+        list.key_on(0, Key::Named(NamedKey::Enter));
         list.rerender();
         assert_eq!(fx.items(), ["b", "c", "a"]);
         assert_eq!(list.focused(), [element], "keyed: {}", fx.keyed);
@@ -598,11 +589,11 @@ fn sortable_list_keyboard_escape_puts_the_row_back() {
     let fx = ReorderFixture::new(&["a", "b", "c"]);
     let mut list = ReorderHarness::list(&fx);
     list.focus_item(2);
-    list.key_on(2, Key::Enter);
-    list.key_on(2, Key::ArrowDown);
-    list.key_on(2, Key::Escape);
+    list.key_on(2, Key::Named(NamedKey::Enter));
+    list.key_on(2, Key::Named(NamedKey::ArrowDown));
+    list.key_on(2, Key::Named(NamedKey::Escape));
     assert_eq!(list.announcement(), "Drag cancelled.");
-    list.key_on(2, Key::Enter);
+    list.key_on(2, Key::Named(NamedKey::Enter));
     assert!(
         list.announcement().starts_with("Picked up"),
         "Enter after a cancel picks up again rather than dropping"
@@ -963,7 +954,7 @@ fn sortable_list_a_grip_pressed_mid_drag_does_not_arm_its_row() {
     let mut ids = ElementIdTracker::default();
     dom.rebuild(&mut ids);
     // Rows listen for moves; grips only for presses.
-    let listens = |name: &str, id: ElementId| ids.listeners.contains(&(name, id));
+    let listens = |name: &str, id: ElementId| ids.listeners.contains(&(name.to_string(), id));
     let pressable: Vec<ElementId> = ids
         .listeners
         .iter()
@@ -1007,7 +998,7 @@ fn sortable_list_a_grip_pressed_mid_drag_does_not_arm_its_row() {
         "pointerup",
         TestPointer::up(1, Point::new(10.0, 60.0)),
     );
-    dispatch_key(&mut dom, grips[0], Key::Escape);
+    dispatch_key(&mut dom, grips[0], Key::Named(NamedKey::Escape));
     flush_dom(&mut dom, &mut ids);
 
     dispatch_pointer(

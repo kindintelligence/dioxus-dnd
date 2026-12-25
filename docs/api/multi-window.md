@@ -15,6 +15,7 @@ Concept guide: [docs/concepts/multi-window.md](../concepts/multi-window.md). Pla
 
 ```rust,no_run
 use dioxus::prelude::*;
+use dioxus_desktop::{Window, WindowBuilder, WindowConfig};
 use dioxus_dnd::prelude::*;
 
 #[derive(Clone, PartialEq)]
@@ -27,15 +28,25 @@ impl Model {
 }
 
 fn board_window() -> Element {
-    let (world, model) = use_dnd_world_with::<Card, _>(Model::new);
-    let open = move |_| {
-        let dom = world.vdom(popup).with_root_context(model.clone());
-        dioxus_desktop::window().new_window(dom, Default::default());
-    };
-    rsx! { MultiWindowProvider::<Card> { button { onclick: open, "Open" } } }
+    let (_world, _model) = use_dnd_world_with::<Card, _>(Model::new);
+    let mut show_popup = use_signal(|| false);
+    rsx! {
+        MultiWindowProvider::<Card> {
+            button { onclick: move |_| show_popup.set(true), "Open" }
+            if show_popup() {
+                Window {
+                    config: WindowConfig::new()
+                        .with_window(WindowBuilder::new().with_title("Popup")),
+                    onclose: move |_| show_popup.set(false),
+                    Popup {}
+                }
+            }
+        }
+    }
 }
 
-fn popup() -> Element {
+#[component]
+fn Popup() -> Element {
     let _model = use_context::<Model>();
     rsx! { MultiWindowProvider::<Card> { div { "Popup" } } }
 }
@@ -46,7 +57,8 @@ fn popup() -> Element {
 One-per-window desktop provider: runs `use_window_geometry_feed` above `DndProvider<T>`, forwards
 `dir`, `release`, and `on_event`, and mounts `DragBridge<T>` inside. Emits one `tracing::warn!` if
 no `DndWorld<T>` is in context (falls back to isolated state) or if nested under an existing
-`DndProvider<T>` (only the outermost same-type provider joins).
+`DndProvider<T>` in the same OS window (a child `dioxus::desktop::Window` portal rendered under
+another window's provider still joins `DndWorld<T>` automatically).
 
 | Prop | Type | Default | Purpose |
 |---|---|---|---|
@@ -120,8 +132,9 @@ degrade to single-window.
 A world lives while the component that created it (`use_dnd_world`) is mounted, or while any
 window is joined to it or was built with `vdom`, so any window close order is safe: closing a
 window prunes it, aborts any drag originating there, and clears hover if it was hovered. When the
-last of those goes, the world's state is freed. Only a window's outermost `DndProvider<T>`
-auto-joins; nested providers shadow normally.
+last of those goes, the world's state is freed. Declarative `dioxus::desktop::Window` children
+inherit `DndWorld<T>` and join as distinct OS windows; nested same-type providers within one OS
+window shadow normally.
 
 The world keeps no drag phase of its own: whether its drag is dragging or settling is read from
 its `DndContext`, joined with the window the drag started from. A drag ended through the context
@@ -132,7 +145,7 @@ Construction, lookup, and geometry:
 | Method | Behavior |
 |---|---|
 | `new()` / `Default` | Creates a world (inside a Dioxus app) that lives while the owner current at the call (normally the calling component) does, or any joined/`vdom` window. Prefer `use_dnd_world`. |
-| `vdom(root: fn() -> Element) -> VirtualDom` | Creates a sibling VDOM with this world in root context, keeping the world alive until that VDOM drops; chain `with_root_context(model)` after. |
+| `vdom(root: fn() -> Element) -> VirtualDom` | Creates a separate `VirtualDom` with this world in root context (for custom hosts or headless tests; declarative `Window` children inherit the world), keeping the world alive until that VDOM drops; chain `with_root_context(model)` after. |
 | `context() -> DndContext<T>` | Shared context re-provided by every joined provider. |
 | `record(key) -> Option<WindowRecord<T>>` | Non-subscribing lookup of a joined window. |
 | `joined(key) -> Option<JoinedWindow<T>>` | Non-subscribing lookup returning the `JoinedWindow` handle for a joined window. |
@@ -170,15 +183,15 @@ Drag metadata, settle routing, and bridging kill switch:
 ## `use_dnd_world`, `use_dnd_world_with`, and `DndScope`
 
 - `use_dnd_world<T: Clone + 'static>() -> DndWorld<T>`: creates a world and provides it in
-  context. Call once in any window; spawn siblings with `world.vdom(root)`. It lives while the
-  calling component is mounted or any joined/`vdom` window is open, then is freed; a remount
-  creates a fresh world.
+  context. Call once in the root window; declarative `dioxus::desktop::Window` children inherit it
+  (`world.vdom(root)` remains for separate `VirtualDom`s). It lives while the calling component is
+  mounted or any joined/`vdom` window is open, then is freed; a remount creates a fresh world.
 - `use_dnd_world_with<T, M: Clone + 'static>(init: impl FnOnce() -> M) -> (DndWorld<T>, M)`:
   creates a world as `use_dnd_world` does and runs `init` once inside its storage, providing both
   in context. The model (its `Signal`s and `Store`s, and signals copied out of it) lives exactly as
-  long as the world: seed `M` into spawned windows after `world.vdom(root)` and any close order is
-  safe. Allocate owner-backed values synchronously inside `init`. State for one component needs no
-  world: use Dioxus's `use_context_provider`.
+  long as the world, so any close order is safe. Declarative `Window` children inherit `M`; seed it
+  into separate `VirtualDom`s after `world.vdom(root)`. Allocate owner-backed values synchronously
+  inside `init`. State for one component needs no world: use Dioxus's `use_context_provider`.
 - `DndScope`: cloneable `Rc`-shared reclaimable owner pair (`DndScope::new()` / `Default`,
   `scope.with(|| ...)` inside a Dioxus runtime) for dynamic per-window state. Remove shared handles
   from the app model and ensure all read/write guards have dropped before dropping the last clone

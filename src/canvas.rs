@@ -469,7 +469,7 @@ mod tests {
         dom.mark_dirty(ScopeId::APP);
         for _ in 0..3 {
             dom.process_events();
-            dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+            dom.render_immediate(&mut dioxus::core::NoOpMutations);
         }
 
         let reg = REG.with_borrow(|slot| slot.expect("registry mounted"));
@@ -549,7 +549,7 @@ mod tests {
         dom.in_runtime(|| {
             ctx.start(DragStart::new(1, Point::default()).with_mode(DragMode::default()));
         });
-        dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
         assert_eq!(
             calls.get(),
             0,

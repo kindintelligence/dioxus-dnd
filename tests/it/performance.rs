@@ -939,32 +939,35 @@ struct CountingMutations {
 }
 
 impl dioxus::core::WriteMutations for CountingMutations {
-    fn append_children(&mut self, _id: ElementId, _m: usize) {}
-    fn assign_node_id(&mut self, _path: &'static [u8], _id: ElementId) {}
-    fn create_placeholder(&mut self, _id: ElementId) {}
-    fn create_text_node(&mut self, _value: &str, _id: ElementId) {}
-    fn load_template(&mut self, _template: dioxus::core::Template, _index: usize, _id: ElementId) {}
-    fn replace_node_with(&mut self, _id: ElementId, _m: usize) {}
-    fn replace_placeholder_with_nodes(&mut self, _path: &'static [u8], _m: usize) {}
-    fn insert_nodes_after(&mut self, _id: ElementId, _m: usize) {}
-    fn insert_nodes_before(&mut self, _id: ElementId, _m: usize) {}
+    fn can_cache_template_roots(&mut self) -> bool {
+        false
+    }
+    fn push_id(&mut self, _id: ElementId) {}
+    fn child(&mut self, _index: usize) {}
+    fn pop(&mut self) {}
+    fn create_element(&mut self, _tag: &str, _ns: Option<&str>) {}
+    fn create_text(&mut self, _value: &str) {}
+    fn clone(&mut self) {}
+    fn append_children(&mut self, _m: usize) {}
+    fn replace_with(&mut self, _m: usize) {}
+    fn insert_after(&mut self, _m: usize) {}
+    fn insert_before(&mut self, _m: usize) {}
     fn set_attribute(
         &mut self,
-        name: &'static str,
-        _ns: Option<&'static str>,
-        _value: &dioxus::core::AttributeValue,
-        _id: ElementId,
+        name: &str,
+        _ns: Option<&str>,
+        _value: dioxus::core::BorrowedAttributeValue<'_>,
     ) {
         self.total_set_attributes += 1;
         if name == "style" {
             self.style_sets += 1;
         }
     }
-    fn set_node_text(&mut self, _value: &str, _id: ElementId) {}
-    fn create_event_listener(&mut self, _name: &'static str, _id: ElementId) {}
-    fn remove_event_listener(&mut self, _name: &'static str, _id: ElementId) {}
-    fn remove_node(&mut self, _id: ElementId) {}
-    fn push_root(&mut self, _id: ElementId) {}
+    fn set_text(&mut self, _value: &str) {}
+    fn add_event_listener(&mut self, _name: &str) {}
+    fn remove_event_listener(&mut self, _name: &str) {}
+    fn remove(&mut self) {}
+    fn set_id(&mut self, _id: ElementId) {}
 }
 
 #[test]

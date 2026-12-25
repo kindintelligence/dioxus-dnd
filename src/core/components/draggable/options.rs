@@ -613,7 +613,6 @@ impl DraggableAttrs {
                     HoldTimer {
                         pointer_id: pid,
                         delay: HOLD_DELAY,
-                        as_tag,
                         on_hold: move |pid| on_legacy_hold.call(pid),
                     }
                 } else {
@@ -622,7 +621,6 @@ impl DraggableAttrs {
                             key: "{timer_index}-{spec.duration.as_millis()}",
                             pointer_id: pid,
                             delay: spec.duration,
-                            as_tag,
                             on_hold: move |pid| {
                                 on_constraint_hold.call(HoldTrigger {
                                     pointer_id: pid,

@@ -2,7 +2,7 @@
 //! `DndWorld<Card>`, and the ghost hands off between windows mid-drag.
 
 use dioxus::desktop::tao::dpi::LogicalSize;
-use dioxus::desktop::{window, Config, WindowBuilder};
+use dioxus::desktop::{Config, Window, WindowBuilder, WindowConfig};
 use dioxus::prelude::*;
 use dioxus_dnd::core::WindowGeometry;
 use dioxus_dnd::prelude::*;
@@ -156,34 +156,42 @@ fn board_window() -> Element {
         let tray = model_for_open.new_tray(n);
         let mut trays = model_for_open.trays;
         trays.write().push(tray);
-        let dom = world
-            .vdom(tray_window)
-            .with_root_context(model_for_open.clone())
-            .with_root_context(tray);
-        window().new_window(
-            dom,
-            Config::new().with_window(
-                WindowBuilder::new()
-                    .with_title(format!("dioxus-dnd - tray {n}"))
-                    .with_inner_size(LogicalSize::new(360.0, 640.0)),
-            ),
-        );
     };
 
+    let open_trays = model.trays.read().clone();
     rsx! {
         Chrome {
             header: rsx! {
                 button { onclick: open_tray, "Open tray window" }
                 WorldStatus { world }
             },
-            Column { title: "Board", zone: BOARD, cards: model.board, model }
+            Column { title: "Board", zone: BOARD, cards: model.board, model: model.clone() }
+        }
+        for tray in open_trays {
+            Window {
+                key: "{tray.zone}",
+                config: WindowConfig::new().with_window(
+                    WindowBuilder::new()
+                        .with_title(format!("dioxus-dnd - tray {}", tray.n))
+                        .with_inner_size(LogicalSize::new(360.0, 640.0)),
+                ),
+                onclose: {
+                    let mut trays = model.trays;
+                    move |_| {
+                        // Only unmount the child `Window` here; `TrayWindow`'s
+                        // `use_drop` returns cards and drops `DndScope` once unmounted.
+                        trays.write().retain(|open| open.zone != tray.zone);
+                    }
+                },
+                TrayWindow { tray }
+            }
         }
     }
 }
 
-fn tray_window() -> Element {
+#[component]
+fn TrayWindow(tray: Tray) -> Element {
     let model = use_context::<Model>();
-    let tray = use_context::<Tray>();
     use_tray_cleanup(model.clone(), tray);
     rsx! {
         Chrome {

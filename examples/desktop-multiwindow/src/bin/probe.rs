@@ -5,7 +5,7 @@
 //! Run: `cargo run --bin probe` (add `GDK_BACKEND=x11` for the X11 pass).
 
 use dioxus::desktop::tao::event::{ElementState, Event, WindowEvent};
-use dioxus::desktop::{use_wry_event_handler, window, Config, WindowBuilder};
+use dioxus::desktop::{use_wry_event_handler, window, Config, Window, WindowBuilder, WindowConfig};
 use dioxus::prelude::*;
 
 fn main() {
@@ -17,10 +17,11 @@ fn main() {
                     .with_inner_size(dioxus::desktop::tao::dpi::LogicalSize::new(560.0, 720.0)),
             ),
         )
-        .launch(app);
+        .launch(ProbeView);
 }
 
-fn app() -> Element {
+#[component]
+fn ProbeView() -> Element {
     // Raw engine truth: capture-phase listeners in the page itself, fed
     // back over the eval channel (reliable on desktop).
     let mut engine = use_signal(Vec::<String>::new);
@@ -120,15 +121,12 @@ fn app() -> Element {
         desktop.cursor_position().map(|p| (p.x as i32, p.y as i32)),
     );
 
+    let mut extra_windows = use_signal(Vec::<u32>::new);
+    let mut next_window = use_signal(|| 2u32);
     let open_second = move |_| {
-        window().new_window(
-            VirtualDom::new(app),
-            Config::new().with_window(
-                WindowBuilder::new()
-                    .with_title("dioxus-dnd - probe2")
-                    .with_inner_size(dioxus::desktop::tao::dpi::LogicalSize::new(560.0, 720.0)),
-            ),
-        );
+        let n = *next_window.peek();
+        next_window.set(n + 1);
+        extra_windows.write().push(n);
     };
 
     rsx! {
@@ -140,6 +138,20 @@ fn app() -> Element {
         }
         section {
             button { onclick: open_second, "Open second probe window" }
+        }
+        for n in extra_windows.read().iter().copied() {
+            Window {
+                key: "{n}",
+                config: WindowConfig::new().with_window(
+                    WindowBuilder::new()
+                        .with_title(format!("dioxus-dnd - probe{n}"))
+                        .with_inner_size(dioxus::desktop::tao::dpi::LogicalSize::new(560.0, 720.0)),
+                ),
+                onclose: move |_| {
+                    extra_windows.write().retain(|id| *id != n);
+                },
+                ProbeView {}
+            }
         }
         section { h3 { "geometry (render-time)" } div { "{geo}" } }
         section {

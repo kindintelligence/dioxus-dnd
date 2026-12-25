@@ -17,12 +17,13 @@ use crate::external::HoverDepth;
 #[derive(Clone, Default)]
 struct FileInputIds(Rc<Cell<usize>>);
 
-fn next_file_input_id() -> String {
-    let ids = try_consume_context::<FileInputIds>()
-        .unwrap_or_else(|| dioxus::core::provide_root_context(FileInputIds::default()));
-    let id = ids.0.get();
-    ids.0.set(id.wrapping_add(1));
-    format!("dioxus-dnd-file-input-{id}")
+fn use_file_input_id() -> String {
+    let ids = use_root_context(FileInputIds::default);
+    use_hook(move || {
+        let id = ids.0.get();
+        ids.0.set(id.wrapping_add(1));
+        format!("dioxus-dnd-file-input-{id}")
+    })
 }
 
 /// How a [`FileDrop`] was initiated.
@@ -494,7 +495,7 @@ pub fn FileDropZone(
         let handler = latest_on_hover.get();
         update_hover_depth(depth, handler.as_ref(), |d| d.disable(disabled));
     }));
-    let input_id = use_hook(next_file_input_id);
+    let input_id = use_file_input_id();
     let picker_input_id = input_id.clone();
     let picker_accept = filter.as_ref().and_then(FileFilter::picker_accept);
     let picker_filter = filter.clone();

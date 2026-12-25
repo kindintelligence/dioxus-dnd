@@ -85,12 +85,23 @@ pub fn use_dnd_provider<T: Clone + 'static>() -> DndContext<T> {
         armed: CopyValue::new(None),
         marker: std::marker::PhantomData,
     });
-    // Provide `None` too, so a nested provider shadows an ancestor's membership.
+    // Provide `None` too, so a nested provider shadows an ancestor's membership. An ancestor
+    // in another OS window (a declarative `Window` portal) does not count as nesting.
     let joined_share = use_hook(move || {
+        let host_window = super::platform::current_host_window_token();
+        let ancestor = try_consume_context::<WorldMembership<T>>();
+        let has_same_window_ancestor = ancestor.is_some_and(|a| a.is_same_window(host_window));
+        let ancestor_geometry = ancestor
+            .filter(|a| !a.is_same_window(host_window))
+            .and_then(|a| a.joined)
+            .map(|j| j.geometry);
         let joined_share = try_consume_context::<DndWorld<T>>()
-            .filter(|_| try_consume_context::<WorldMembership<T>>().is_none())
+            .filter(|_| !has_same_window_ancestor)
             .and_then(|world| {
-                let geometry = try_consume_context::<WindowGeometry>().unwrap_or_default();
+                // The outer window's geometry does not describe this window.
+                let geometry = try_consume_context::<WindowGeometry>()
+                    .filter(|g| Some(*g) != ancestor_geometry)
+                    .unwrap_or_default();
                 let (key, share) = world.join(
                     geometry,
                     registry,
@@ -104,9 +115,10 @@ pub fn use_dnd_provider<T: Clone + 'static>() -> DndContext<T> {
                 };
                 Some((joined, share))
             });
-        provide_context(WorldMembership::<T>(
-            joined_share.as_ref().map(|(joined, _)| *joined),
-        ));
+        provide_context(WorldMembership::<T> {
+            joined: joined_share.as_ref().map(|(joined, _)| *joined),
+            host_window,
+        });
         joined_share
     });
     let membership = joined_share.as_ref().map(|(joined, _)| *joined);
@@ -210,7 +222,7 @@ pub fn use_rect_refresh() -> RectRefresh {
 /// Fallible counterpart to [`use_rect_refresh`].
 #[must_use]
 pub fn try_use_rect_refresh() -> Option<RectRefresh> {
-    use_hook(try_consume_context)
+    try_use_context()
 }
 
 /// Grab the nearest `DndContext<T>` from context.
@@ -245,7 +257,7 @@ pub fn use_dnd<T: Clone + 'static>() -> DndContext<T> {
 /// Fallible counterpart to [`use_dnd`].
 #[must_use]
 pub fn try_use_dnd<T: Clone + 'static>() -> Option<DndContext<T>> {
-    use_hook(try_consume_context)
+    try_use_context()
 }
 
 /// Grab the zone registry (mounted drop zones, in order). Provided alongside
@@ -281,7 +293,7 @@ pub fn use_zone_registry<T: Clone + 'static>() -> ZoneRegistry<T> {
 /// Fallible counterpart to [`use_zone_registry`].
 #[must_use]
 pub fn try_use_zone_registry<T: Clone + 'static>() -> Option<ZoneRegistry<T>> {
-    use_hook(try_consume_context)
+    try_use_context()
 }
 
 /// A stable, auto-generated [`ZoneId`] for this component instance.

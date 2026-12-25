@@ -3,7 +3,7 @@
 
 use std::cell::RefCell;
 
-use dioxus::dioxus_core::NoOpMutations;
+use dioxus::core::NoOpMutations;
 use dioxus::prelude::*;
 
 use crate::harness::*;

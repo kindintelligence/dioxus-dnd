@@ -114,8 +114,7 @@ test("the arming hold timer injects no visible text", async ({ page }) => {
     type: "touchStart",
     touchPoints: [{ x: row.x, y: row.y }],
   });
-  // Mid-hold the timer (style + zero-size div) is mounted; its keyframes
-  // sheet must be display:none, as dioxus-web renders bare <style> visibly.
+  // The hold timer must add no <style>: dioxus-web renders a bare one visibly.
   await page.waitForTimeout(120);
   const display = await page.evaluate(() => {
     const sheet = [...document.querySelectorAll("style")].find((s) =>
@@ -123,7 +122,7 @@ test("the arming hold timer injects no visible text", async ({ page }) => {
     );
     return sheet ? getComputedStyle(sheet).display : "absent";
   });
-  expect(display).toBe("none");
+  expect(display).toBe("absent");
   await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
   await cdp.detach();
 });

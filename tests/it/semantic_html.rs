@@ -12,8 +12,8 @@ use dioxus_dnd::test::{drag_sim, simulate_sort, DragSimProbe, SortSimProbe};
 
 use super::harness::*;
 
-#[test]
-fn hold_timer_inside_tr_draggable_and_sortable_item_emits_no_div_or_bare_style() {
+#[tokio::test(start_paused = true)]
+async fn hold_timer_inside_tr_draggable_and_sortable_item_emits_no_div_or_bare_style() {
     fn draggable_table_app() -> Element {
         rsx! {
             DndProvider::<u32> {
@@ -47,11 +47,20 @@ fn hold_timer_inside_tr_draggable_and_sortable_item_emits_no_div_or_bare_style()
 
     let drag_html = dioxus_ssr::render(drag_dom.vdom());
     let drag_tr = element_slice_for(&drag_html, "tr", r#"data-test-id="drag-tr""#);
-    assert!(
-        drag_tr.contains("dnd-hold-timer"),
-        "precondition: HoldTimer must be active after pointerdown on Tr Draggable: {drag_tr}"
-    );
     assert_no_direct_div_or_style_outside_cells(drag_tr, "Draggable(Tr) HoldTimer");
+    assert!(
+        !drag_tr.contains("data-dragging"),
+        "delay activation must not start before 200ms: {drag_tr}"
+    );
+
+    advance(&mut drag_dom, &mut drag_ids, Duration::from_millis(200)).await;
+    let drag_html = dioxus_ssr::render(drag_dom.vdom());
+    let drag_tr = element_slice_for(&drag_html, "tr", r#"data-test-id="drag-tr""#);
+    assert!(
+        drag_tr.contains(r#"data-dragging="true""#),
+        "the hold must start the Draggable(Tr) drag after 200ms: {drag_tr}"
+    );
+    assert_no_direct_div_or_style_outside_cells(drag_tr, "Draggable(Tr) active drag");
 
     fn sortable_table_app() -> Element {
         rsx! {
@@ -89,11 +98,20 @@ fn hold_timer_inside_tr_draggable_and_sortable_item_emits_no_div_or_bare_style()
 
     let sort_html = dioxus_ssr::render(sort_dom.vdom());
     let sort_tr = element_slice_for(&sort_html, "tr", r#"data-test-id="sort-tr""#);
-    assert!(
-        sort_tr.contains("dnd-hold-timer"),
-        "precondition: HoldTimer must be active after pointerdown on Tr SortableItem: {sort_tr}"
-    );
     assert_no_direct_div_or_style_outside_cells(sort_tr, "SortableItem(Tr) HoldTimer");
+    assert!(
+        !sort_tr.contains("data-dragging"),
+        "delay activation must not start before 200ms: {sort_tr}"
+    );
+
+    advance(&mut sort_dom, &mut sort_ids, Duration::from_millis(200)).await;
+    let sort_html = dioxus_ssr::render(sort_dom.vdom());
+    let sort_tr = element_slice_for(&sort_html, "tr", r#"data-test-id="sort-tr""#);
+    assert!(
+        sort_tr.contains(r#"data-dragging="true""#),
+        "the hold must start the SortableItem(Tr) drag after 200ms: {sort_tr}"
+    );
+    assert_no_direct_div_or_style_outside_cells(sort_tr, "SortableItem(Tr) active drag");
 }
 
 #[test]

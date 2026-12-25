@@ -231,15 +231,9 @@ fn tree_node_target_rtl_x_offset_and_expand_timer_ordering_and_post_render_refre
     order_dom.rerender();
 
     let order_html = dioxus_ssr::render(order_dom.vdom());
-    let label_pos = order_html
-        .find("folder-label")
-        .expect("folder-label must render");
-    let timer_pos = order_html
-        .find("dnd-tree-expand")
-        .expect("ExpandTimer must render when hovering Into");
     assert!(
-        label_pos < timer_pos,
-        "TreeNodeTarget children must render BEFORE ExpandTimer: {order_html}"
+        order_html.contains(r#"<div data-intent="into"><span>folder-label</span></div>"#),
+        "the armed expand timer must add no DOM around the children: {order_html}"
     );
 
     #[derive(Clone, Props)]

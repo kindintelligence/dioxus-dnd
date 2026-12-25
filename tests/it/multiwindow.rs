@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use dioxus::dioxus_core::NoOpMutations;
+use dioxus::core::NoOpMutations;
 use dioxus::prelude::*;
 use dioxus_dnd::core::{
     use_joined_window, Collision, CollisionRequest, GlobalDrop, GlobalPoint, ScaleFactor,

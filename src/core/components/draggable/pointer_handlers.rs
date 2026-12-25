@@ -99,12 +99,9 @@ fn step_gesture<T: DndPayload>(rt: &mut DraggableRuntime<T>, event: GestureEvent
     if matches!(next, GesturePhase::Idle) {
         if let Some(pointer_id) = active_pointer_id(previous) {
             let mounted = rt.node.read().clone();
-            if let Some(n) = mounted {
-                platform::release_pointer_capture(&n, pointer_id);
-            }
-            if *rt.captured.peek() {
-                rt.captured.set(false);
-            }
+            rt.captured.release(mounted.as_deref(), pointer_id);
+        } else {
+            rt.captured.clear();
         }
     }
     fx
@@ -126,14 +123,9 @@ fn handle_source_completion<T: DndPayload>(mut rt: DraggableRuntime<T>, result: 
     }
     if let Some(pointer_id) = pointer_id {
         let mounted = rt.node.try_read().while_alive().and_then(|n| n.clone());
-        if let Some(n) = mounted {
-            platform::release_pointer_capture(&n, pointer_id);
-        }
-    }
-    if rt.captured.try_peek().while_alive().is_some_and(|c| *c) {
-        if let Some(mut c) = rt.captured.try_write().while_alive() {
-            *c = false;
-        }
+        rt.captured.release(mounted.as_deref(), pointer_id);
+    } else {
+        rt.captured.clear();
     }
     if let Some(mut w) = rt.window_watch.try_write().while_alive() {
         *w = None;
@@ -157,12 +149,8 @@ fn handle_source_completion<T: DndPayload>(mut rt: DraggableRuntime<T>, result: 
 }
 
 fn handle_abort_pointer<T: DndPayload>(mut rt: DraggableRuntime<T>, reason: CancelReason) {
-    let Some(pointer_id) = active_pointer_id(*rt.phase.peek()) else {
+    if active_pointer_id(*rt.phase.peek()).is_none() {
         return;
-    };
-    let mounted = rt.node.read().clone();
-    if let Some(n) = mounted {
-        platform::release_pointer_capture(&n, pointer_id);
     }
     if step_gesture(&mut rt, GestureEvent::Cancel) == GestureEffect::Abort {
         // Snapshot before finishing so the read guard drops before `source_completion` writes `session`.
@@ -235,11 +223,21 @@ fn handle_begin_drag<T: DndPayload>(
     // Capture mouse only on promotion so plain child clicks/double-clicks are not redirected.
     let current_phase = *rt.phase.peek();
     let mounted = rt.node.read().clone();
-    let already_captured = *rt.captured.peek();
+    let already_captured = rt.captured.is_captured_peek();
     if let (GesturePhase::Dragging { pointer_id, .. }, Some(n), false) =
         (current_phase, mounted, already_captured)
     {
-        rt.captured.set(platform::capture_pointer(&n, pointer_id));
+        let phase = rt.phase;
+        rt.captured.acquire(
+            &n,
+            pointer_id,
+            move || {
+                phase.try_peek().while_alive().is_some_and(|p| {
+                    matches!(*p, GesturePhase::Dragging { pointer_id: pid, .. } if pid == pointer_id)
+                })
+            },
+            || {},
+        );
     }
     rt.window_watch
         .set(Some(platform::watch_window(window_signals.tx())));
@@ -404,13 +402,7 @@ fn handle_pointer_down<T: DndPayload>(
     // nodes after drop); Tab focus and inner `click` events still fire.
     evt.prevent_default();
     evt.stop_propagation();
-    // Defer mouse capture until drag promotion/leave so child clicks work;
-    // capture touch/pen immediately while implicit capture is pending.
     let mounted = rt.node.read().clone();
-    rt.captured.set(match (kind, mounted.as_ref()) {
-        (PointerKind::Mouse, _) | (_, None) => false,
-        (_, Some(n)) => platform::capture_pointer(n, pid),
-    });
     let client_at = pointer_client(&evt);
     let fallback_offset = {
         let o = evt.element_coordinates();
@@ -429,7 +421,7 @@ fn handle_pointer_down<T: DndPayload>(
     };
     start_source_measurement(
         rt,
-        mounted,
+        mounted.clone(),
         client_at,
         fallback_offset,
         measurement_generation,
@@ -441,6 +433,25 @@ fn handle_pointer_down<T: DndPayload>(
             pointer_id: pid,
         },
     );
+    // Defer mouse capture until drag promotion/leave so child clicks work;
+    // capture touch/pen immediately while implicit capture is pending.
+    match (kind, mounted.as_ref()) {
+        (PointerKind::Mouse, _) | (_, None) => rt.captured.clear(),
+        (_, Some(n)) => {
+            let phase = rt.phase;
+            rt.captured.acquire(
+                n,
+                pid,
+                move || {
+                    phase
+                        .try_peek()
+                        .while_alive()
+                        .is_some_and(|p| active_pointer_id(*p) == Some(pid))
+                },
+                || {},
+            );
+        }
+    }
     let legacy_touch_hold =
         !rt.has_activation_delay && rt.touch == TouchSense::Auto && kind != PointerKind::Mouse;
     if (rt.has_activation_delay || legacy_touch_hold)
@@ -602,11 +613,28 @@ fn handle_pointer_up<T: DndPayload>(mut rt: DraggableRuntime<T>, evt: PointerEve
 fn handle_pointer_leave<T: DndPayload>(mut rt: DraggableRuntime<T>, evt: PointerEvent) {
     let current_phase = *rt.phase.peek();
     if let GesturePhase::Pressed { pointer_id, .. } = current_phase {
-        if pointer_id == PointerId(evt.pointer_id()) && !*rt.captured.peek() {
+        if pointer_id == PointerId(evt.pointer_id()) && !rt.captured.is_captured_peek() {
             let mounted = rt.node.read().clone();
-            let held = mounted.is_some_and(|n| platform::capture_pointer(&n, pointer_id));
-            if held {
-                rt.captured.set(true);
+            if let Some(n) = mounted {
+                let phase = rt.phase;
+                rt.captured.acquire(
+                    &n,
+                    pointer_id,
+                    move || {
+                        phase
+                            .try_peek()
+                            .while_alive()
+                            .is_some_and(|p| active_pointer_id(*p) == Some(pointer_id))
+                    },
+                    move || {
+                        let still_pressed = rt.phase.try_peek().while_alive().is_some_and(|p| {
+                            matches!(*p, GesturePhase::Pressed { pointer_id: pid, .. } if pid == pointer_id)
+                        });
+                        if still_pressed {
+                            let _ = step_gesture(&mut rt, GestureEvent::Cancel);
+                        }
+                    },
+                );
             } else {
                 let _ = step_gesture(&mut rt, GestureEvent::Cancel);
             }

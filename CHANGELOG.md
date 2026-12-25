@@ -21,6 +21,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** Upgraded `dioxus`, `dioxus-desktop`, `dioxus-ssr`, and added `dioxus-timers` at `=0.8.0-alpha.4` (matching `dx` CLI `0.8.0-alpha.4`), narrowing library `dioxus` features from `["minimal", "document", "mounted"]` to `["macro", "html", "signals", "hooks", "document", "mounted"]` (dropping `launch`).
+- Replaced `web-sys`-only pointer capture (`features = ["web"]`) with Dioxus 0.8 native `MountedData::{set,release}_pointer_capture` (generation-fenced `PointerCapture`), enabling native pointer capture across web (even without the `web` feature), `dioxus-desktop`, and native renderers; narrowed the `web` feature to synchronous FLIP/settle/grab-offset rects, `TransitionEvent::property_name`, `Performance::now` clock, and window Escape/blur cancel hooks.
+- Replaced CSS `@keyframes` / `animationend` timers (`HoldTimer`, `ExpandTimer`, and `AutoScroll`'s 60 Hz clock) with zero-DOM `dioxus-timers::sleep` (`gloo-timers` on wasm32, Tokio on native; no injected `<style>` keyframes or sentinel DOM nodes).
+- Replaced `AutoScroll` `onwheel`/hover `get_scroll_offset` polling with native `onscroll` (`ScrollEvent` / `ScrollData`) so scrollbar drags, touch, wheel, keyboard, and programmatic scrolls fire `on_scroll` synchronously.
+- Migrated standalone desktop examples (`desktop-showcase`, `desktop-multiwindow`, `probe`) from the removed `window().new_window(dom, cfg)` API to declarative `dioxus::desktop::Window` children, and updated internal key/VDOM APIs to `Key::Named(NamedKey::...)` and `dioxus::core::NoOpMutations`.
 - Debug builds panic when dioxus-dnd finds one of its signals already borrowed, naming where, instead of skipping the read or write; release builds still skip it, now with a `warn` event.
 - **Breaking:** `SortablePayload::count`, `dragged_items` and `ReorderEvent::moved_items` follow the rule `apply_reorder` moves by (the distinct `selected` keys when there are two or more, otherwise the active item): `count` is no longer `const`, and all three now need `K: PartialEq`. Migrate: move `count()` out of `const` contexts and add `K: PartialEq` to generic callers.
 - **Breaking:** `SortablePayload` equality compares `group` and `item` only (not `position` or `selected`). Migrate: compare `position` / `selected` explicitly if you relied on `==`.
@@ -56,6 +61,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Scoped `WorldMembership` by OS host window (`HostWindowToken` / `tao::window::WindowId`) so declarative `dioxus::desktop::Window { MultiWindowProvider { ... } }` portals nested inside another window's provider automatically join `DndWorld` as fresh windows without inheriting the outer window's `WindowGeometry`.
+- Hardened Dioxus 0.8 task lifecycles: dropped `CopyValue` write guards before `Task::cancel()`, guarded `AutoScroll`'s initial mount offset probe against overwriting live `onscroll` updates, and moved `DragBridge` hooks into `DragBridgeLegs` for unconditional hook order.
 - A sortable `Edge` drop resolves at release from the frozen at-rest rects and release pointer, so a move and release without a render in between lands where released.
 - Rows added or removed mid-drag re-baseline frozen slots instead of stranding `SortTargeting::Slot` targeting.
 - `SortTargeting::Slot` ignores selected peers during batch drags and works right-to-left (`Direction::Rtl`).

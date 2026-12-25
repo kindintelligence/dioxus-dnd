@@ -967,37 +967,34 @@ fn sortable_item_auto_settle_scopes_visibility_and_mutations_to_settling_item() 
         style_sets: usize,
     }
     impl dioxus::core::WriteMutations for StyleMutationCounter {
-        fn append_children(&mut self, _: dioxus::core::ElementId, _: usize) {}
-        fn assign_node_id(&mut self, _: &'static [u8], _: dioxus::core::ElementId) {}
-        fn create_placeholder(&mut self, _: dioxus::core::ElementId) {}
-        fn create_text_node(&mut self, _: &str, _: dioxus::core::ElementId) {}
-        fn load_template(
-            &mut self,
-            _: dioxus::core::Template,
-            _: usize,
-            _: dioxus::core::ElementId,
-        ) {
+        fn can_cache_template_roots(&mut self) -> bool {
+            false
         }
-        fn replace_node_with(&mut self, _: dioxus::core::ElementId, _: usize) {}
-        fn replace_placeholder_with_nodes(&mut self, _: &'static [u8], _: usize) {}
-        fn insert_nodes_after(&mut self, _: dioxus::core::ElementId, _: usize) {}
-        fn insert_nodes_before(&mut self, _: dioxus::core::ElementId, _: usize) {}
+        fn push_id(&mut self, _: dioxus::core::ElementId) {}
+        fn child(&mut self, _: usize) {}
+        fn pop(&mut self) {}
+        fn create_element(&mut self, _: &str, _: Option<&str>) {}
+        fn create_text(&mut self, _: &str) {}
+        fn clone(&mut self) {}
+        fn append_children(&mut self, _: usize) {}
+        fn replace_with(&mut self, _: usize) {}
+        fn insert_after(&mut self, _: usize) {}
+        fn insert_before(&mut self, _: usize) {}
         fn set_attribute(
             &mut self,
-            name: &'static str,
-            _: Option<&'static str>,
-            _: &dioxus::core::AttributeValue,
-            _: dioxus::core::ElementId,
+            name: &str,
+            _: Option<&str>,
+            _: dioxus::core::BorrowedAttributeValue<'_>,
         ) {
             if name == "style" {
                 self.style_sets += 1;
             }
         }
-        fn set_node_text(&mut self, _: &str, _: dioxus::core::ElementId) {}
-        fn create_event_listener(&mut self, _: &'static str, _: dioxus::core::ElementId) {}
-        fn remove_event_listener(&mut self, _: &'static str, _: dioxus::core::ElementId) {}
-        fn remove_node(&mut self, _: dioxus::core::ElementId) {}
-        fn push_root(&mut self, _: dioxus::core::ElementId) {}
+        fn set_text(&mut self, _: &str) {}
+        fn add_event_listener(&mut self, _: &str) {}
+        fn remove_event_listener(&mut self, _: &str) {}
+        fn remove(&mut self) {}
+        fn set_id(&mut self, _: dioxus::core::ElementId) {}
     }
 
     #[derive(Debug)]

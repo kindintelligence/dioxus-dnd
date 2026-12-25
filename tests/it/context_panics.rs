@@ -114,45 +114,13 @@ fn use_dnd_outside_any_provider_panics_mentioning_dnd_provider_and_child_compone
 #[test]
 #[should_panic(expected = "outside a `SortableGroup<u32>`")]
 fn sortable_item_outside_sortable_group_panics_mentioning_sortable_group() {
-    #[derive(Clone, Props)]
-    struct ScopeProps {
-        scope_slot: Rc<Cell<Option<ScopeId>>>,
-    }
-    impl PartialEq for ScopeProps {
-        fn eq(&self, other: &Self) -> bool {
-            Rc::ptr_eq(&self.scope_slot, &other.scope_slot)
-        }
-    }
-
-    #[component]
-    fn ChildScopeProbe(props: ScopeProps) -> Element {
-        props.scope_slot.set(Some(dioxus::core::current_scope_id()));
-        rsx! {}
-    }
-
-    fn app(props: ScopeProps) -> Element {
+    fn app() -> Element {
         rsx! {
             SortableProvider::<u32> {
-                ChildScopeProbe { scope_slot: props.scope_slot }
+                SortableItem::<u32> { id: 1u32, position: 0, "orphan" }
             }
         }
     }
 
-    let scope_slot = Rc::new(Cell::new(None));
-    let mut dom = TestDom::new_with_props(
-        app,
-        ScopeProps {
-            scope_slot: scope_slot.clone(),
-        },
-    );
-    dom.rebuild_in_place();
-    let child_scope = scope_slot.get().expect("child scope mounted");
-    dom.in_scope(child_scope, || {
-        let props = dioxus::core::fc_to_builder(SortableItem::<u32>)
-            .id(1u32)
-            .position(0)
-            .children(rsx! { "orphan" })
-            .build();
-        let _ = SortableItem(props);
-    });
+    TestDom::new(app).rebuild_in_place();
 }

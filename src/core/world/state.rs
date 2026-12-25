@@ -642,7 +642,7 @@ mod tests {
 
     #[test]
     fn bridging_read_subscribes_reactively_to_set_bridging() {
-        use dioxus::dioxus_core::NoOpMutations;
+        use dioxus::core::NoOpMutations;
 
         let world_slot = std::rc::Rc::new(RefCell::new(None::<DndWorld<String>>));
         let slot_for_app = world_slot.clone();

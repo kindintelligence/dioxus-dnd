@@ -39,7 +39,16 @@ fn sortable_item_preserves_caller_onclick_handler() {
                         position: 0,
                         attributes: vec![
                             Attribute::new("data-test-id", "clickable-card", None, false),
-                            dioxus::html::events::onclick(move |_| clicked.set(true)),
+                            Attribute::new(
+                                "onclick",
+                                dioxus::core::AttributeValue::listener(
+                                    move |_: Event<dioxus::html::PlatformEventData>| {
+                                        clicked.set(true);
+                                    },
+                                ),
+                                None,
+                                false,
+                            ),
                         ],
                         "card"
                     }
@@ -57,7 +66,16 @@ fn sortable_item_preserves_caller_onclick_handler() {
                                 None,
                                 false,
                             ),
-                            dioxus::html::events::onclick(move |_| clicked_with_sel.set(true)),
+                            Attribute::new(
+                                "onclick",
+                                dioxus::core::AttributeValue::listener(
+                                    move |_: Event<dioxus::html::PlatformEventData>| {
+                                        clicked_with_sel.set(true);
+                                    },
+                                ),
+                                None,
+                                false,
+                            ),
                         ],
                         "selectable-card"
                     }
@@ -2013,9 +2031,9 @@ fn cross_group_keyboard_drop_focuses_the_moved_card() {
     dispatch_focus(&mut dom, todo_card);
     dispatch_key(&mut dom, todo_card, Key::Character(" ".into()));
     flush_dom(&mut dom, &mut ids);
-    dispatch_key(&mut dom, todo_card, Key::ArrowDown);
+    dispatch_key(&mut dom, todo_card, Key::Named(NamedKey::ArrowDown));
     flush_dom(&mut dom, &mut ids);
-    dispatch_key(&mut dom, todo_card, Key::ArrowDown);
+    dispatch_key(&mut dom, todo_card, Key::Named(NamedKey::ArrowDown));
     flush_dom(&mut dom, &mut ids);
     dispatch_key(&mut dom, todo_card, Key::Character(" ".into()));
     flush_dom(&mut dom, &mut ids);
@@ -2125,8 +2143,8 @@ fn a_cross_group_keyboard_drop_with_an_async_on_reorder_focuses_the_moved_card()
     dispatch_focus(&mut dom, todo_card);
     for key in [
         Key::Character(" ".into()),
-        Key::ArrowDown,
-        Key::ArrowDown,
+        Key::Named(NamedKey::ArrowDown),
+        Key::Named(NamedKey::ArrowDown),
         Key::Character(" ".into()),
     ] {
         dispatch_key(&mut dom, todo_card, key);

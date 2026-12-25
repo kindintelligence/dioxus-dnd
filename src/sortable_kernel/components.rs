@@ -88,7 +88,7 @@ pub fn use_sortable_dnd<K: Clone + 'static>() -> DndContext<SortablePayload<K>> 
 /// Fallible counterpart to [`use_sortable_dnd`].
 #[must_use]
 pub fn try_use_sortable_dnd<K: Clone + 'static>() -> Option<DndContext<SortablePayload<K>>> {
-    use_hook(try_consume_context)
+    try_use_context()
 }
 
 fn use_synced_signal<V: PartialEq + 'static>(value: V) -> Signal<V> {
@@ -649,7 +649,8 @@ fn SortableGroupInstance<K: SortableKey>(
     });
 
     let group_accepts = use_callback(move |query: DropQuery<SortablePayload<K>>| {
-        if let Some(cb) = *accepts_state.peek() {
+        let accepts = *accepts_state.peek();
+        if let Some(cb) = accepts {
             if !cb.call(query.clone()) {
                 return false;
             }
@@ -1022,7 +1023,8 @@ pub fn SortableItem<K: SortableKey>(
     let click_allowed_flag = click_allowed.clone();
     let composed_click = use_callback(move |evt: MouseEvent| {
         click_allowed_flag.set(true);
-        if let Some(mut sel) = *group.selection.peek() {
+        let selection = *group.selection.peek();
+        if let Some(mut sel) = selection {
             let ordered = group.ordered_keys();
             let key = item_id_sig.peek().clone();
             sel.click_in_order(key, evt.modifiers(), &ordered);
@@ -1044,7 +1046,8 @@ pub fn SortableItem<K: SortableKey>(
         touch
     };
     let item_accepts = use_callback(move |query: DropQuery<SortablePayload<K>>| {
-        if let Some(cb) = *group.accepts.peek() {
+        let accepts = *group.accepts.peek();
+        if let Some(cb) = accepts {
             if !cb.call(query.clone()) {
                 return false;
             }

@@ -95,9 +95,8 @@ macro_rules! render_element_tag {
 }
 pub(crate) use render_element_tag;
 
-/// An event listener attribute built on `AttributeValue::listener`, which
-/// works on Dioxus `0.8.0-alpha.1` and on later `0.8` snapshots that replaced
-/// the `dioxus::html::events::on*` free functions.
+/// An event listener attribute built on `AttributeValue::listener`, because
+/// Dioxus 0.8 has no `dioxus::html::events::on*` functions.
 pub(crate) fn event_attr<Data>(
     name: &'static str,
     mut handler: impl FnMut(Event<Data>) + 'static,
@@ -123,14 +122,14 @@ pub(crate) use delivery::{
     deliver_drop, drop_query, update_drag_hover, DropCompletion, SettleRoute,
 };
 pub(crate) use handle::{ActivatorContext, PendingActivation};
-pub(crate) use pointer::{pointer_client, primary_press, CssAnimationTimer};
+pub(crate) use pointer::{pointer_client, primary_press, sleep_or_pending, DelayTimer};
 pub(crate) use release::{release, release_pointer, ReceivingWindow, Released};
 
 /// Z-index for full-viewport pointer-capture fallback shields (below `OVERLAY_Z_INDEX`).
 pub(crate) const CAPTURE_SHIELD_Z_INDEX: u32 = 9998;
 
 /// HTML content-model category governing how auxiliary elements (capture shields,
-/// CSS timers, reduced-motion stylesheets) must be wrapped inside an element.
+/// hidden file inputs, reduced-motion stylesheets) must be wrapped inside an element.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TagContentModel {
     Flow,

@@ -1165,7 +1165,7 @@ fn canvas_dropzone_registered_callback_reads_latest_snap_and_bounds() {
 
     *phase.lock().unwrap() = 1;
     dom.mark_dirty(ScopeId::APP);
-    dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+    dom.render_immediate(&mut dioxus::core::NoOpMutations);
     assert_eq!(
         drops.lock().unwrap().len(),
         1,
@@ -1174,7 +1174,7 @@ fn canvas_dropzone_registered_callback_reads_latest_snap_and_bounds() {
 
     *phase.lock().unwrap() = 2;
     dom.mark_dirty(ScopeId::APP);
-    dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+    dom.render_immediate(&mut dioxus::core::NoOpMutations);
     assert_eq!(
         *drops.lock().unwrap(),
         vec![Point::new(100.0, 40.0), Point::new(60.0, 50.0)]
@@ -1345,7 +1345,7 @@ fn canvas_dropzone_registered_callback_reads_latest_keyboard_policy() {
 
     *phase.lock().unwrap() = 1;
     dom.mark_dirty(ScopeId::APP);
-    dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+    dom.render_immediate(&mut dioxus::core::NoOpMutations);
     assert_eq!(
         drops.lock().unwrap().len(),
         1,
@@ -1354,7 +1354,7 @@ fn canvas_dropzone_registered_callback_reads_latest_keyboard_policy() {
 
     *phase.lock().unwrap() = 2;
     dom.mark_dirty(ScopeId::APP);
-    dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+    dom.render_immediate(&mut dioxus::core::NoOpMutations);
     assert_eq!(
         *drops.lock().unwrap(),
         vec![Point::new(80.0, 60.0), Point::new(24.0, 36.0)]
@@ -1557,7 +1557,7 @@ fn sortable_items_follow_live_group_acceptance_policy() {
 
     *allowed.lock().unwrap() = true;
     dom.mark_dirty(ScopeId::APP);
-    dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+    dom.render_immediate(&mut dioxus::core::NoOpMutations);
 
     assert_eq!(*observed.lock().unwrap(), vec![false, true]);
 }
@@ -1787,7 +1787,7 @@ fn tree_target_registered_callback_reads_latest_props() {
     dom.rebuild_in_place();
     for _ in 0..3 {
         dom.process_events();
-        dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
     }
     assert_eq!(
         *drops.lock().unwrap(),
@@ -1798,7 +1798,7 @@ fn tree_target_registered_callback_reads_latest_props() {
     dom.mark_dirty(ScopeId::APP);
     for _ in 0..3 {
         dom.process_events();
-        dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
     }
 
     assert_eq!(
@@ -2671,11 +2671,11 @@ fn rect_refresh_channel_is_shared_and_unregisters_on_unmount() {
     // Phase 1 unmounts the inner provider.
     *phase.lock().unwrap() = 1;
     dom.mark_dirty(ScopeId::APP);
-    dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+    dom.render_immediate(&mut dioxus::core::NoOpMutations);
     // One more settled pass so the probe observes the post-unmount state.
     *phase.lock().unwrap() = 2;
     dom.mark_dirty(ScopeId::APP);
-    dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+    dom.render_immediate(&mut dioxus::core::NoOpMutations);
     assert_eq!(
         observed.lock().unwrap().last(),
         Some(&(2, 1)),
@@ -3172,7 +3172,7 @@ fn bridge_registry_delivery_follows_live_acceptance_policy() {
 
     *allowed.lock().unwrap() = true;
     dom.mark_dirty(ScopeId::APP);
-    dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+    dom.render_immediate(&mut dioxus::core::NoOpMutations);
 
     assert_eq!(*observed.lock().unwrap(), vec![false, true]);
 }
@@ -4695,14 +4695,14 @@ fn keyboard_drag_tracks_unmount_disable_external_cancel_and_prevents_sibling_hij
 
     // 1. Pick up A via keyboard; B must NOT be able to hijack (Arrow/Enter/Escape).
     dispatch_focus(&mut dom, drag_a);
-    dispatch_key(&mut dom, drag_a, Key::Enter);
+    dispatch_key(&mut dom, drag_a, Key::Named(NamedKey::Enter));
     dom.render_immediate(&mut ids);
     assert!(dom.in_runtime(|| dnd.dragging() && dnd.drag_id() == Some(DragId::new(1))));
 
     dispatch_focus(&mut dom, drag_b);
-    dispatch_key(&mut dom, drag_b, Key::ArrowDown);
-    dispatch_key(&mut dom, drag_b, Key::Enter);
-    dispatch_key(&mut dom, drag_b, Key::Escape);
+    dispatch_key(&mut dom, drag_b, Key::Named(NamedKey::ArrowDown));
+    dispatch_key(&mut dom, drag_b, Key::Named(NamedKey::Enter));
+    dispatch_key(&mut dom, drag_b, Key::Named(NamedKey::Escape));
     dom.render_immediate(&mut ids);
     assert!(
         dom.in_runtime(|| dnd.dragging() && dnd.drag_id() == Some(DragId::new(1))),
@@ -4723,7 +4723,7 @@ fn keyboard_drag_tracks_unmount_disable_external_cancel_and_prevents_sibling_hij
 
     // 3. Flipping `disabled` mid-keyboard-drag cancels A and fires on_drag_end once.
     dispatch_focus(&mut dom, drag_a);
-    dispatch_key(&mut dom, drag_a, Key::Enter);
+    dispatch_key(&mut dom, drag_a, Key::Named(NamedKey::Enter));
     dom.render_immediate(&mut ids);
     assert!(dom.in_runtime(|| dnd.dragging()));
     disable_a.set(true);
@@ -4753,7 +4753,7 @@ fn keyboard_drag_tracks_unmount_disable_external_cancel_and_prevents_sibling_hij
     }
     let drag_a = *ids.by_id.get("drag-a").expect("drag-a id");
     dispatch_focus(&mut dom, drag_a);
-    dispatch_key(&mut dom, drag_a, Key::Enter);
+    dispatch_key(&mut dom, drag_a, Key::Named(NamedKey::Enter));
     dom.render_immediate(&mut ids);
     assert!(dom.in_runtime(|| dnd.dragging()));
 
@@ -5119,12 +5119,12 @@ fn keyboard_drag_cancels_on_focusout() {
     let dnd = dnd_slot.get().expect("dnd");
 
     // A keydown without focus on the Draggable, e.g. bubbled from a nested input.
-    dispatch_key(&mut dom, drag, Key::Enter);
+    dispatch_key(&mut dom, drag, Key::Named(NamedKey::Enter));
     dom.render_immediate(&mut ids);
     assert!(!dom.in_runtime(|| dnd.dragging()));
 
     dispatch_focus(&mut dom, drag);
-    dispatch_key(&mut dom, drag, Key::Enter);
+    dispatch_key(&mut dom, drag, Key::Named(NamedKey::Enter));
     dom.render_immediate(&mut ids);
     assert!(dom.in_runtime(|| dnd.dragging() && dnd.mode() == DragMode::Keyboard));
 
@@ -5190,7 +5190,7 @@ fn reorder_buttons_inside_draggable_stop_keydown_activation() {
     let outer = *ids.by_id.get("outer-drag").expect("outer-drag id");
     let dnd = dnd_slot.get().expect("dnd");
 
-    dispatch_key(&mut dom, wrap, Key::Enter);
+    dispatch_key(&mut dom, wrap, Key::Named(NamedKey::Enter));
     dispatch_key(&mut dom, wrap, Key::Character(" ".into()));
     dom.render_immediate(&mut ids);
     assert!(
@@ -5200,13 +5200,16 @@ fn reorder_buttons_inside_draggable_stop_keydown_activation() {
 
     // Control: Enter on the focused Draggable itself still starts a drag.
     dispatch_focus(&mut dom, outer);
-    dispatch_key(&mut dom, outer, Key::Enter);
+    dispatch_key(&mut dom, outer, Key::Named(NamedKey::Enter));
     dom.render_immediate(&mut ids);
     assert!(dom.in_runtime(|| dnd.dragging()));
 }
 
-#[test]
-fn autoscroll_pointer_clock_stops_on_non_held_move_and_active_false() {
+/// One `AutoScroll` clock tick.
+const SCROLL_TICK: std::time::Duration = std::time::Duration::from_millis(16);
+
+#[tokio::test(start_paused = true)]
+async fn autoscroll_pointer_clock_stops_on_non_held_move_and_active_false() {
     let trigger = std::rc::Rc::new(Cell::new(AutoScrollTrigger::Auto));
 
     #[derive(Clone, Props)]
@@ -5238,15 +5241,24 @@ fn autoscroll_pointer_clock_stops_on_non_held_move_and_active_false() {
     let mut ids = ElementIdTracker::default();
     dom.rebuild(&mut ids);
     let surface = *ids.by_id.get("scroll-surface").expect("scroll-surface id");
+    let rect = std::rc::Rc::new(Cell::new(Rect::new(0.0, 0.0, 200.0, 200.0)));
+    let reads = std::rc::Rc::new(Cell::new(0usize));
+    let scroll = std::rc::Rc::new(Cell::new(Point::new(0.0, 100.0)));
+    dispatch_mounted(
+        &mut dom,
+        surface,
+        TestMounted::tracking(rect, reads).with_scroll(scroll.clone()),
+    );
+    flush_dom(&mut dom, &mut ids);
 
-    // 1. Held primary button starts ClockOwner::Pointer (sentinel renders).
+    // 1. Held primary button starts ClockOwner::Pointer (scrolls upward near top edge).
     dispatch_pointer(
         &mut dom,
         surface,
         "pointermove",
         TestPointer {
             pointer_id: 1,
-            client: Point::new(10.0, 10.0),
+            client: Point::new(100.0, 10.0),
             pointer_type: "mouse",
             is_primary: true,
             held: dioxus::html::input_data::MouseButtonSet::from(
@@ -5257,10 +5269,11 @@ fn autoscroll_pointer_clock_stops_on_non_held_move_and_active_false() {
         },
     );
     flush_dom(&mut dom, &mut ids);
-    let running_html = dioxus_ssr::render(dom.vdom());
+    advance(&mut dom, &mut ids, SCROLL_TICK).await;
+    let after_start = scroll.get().y;
     assert!(
-        running_html.contains("dnd-scroll-clock 16ms"),
-        "held pointermove should start the pointer scroll clock: {running_html}"
+        after_start < 100.0,
+        "held pointermove should start the pointer scroll clock, got y={after_start}"
     );
 
     // 2. Non-held hover move (e.g. after releasing outside the container) stops it.
@@ -5270,7 +5283,7 @@ fn autoscroll_pointer_clock_stops_on_non_held_move_and_active_false() {
         "pointermove",
         TestPointer {
             pointer_id: 1,
-            client: Point::new(12.0, 10.0),
+            client: Point::new(102.0, 10.0),
             pointer_type: "mouse",
             is_primary: true,
             held: dioxus::html::input_data::MouseButtonSet::empty(),
@@ -5279,10 +5292,12 @@ fn autoscroll_pointer_clock_stops_on_non_held_move_and_active_false() {
         },
     );
     flush_dom(&mut dom, &mut ids);
-    let stopped_html = dioxus_ssr::render(dom.vdom());
-    assert!(
-        !stopped_html.contains("dnd-scroll-clock 16ms"),
-        "non-held pointermove must stop ClockOwner::Pointer: {stopped_html}"
+    let stopped_y = scroll.get().y;
+    advance(&mut dom, &mut ids, SCROLL_TICK).await;
+    assert_eq!(
+        scroll.get().y,
+        stopped_y,
+        "non-held pointermove must stop ClockOwner::Pointer"
     );
 
     // 3. Restart via pointermove, then flip trigger to AutoScrollTrigger::Disabled -> stops Pointer clock too.
@@ -5292,7 +5307,7 @@ fn autoscroll_pointer_clock_stops_on_non_held_move_and_active_false() {
         "pointermove",
         TestPointer {
             pointer_id: 1,
-            client: Point::new(10.0, 10.0),
+            client: Point::new(100.0, 10.0),
             pointer_type: "mouse",
             is_primary: true,
             held: dioxus::html::input_data::MouseButtonSet::from(
@@ -5303,15 +5318,22 @@ fn autoscroll_pointer_clock_stops_on_non_held_move_and_active_false() {
         },
     );
     flush_dom(&mut dom, &mut ids);
-    assert!(dioxus_ssr::render(dom.vdom()).contains("dnd-scroll-clock 16ms"));
+    advance(&mut dom, &mut ids, SCROLL_TICK).await;
+    let restarted_y = scroll.get().y;
+    assert!(
+        restarted_y < stopped_y,
+        "held pointermove should resume scrolling"
+    );
 
     trigger.set(AutoScrollTrigger::Disabled);
     dom.mark_dirty(ScopeId::APP);
     flush_dom(&mut dom, &mut ids);
-    let gated_off_html = dioxus_ssr::render(dom.vdom());
-    assert!(
-        !gated_off_html.contains("dnd-scroll-clock 16ms"),
-        "AutoScrollTrigger::Disabled must stop ClockOwner::Pointer as well as External: {gated_off_html}"
+    let gated_off_y = scroll.get().y;
+    advance(&mut dom, &mut ids, SCROLL_TICK).await;
+    assert_eq!(
+        scroll.get().y,
+        gated_off_y,
+        "AutoScrollTrigger::Disabled must stop ClockOwner::Pointer as well as External"
     );
 }
 
@@ -5571,11 +5593,11 @@ fn nested_draggables_do_not_double_fire_keyboard_pickup_or_drop() {
     let dnd = dnd_slot.get().expect("dnd");
 
     dispatch_focus(&mut dom, inner);
-    dispatch_key(&mut dom, inner, Key::Enter);
+    dispatch_key(&mut dom, inner, Key::Named(NamedKey::Enter));
     dom.render_immediate(&mut ids);
     assert!(dom.in_runtime(|| dnd.dragging() && dnd.drag_id() == Some(DragId::new(2))));
 
-    dispatch_key(&mut dom, inner, Key::Enter);
+    dispatch_key(&mut dom, inner, Key::Named(NamedKey::Enter));
     dom.render_immediate(&mut ids);
     assert_eq!(drops.borrow().as_slice(), &["inner".to_string()]);
     assert!(
@@ -5646,14 +5668,14 @@ fn tree_target_unmeasured_keyboard_drop_defaults_to_into() {
     let dnd = dnd_slot.get().expect("dnd");
 
     dispatch_focus(&mut dom, drag);
-    dispatch_key(&mut dom, drag, Key::Enter);
+    dispatch_key(&mut dom, drag, Key::Named(NamedKey::Enter));
     dom.render_immediate(&mut ids);
     assert!(
         dom.in_runtime(|| dnd.dragging()),
         "Enter on focused Draggable must start keyboard drag"
     );
 
-    dispatch_key(&mut dom, drag, Key::Enter);
+    dispatch_key(&mut dom, drag, Key::Named(NamedKey::Enter));
     dom.render_immediate(&mut ids);
     assert!(
         !dom.in_runtime(|| dnd.dragging()),
@@ -5669,8 +5691,8 @@ fn tree_target_unmeasured_keyboard_drop_defaults_to_into() {
     );
 }
 
-#[test]
-fn auto_scroll_external_trigger_tracks_pointer_and_stops_on_idle() {
+#[tokio::test(start_paused = true)]
+async fn auto_scroll_external_trigger_tracks_pointer_and_stops_on_idle() {
     let trigger = std::rc::Rc::new(Cell::new(AutoScrollTrigger::Auto));
     let scrolled = std::rc::Rc::new(RefCell::new(Vec::<Point>::new()));
 
@@ -5719,31 +5741,17 @@ fn auto_scroll_external_trigger_tracks_pointer_and_stops_on_idle() {
     assert_eq!(scrolled.borrow().as_slice(), &[Point::new(0.0, 100.0)]);
     scrolled.borrow_mut().clear();
 
-    assert!(
-        !dioxus_ssr::render(dom.vdom()).contains("dnd-scroll-clock 16ms"),
-        "idle Auto trigger must not mount scroll clock sentinel"
+    advance(&mut dom, &mut ids, SCROLL_TICK).await;
+    assert_eq!(
+        scroll.get().y,
+        100.0,
+        "idle Auto trigger must not tick scroll clock"
     );
-
-    let latest_clock_id = |ids: &ElementIdTracker| {
-        ids.listeners
-            .iter()
-            .rev()
-            .find(|(name, _)| *name == "animationend")
-            .map(|(_, id)| *id)
-            .expect("active scroll clock sentinel")
-    };
 
     trigger.set(AutoScrollTrigger::External(Point::new(100.0, 10.0)));
     dom.mark_dirty(ScopeId::APP);
     flush_dom(&mut dom, &mut ids);
-    assert!(
-        dioxus_ssr::render(dom.vdom()).contains("dnd-scroll-clock 16ms"),
-        "AutoScrollTrigger::External(top_edge) must mount scroll clock sentinel"
-    );
-
-    let top_clock = latest_clock_id(&ids);
-    dispatch_animationend(&mut dom, top_clock, 0.016);
-    flush_dom(&mut dom, &mut ids);
+    advance(&mut dom, &mut ids, SCROLL_TICK).await;
     let after_top_y = scroll.get().y;
     assert!(
         after_top_y < 100.0,
@@ -5757,14 +5765,7 @@ fn auto_scroll_external_trigger_tracks_pointer_and_stops_on_idle() {
     trigger.set(AutoScrollTrigger::External(Point::new(100.0, 190.0)));
     dom.mark_dirty(ScopeId::APP);
     flush_dom(&mut dom, &mut ids);
-    assert!(
-        dioxus_ssr::render(dom.vdom()).contains("dnd-scroll-clock 16ms"),
-        "updating External(top_edge) -> External(bottom_edge) must keep scroll clock mounted"
-    );
-
-    let bottom_clock = latest_clock_id(&ids);
-    dispatch_animationend(&mut dom, bottom_clock, 0.016);
-    flush_dom(&mut dom, &mut ids);
+    advance(&mut dom, &mut ids, SCROLL_TICK).await;
     let after_bottom_y = scroll.get().y;
     assert!(
         after_bottom_y > after_top_y,
@@ -5778,34 +5779,47 @@ fn auto_scroll_external_trigger_tracks_pointer_and_stops_on_idle() {
     trigger.set(AutoScrollTrigger::External(Point::new(100.0, 100.0)));
     dom.mark_dirty(ScopeId::APP);
     flush_dom(&mut dom, &mut ids);
-    assert!(
-        !dioxus_ssr::render(dom.vdom()).contains("dnd-scroll-clock 16ms"),
+    let center_y = scroll.get().y;
+    advance(&mut dom, &mut ids, SCROLL_TICK).await;
+    assert_eq!(
+        scroll.get().y,
+        center_y,
         "External(center) must stop the clock once the surface rect is measured"
     );
 
     trigger.set(AutoScrollTrigger::External(Point::new(100.0, 10.0)));
     dom.mark_dirty(ScopeId::APP);
     flush_dom(&mut dom, &mut ids);
-    assert!(dioxus_ssr::render(dom.vdom()).contains("dnd-scroll-clock 16ms"));
+    advance(&mut dom, &mut ids, SCROLL_TICK).await;
+    let resumed_y = scroll.get().y;
+    assert!(resumed_y < center_y);
 
     trigger.set(AutoScrollTrigger::Auto);
     dom.mark_dirty(ScopeId::APP);
     flush_dom(&mut dom, &mut ids);
-    assert!(
-        !dioxus_ssr::render(dom.vdom()).contains("dnd-scroll-clock 16ms"),
-        "returning from External to Auto must unmount scroll clock sentinel"
+    let auto_y = scroll.get().y;
+    advance(&mut dom, &mut ids, SCROLL_TICK).await;
+    assert_eq!(
+        scroll.get().y,
+        auto_y,
+        "returning from External to Auto must stop external scroll clock"
     );
 
     trigger.set(AutoScrollTrigger::External(Point::new(100.0, 10.0)));
     dom.mark_dirty(ScopeId::APP);
     flush_dom(&mut dom, &mut ids);
-    assert!(dioxus_ssr::render(dom.vdom()).contains("dnd-scroll-clock 16ms"));
+    advance(&mut dom, &mut ids, SCROLL_TICK).await;
+    let rearmed_y = scroll.get().y;
+    assert!(rearmed_y < auto_y);
 
     trigger.set(AutoScrollTrigger::Disabled);
     dom.mark_dirty(ScopeId::APP);
     flush_dom(&mut dom, &mut ids);
-    assert!(
-        !dioxus_ssr::render(dom.vdom()).contains("dnd-scroll-clock 16ms"),
+    let disabled_y = scroll.get().y;
+    advance(&mut dom, &mut ids, SCROLL_TICK).await;
+    assert_eq!(
+        scroll.get().y,
+        disabled_y,
         "AutoScrollTrigger::Disabled must stop external scroll clock"
     );
 
@@ -5815,7 +5829,7 @@ fn auto_scroll_external_trigger_tracks_pointer_and_stops_on_idle() {
         "pointermove",
         TestPointer {
             pointer_id: 1,
-            client: Point::new(10.0, 10.0),
+            client: Point::new(100.0, 10.0),
             pointer_type: "mouse",
             is_primary: true,
             held: dioxus::html::input_data::MouseButtonSet::from(
@@ -5826,9 +5840,163 @@ fn auto_scroll_external_trigger_tracks_pointer_and_stops_on_idle() {
         },
     );
     flush_dom(&mut dom, &mut ids);
-    assert!(
-        !dioxus_ssr::render(dom.vdom()).contains("dnd-scroll-clock 16ms"),
+    advance(&mut dom, &mut ids, SCROLL_TICK).await;
+    assert_eq!(
+        scroll.get().y,
+        disabled_y,
         "held pointermove must not restart scroll clock while Disabled"
+    );
+}
+
+#[test]
+fn auto_scroll_native_onscroll_reports_offset_and_deduplicates() {
+    let scrolled = std::rc::Rc::new(RefCell::new(Vec::<Point>::new()));
+
+    #[derive(Clone, Props)]
+    struct NativeScrollProps {
+        scrolled: std::rc::Rc<RefCell<Vec<Point>>>,
+    }
+    impl PartialEq for NativeScrollProps {
+        fn eq(&self, other: &Self) -> bool {
+            std::rc::Rc::ptr_eq(&self.scrolled, &other.scrolled)
+        }
+    }
+
+    fn app(props: NativeScrollProps) -> Element {
+        let scrolled = props.scrolled.clone();
+        rsx! {
+            AutoScroll {
+                id: "native-scroll",
+                on_scroll: move |offset| scrolled.borrow_mut().push(offset),
+                "content"
+            }
+        }
+    }
+
+    let mut dom = TestDom::new_with_props(
+        app,
+        NativeScrollProps {
+            scrolled: scrolled.clone(),
+        },
+    );
+    let mut ids = ElementIdTracker::default();
+    dom.rebuild(&mut ids);
+    let surface = *ids.by_id.get("native-scroll").expect("native-scroll id");
+
+    // Native scroll event delivers offset synchronously without needing MountedData IPC.
+    dispatch_scroll(&mut dom, surface, Point::new(12.0, 140.0));
+    // Duplicate offset is deduplicated.
+    dispatch_scroll(&mut dom, surface, Point::new(12.0, 140.0));
+    // Non-finite offsets are ignored instead of poisoning last_offset.
+    dispatch_scroll(&mut dom, surface, Point::new(f64::NAN, 200.0));
+    dispatch_scroll(&mut dom, surface, Point::new(0.0, f64::INFINITY));
+    // New offset fires again.
+    dispatch_scroll(&mut dom, surface, Point::new(0.0, 260.0));
+
+    assert_eq!(
+        scrolled.borrow().as_slice(),
+        &[Point::new(12.0, 140.0), Point::new(0.0, 260.0)]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn auto_scroll_live_onscroll_cancels_stale_mount_probe_clears_blocked_and_stops_external_to_active(
+) {
+    let scrolled = std::rc::Rc::new(RefCell::new(Vec::<Point>::new()));
+    let trigger = std::rc::Rc::new(Cell::new(AutoScrollTrigger::Auto));
+
+    #[derive(Clone, Props)]
+    struct RaceProps {
+        scrolled: std::rc::Rc<RefCell<Vec<Point>>>,
+        trigger: std::rc::Rc<Cell<AutoScrollTrigger>>,
+    }
+    impl PartialEq for RaceProps {
+        fn eq(&self, other: &Self) -> bool {
+            std::rc::Rc::ptr_eq(&self.scrolled, &other.scrolled)
+        }
+    }
+    fn app(props: RaceProps) -> Element {
+        let scrolled = props.scrolled.clone();
+        rsx! {
+            AutoScroll {
+                id: "race-scroll",
+                trigger: props.trigger.get(),
+                on_scroll: move |offset| scrolled.borrow_mut().push(offset),
+                "content"
+            }
+        }
+    }
+
+    let mut dom = TestDom::new_with_props(
+        app,
+        RaceProps {
+            scrolled: scrolled.clone(),
+            trigger: trigger.clone(),
+        },
+    );
+    let mut ids = ElementIdTracker::default();
+    dom.rebuild(&mut ids);
+    let surface = *ids.by_id.get("race-scroll").expect("race-scroll id");
+
+    // 1. Mount with a slow initial offset probe, then fire a live `onscroll` before it resolves.
+    let deferred = DeferredScrollRead::default();
+    let rect = std::rc::Rc::new(Cell::new(Rect::new(0.0, 0.0, 200.0, 200.0)));
+    let reads = std::rc::Rc::new(Cell::new(0usize));
+    let scroll = std::rc::Rc::new(Cell::new(Point::new(0.0, 0.0)));
+    dispatch_mounted(
+        &mut dom,
+        surface,
+        TestMounted::tracking(rect, reads)
+            .with_scroll(scroll.clone())
+            .with_deferred_first_scroll_read(deferred.clone()),
+    );
+    flush_dom(&mut dom, &mut ids);
+    assert!(scrolled.borrow().is_empty(), "mount probe still pending");
+
+    dispatch_scroll(&mut dom, surface, Point::new(0.0, 240.0));
+    assert_eq!(scrolled.borrow().as_slice(), &[Point::new(0.0, 240.0)]);
+
+    // Resolving the stale mount probe (0, 50) must NOT overwrite (0, 240) or emit a stale callback.
+    deferred.resolve(Point::new(0.0, 50.0));
+    flush_dom(&mut dom, &mut ids);
+    assert_eq!(
+        scrolled.borrow().as_slice(),
+        &[Point::new(0.0, 240.0)],
+        "stale mount probe must be cancelled/ignored once live onscroll has fired"
+    );
+
+    // 2. Hit the top boundary (y = 0.0) so Neg Y becomes blocked; a live `onscroll` clears it.
+    scroll.set(Point::new(0.0, 0.0));
+    trigger.set(AutoScrollTrigger::External(Point::new(100.0, 10.0)));
+    dom.mark_dirty(ScopeId::APP);
+    flush_dom(&mut dom, &mut ids);
+    advance(&mut dom, &mut ids, SCROLL_TICK).await;
+    assert_eq!(scroll.get().y, 0.0);
+
+    // User scrolls away from the top boundary; `onscroll` clears the blocked Neg Y axis.
+    scroll.set(Point::new(0.0, 80.0));
+    dispatch_scroll(&mut dom, surface, Point::new(0.0, 80.0));
+    // Re-trigger External at top edge, now unblocked and scrolls upward from 80.0.
+    trigger.set(AutoScrollTrigger::External(Point::new(100.0, 11.0)));
+    dom.mark_dirty(ScopeId::APP);
+    flush_dom(&mut dom, &mut ids);
+    advance(&mut dom, &mut ids, SCROLL_TICK).await;
+    let unblocked_y = scroll.get().y;
+    assert!(
+        unblocked_y < 80.0,
+        "onscroll must clear blocked boundary axes so auto-scroll resumes, got y={unblocked_y}"
+    );
+
+    // 3. Transitioning `External -> Active` stops the external clock.
+    trigger.set(AutoScrollTrigger::Active);
+    dom.mark_dirty(ScopeId::APP);
+    flush_dom(&mut dom, &mut ids);
+    let stopped_y = scroll.get().y;
+    advance(&mut dom, &mut ids, SCROLL_TICK).await;
+    assert_eq!(
+        scroll.get().y,
+        stopped_y,
+        "transitioning External -> Active must stop the external clock"
     );
 }
 
@@ -6433,7 +6601,7 @@ fn selectable_draggable_ordered_click_ranges_and_payload_selection() {
     );
 
     dispatch_focus(&mut dom, keydown_ids[0]);
-    dispatch_key(&mut dom, keydown_ids[0], Key::Enter);
+    dispatch_key(&mut dom, keydown_ids[0], Key::Named(NamedKey::Enter));
     dom.render_immediate(&mut ids);
     assert!(dom.in_runtime(|| dnd.dragging()));
     assert_eq!(dom.in_runtime(|| dnd.payload()), Some(vec![1, 4, 3]));
@@ -6441,7 +6609,7 @@ fn selectable_draggable_ordered_click_ranges_and_payload_selection() {
     dom.render_immediate(&mut ids);
 
     dispatch_focus(&mut dom, keydown_ids[1]);
-    dispatch_key(&mut dom, keydown_ids[1], Key::Enter);
+    dispatch_key(&mut dom, keydown_ids[1], Key::Named(NamedKey::Enter));
     dom.render_immediate(&mut ids);
     assert!(dom.in_runtime(|| dnd.dragging()));
     assert_eq!(dom.in_runtime(|| dnd.payload()), Some(vec![2]));
@@ -6525,7 +6693,7 @@ fn selectable_draggable_disabled_and_touch_immediate() {
 
     let dnd = dnd_slot.get().expect("dnd");
     dispatch_focus(&mut dom, keydown_ids[0]);
-    dispatch_key(&mut dom, keydown_ids[0], Key::Enter);
+    dispatch_key(&mut dom, keydown_ids[0], Key::Named(NamedKey::Enter));
     dom.render_immediate(&mut ids);
     assert!(
         !dom.in_runtime(|| dnd.dragging()),
@@ -6533,7 +6701,7 @@ fn selectable_draggable_disabled_and_touch_immediate() {
     );
 
     dispatch_focus(&mut dom, keydown_ids[1]);
-    dispatch_key(&mut dom, keydown_ids[1], Key::Enter);
+    dispatch_key(&mut dom, keydown_ids[1], Key::Named(NamedKey::Enter));
     dom.render_immediate(&mut ids);
     assert!(dom.in_runtime(|| dnd.dragging()));
     assert_eq!(dom.in_runtime(|| dnd.payload()), Some(vec![2]));
@@ -6699,7 +6867,7 @@ fn no_drag_renders_contract_and_blocks_enclosing_draggable_activation() {
         "pointerdown inside NoDrag must not start a drag on the enclosing Draggable"
     );
 
-    dispatch_key(&mut dom, island, Key::Enter);
+    dispatch_key(&mut dom, island, Key::Named(NamedKey::Enter));
     dispatch_key(&mut dom, island, Key::Character(" ".into()));
     dom.render_immediate(&mut ids);
     assert!(

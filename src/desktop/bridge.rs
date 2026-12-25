@@ -95,18 +95,21 @@ pub fn DragBridge<T: DndPayload>(
     phantom: std::marker::PhantomData<T>,
 ) -> Element {
     let _ = phantom;
-    let Some(joined) = use_joined_window::<T>() else {
-        return rsx! {};
-    };
-    use_legs(joined);
-    rsx! {}
+    let joined = use_joined_window::<T>();
+    rsx! {
+        if let Some(joined) = joined {
+            DragBridgeLegs::<T> { joined }
+        }
+    }
 }
 
-fn use_legs<T: DndPayload>(joined: JoinedWindow<T>) {
+#[component]
+fn DragBridgeLegs<T: DndPayload>(joined: JoinedWindow<T>) -> Element {
     let ctx = joined.world.context();
     let capability = platform::use_global_capability();
     use_shared_window_events(joined, ctx);
     platform::use_pointer_legs(joined, ctx, capability);
+    rsx! {}
 }
 
 fn use_shared_window_events<T: DndPayload>(joined: JoinedWindow<T>, ctx: DndContext<T>) {

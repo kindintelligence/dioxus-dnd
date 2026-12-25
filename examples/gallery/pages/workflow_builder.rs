@@ -193,7 +193,7 @@ struct WorkflowState {
 
 /// Call once at the gallery root: the model lives as long as the providing component,
 /// so edits survive route changes and Preview/Code tab switches.
-pub fn provide_workflow_model() {
+pub fn use_workflow_model() {
     let _ = use_context_provider(|| WorkflowState {
         nodes: Signal::new(initial_nodes()),
         edges: Signal::new(initial_edges()),
@@ -1060,7 +1060,7 @@ fn WorkflowPropertiesPanel(mut state: WorkflowState) -> Element {
                 div {
                     class: "relative",
                     onkeydown: move |evt: KeyboardEvent| {
-                        if evt.key() == Key::Escape {
+                        if evt.key() == Key::Named(NamedKey::Escape) {
                             kind_open.set(false);
                         }
                     },

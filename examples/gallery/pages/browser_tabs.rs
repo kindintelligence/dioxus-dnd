@@ -126,7 +126,7 @@ fn BrowserTabsDemo() -> Element {
                                 onpointerdown: move |_| active_id.set(tab.id),
                                 onclick: move |_| active_id.set(tab.id),
                                 onkeydown: move |evt: KeyboardEvent| {
-                                    if matches!(evt.key(), Key::Enter)
+                                    if matches!(evt.key(), Key::Named(NamedKey::Enter))
                                         || matches!(evt.key(), Key::Character(ref s) if s == " ")
                                     {
                                         evt.prevent_default();
