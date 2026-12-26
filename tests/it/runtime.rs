@@ -7294,3 +7294,37 @@ fn a_pointer_release_lands_on_where_zones_are_now_not_where_they_were() {
 
     assert_eq!(LANDED.with_borrow(Clone::clone), ["right"]);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_zone_mounted_mid_drag_before_its_first_layout_becomes_hittable() {
+    fn app() -> Element {
+        rsx! {
+            DndProvider::<u32> {
+                DragSimProbe::<u32> {}
+                DropZone::<u32> { id: ZoneId::new(9), on_drop: move |_| {}, "data-test-id": "late", "late" }
+            }
+        }
+    }
+    let mut dom = TestDom::new(app);
+    let mut ids = ElementIdTracker::default();
+    dom.rebuild(&mut ids);
+    let mut sim = drag_sim::<u32>();
+    sim.pick_up(dom.vdom(), 1);
+    flush_dom(&mut dom, &mut ids);
+
+    // dioxus-native fires `onmounted` before layout, so the first read is all zeros.
+    let rect = std::rc::Rc::new(Cell::new(Rect::default()));
+    let zone = TestMounted::tracking(rect.clone(), std::rc::Rc::default());
+    dispatch_mounted(&mut dom, ids.id("late"), zone);
+    flush_dom(&mut dom, &mut ids);
+    rect.set(Rect::new(500.0, 500.0, 100.0, 100.0));
+    advance(&mut dom, &mut ids, std::time::Duration::from_millis(16)).await;
+
+    sim.move_to(dom.vdom(), Point::new(550.0, 550.0));
+    flush_dom(&mut dom, &mut ids);
+    let html = dioxus_ssr::render(dom.vdom());
+    assert!(
+        open_tag_with(&html, "div", "late").contains("data-over"),
+        "{html}"
+    );
+}
