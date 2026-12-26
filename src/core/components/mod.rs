@@ -260,7 +260,8 @@ pub(crate) fn retarget_settle_node<T: Clone + 'static>(
     });
 }
 
-fn push_terminated_style(out: &mut String, style: &str) {
+/// Append `style` to `out`, separated by a space and ending in `;`.
+pub(crate) fn push_terminated_style(out: &mut String, style: &str) {
     let style = style.trim();
     if style.is_empty() {
         return;

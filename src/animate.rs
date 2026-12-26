@@ -12,7 +12,7 @@ use dioxus::html::MountedData;
 use dioxus::prelude::*;
 
 use crate::a11y::use_reduced_motion_css;
-use crate::core::components::{duration_ms, TagContentModel};
+use crate::core::components::{duration_ms, push_terminated_style, TagContentModel};
 use crate::core::{platform, Easing, ElementTag, Point, Rect};
 
 /// Fallback-only FLIP phase; the `web` path runs the sequence synchronously on the DOM.
@@ -129,20 +129,6 @@ fn size_changed(prev: Option<Rect>, width: f64, height: f64) -> bool {
     }
 }
 
-fn push_style_fragment(out: &mut String, fragment: &str) {
-    let trimmed = fragment.trim();
-    if trimmed.is_empty() {
-        return;
-    }
-    if !out.is_empty() {
-        out.push(' ');
-    }
-    out.push_str(trimmed);
-    if !trimmed.ends_with(';') {
-        out.push(';');
-    }
-}
-
 fn push_style_namespace_attr(out: &mut String, attribute: &Attribute) -> bool {
     let sep = !out.is_empty();
     match &attribute.value {
@@ -199,7 +185,7 @@ fn extract_caller_style(attributes: &mut Vec<Attribute>, invariant_properties: &
         }
         if attribute.name == "style" {
             if let AttributeValue::Text(style) = &attribute.value {
-                push_style_fragment(&mut out, style);
+                push_terminated_style(&mut out, style);
             }
             return false;
         }
@@ -215,15 +201,9 @@ fn compose_flip_style<'a>(caller_style: &str, functional_style: Cow<'a, str>) ->
     if trimmed.is_empty() {
         return functional_style;
     }
-    let needs_semi = !trimmed.ends_with(';');
-    let mut out =
-        String::with_capacity(trimmed.len() + usize::from(needs_semi) + 1 + functional_style.len());
-    out.push_str(trimmed);
-    if needs_semi {
-        out.push(';');
-    }
-    out.push(' ');
-    out.push_str(&functional_style);
+    let mut out = String::with_capacity(trimmed.len() + 2 + functional_style.len());
+    push_terminated_style(&mut out, trimmed);
+    push_terminated_style(&mut out, &functional_style);
     Cow::Owned(out)
 }
 
