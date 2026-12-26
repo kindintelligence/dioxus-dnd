@@ -9,6 +9,7 @@ use crate::core::access::TryAccess;
 use crate::core::hooks::{try_use_zone_registry, use_dnd, SettleCapability, SettleFlag};
 use crate::core::modifiers::{apply_modifiers, DragModifier, ModifierCtx};
 use crate::core::monitor::DragSnapshot;
+use crate::core::platform;
 use crate::core::registry::ZoneRegistry;
 use crate::core::state::DndContext;
 use crate::core::types::{
@@ -547,7 +548,7 @@ pub fn DragOverlay<T: DndPayload>(
         }
         settle_phase.set(SettlePhase::Measuring(generation));
         spawn(async move {
-            let r = m.get_client_rect().await;
+            let measured = platform::laid_out_rect(&m).await;
             if peek_settle_token(&dnd, membership) != Some(generation) {
                 return;
             }
@@ -559,11 +560,10 @@ pub fn DragOverlay<T: DndPayload>(
                 settled(generation);
                 return;
             }
-            let Ok(r) = r else {
+            let Ok(from) = measured else {
                 settled(generation);
                 return;
             };
-            let from = Rect::from(r);
             // Re-read the settle target in case a retarget arrived during measurement.
             let Some(to) = dnd.settling_rect_peek() else {
                 settled(generation);

@@ -3,12 +3,15 @@
 //! shim is a no-op or `None`.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use dioxus::core::Task;
+use dioxus::html::MountedResult;
 use dioxus::prelude::*;
 use futures_util::FutureExt;
 
 use super::access::TryAccess;
+use super::components::{sleep_or_pending, timers_run};
 use super::monitor::CancelReason;
 use super::types::{PointerId, Rect, Size};
 
@@ -56,6 +59,24 @@ pub(crate) fn flip_rect(node: &MountedData) -> Option<Rect> {
     #[cfg(not(feature = "web"))]
     let _ = node;
     None
+}
+
+const LAYOUT_POLL: Duration = Duration::from_millis(16);
+const LAYOUT_POLLS: usize = 10;
+
+/// Measure a node that may have only just mounted. dioxus-native fires
+/// `onmounted` before the first layout, when every rect reads as all zeros, so
+/// poll until it has one.
+pub(crate) async fn laid_out_rect(node: &MountedData) -> MountedResult<Rect> {
+    let mut rect = Rect::from(node.get_client_rect().await?);
+    for _ in 0..LAYOUT_POLLS {
+        if rect != Rect::default() || !timers_run() {
+            break;
+        }
+        sleep_or_pending(LAYOUT_POLL).await;
+        rect = Rect::from(node.get_client_rect().await?);
+    }
+    Ok(rect)
 }
 
 /// Generation-fenced pointer capture owner shared across a component's gesture

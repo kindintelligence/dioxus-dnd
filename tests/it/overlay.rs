@@ -810,9 +810,8 @@ struct SettleProbe {
     settled: Rc<Cell<usize>>,
 }
 
-/// A default 200ms glide from `(0, 0)` to `(300, 0)`, measured and playing.
-/// Nothing dispatches `transitionend`, as under dioxus-native.
-fn mount_gliding_overlay(probe: &SettleProbe) -> (TestDom, ElementIdTracker) {
+/// An overlay settling to `(300, 0)` whose ghost has not mounted yet.
+fn settling_overlay(probe: &SettleProbe) -> (TestDom, ElementIdTracker) {
     fn app() -> Element {
         rsx! {
             DndProvider::<u32> { Scene {} }
@@ -844,6 +843,13 @@ fn mount_gliding_overlay(probe: &SettleProbe) -> (TestDom, ElementIdTracker) {
         let _ = dnd.take_settling(Rect::new(300.0, 0.0, 40.0, 40.0));
     });
     flush_dom(&mut dom, &mut ids);
+    (dom, ids)
+}
+
+/// A default 200ms glide from `(0, 0)` to `(300, 0)`, measured and playing.
+/// Nothing dispatches `transitionend`, as under dioxus-native.
+fn mount_gliding_overlay(probe: &SettleProbe) -> (TestDom, ElementIdTracker) {
+    let (mut dom, mut ids) = settling_overlay(probe);
     let at_rest = TestMounted::new(Rect::new(0.0, 0.0, 40.0, 40.0), Rc::default());
     dispatch_mounted(&mut dom, ids.id("ghost"), at_rest);
     flush_dom(&mut dom, &mut ids);
@@ -906,4 +912,20 @@ async fn retargeting_a_glide_restarts_its_deadline() {
 
     advance(&mut dom, &mut ids, Duration::from_millis(50)).await;
     assert_eq!(probe.settled.get(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_ghost_mounted_before_its_first_layout_glides_from_where_it_lands() {
+    let probe = SettleProbe::default();
+    let (mut dom, mut ids) = settling_overlay(&probe);
+    // dioxus-native fires `onmounted` before layout, so the first read is all zeros.
+    let rect = Rc::new(Cell::new(Rect::default()));
+    let ghost = TestMounted::tracking(rect.clone(), Rc::default());
+    dispatch_mounted(&mut dom, ids.id("ghost"), ghost);
+    flush_dom(&mut dom, &mut ids);
+
+    rect.set(Rect::new(100.0, 0.0, 40.0, 40.0));
+    advance(&mut dom, &mut ids, Duration::from_millis(16)).await;
+    let html = dioxus_ssr::render(dom.vdom());
+    assert!(html.contains("translate(200px, 0px)"), "{html}");
 }

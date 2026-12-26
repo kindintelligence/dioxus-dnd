@@ -9,19 +9,20 @@
 - Companion: `BLITZ-TRACKING-ISSUE.md` (draft issue body mapping each
   module to works-as-is / needs-native-impl / N-A-under-Blitz).
 
-**Honesty rule**: this crate has never been run under Blitz. **In source** means
-dioxus-native implements the behavior in the version above; **missing** means its
-source lacks it; everything else is **unknown**. Do not promote any of them to
-"works" without running it.
+**Honesty rule**: **works** means seen in a real dioxus-native window (macOS,
+2026-12-26: one `Draggable`, two `DropZone`s and a settling `DragOverlay`, dragged
+by mouse). **In source** means dioxus-native implements it in the version above
+but nobody has run it with this crate; **missing** means its source lacks it;
+everything else is **unknown**. Only a run promotes a status to "works".
 
 ## Summary table
 
 | # | Behavior | Depended on by | Without it | Blitz status |
 |---|---|---|---|---|
-| 1 | Pointer events (`pointerdown/move/up/cancel`) | the entire pointer path | no pointer drags at all | in source |
+| 1 | Pointer events (`pointerdown/move/up/cancel`) | the entire pointer path | no pointer drags at all | works (mouse) |
 | 2 | Native pointer capture (`MountedData::{set,release}_pointer_capture`) | capture-solid mouse drags | falls back to capture substitute; already optional | in source |
-| 3 | `MountedData::get_client_rect` | every rect measurement | no hit-testing: drags never find zones | in source |
-| 4 | CSS transitions + `transitionend` | settle glide, FLIP | settle ends on a timer; FLIP jumps | `transitionend` missing |
+| 3 | `MountedData::get_client_rect` | every rect measurement | no hit-testing: drags never find zones | works; all zeros until the first layout |
+| 4 | CSS transitions + `transitionend` | settle glide, FLIP | settle ends on a timer; FLIP jumps | transitions work; `transitionend` missing |
 | 5 | `prefers-reduced-motion` media query | all motion | motion plays for users who opted out | unknown |
 | 6 | Async timers (`dioxus-timers`: hold, spring-expand, auto-scroll clock) | touch hold-to-drag, tree expand, auto-scroll | none (renderer-independent via `dioxus-timers`) | structurally works (uses Tokio on native) |
 | 7 | `tabindex` / keyboard focus / `keydown` | keyboard drags | no keyboard operation | in source |
@@ -30,7 +31,7 @@ source lacks it; everything else is **unknown**. Do not promote any of them to
 | 10 | `onscroll` (`ScrollEvent`) + `onvisible` / IntersectionObserver | `AutoScroll::on_scroll`, virtualized-list recipe | `AutoScroll::on_scroll` silent on manual scrolls; virtualization recipe dead; core unaffected | `onscroll` in source; `onvisible` missing |
 | 11 | HTML5 `DataTransfer` / `DragEvent` | native boundary modules | file drops, drag-out, typed transport dead | drop events in source; drag-out missing |
 | 12 | `touch-action` CSS | touch scroll-vs-drag arbitration | page pans fight drags on touch | in source |
-| 13 | `position: fixed` + `transform` | ghost, capture substitute | ghost mispositioned / substitute dead | unknown |
+| 13 | `position: fixed` + `transform` | ghost, capture substitute | ghost mispositioned / substitute dead | works (ghost) |
 | 14 | HTML file input + `document::eval` | `FileDropZone` click-to-choose | picker path dead; OS drops still work if #11 does | missing (`eval` does nothing) |
 
 ## 1. Pointer events and their fields
@@ -48,7 +49,8 @@ Without it: nothing drags by pointer. Keyboard drags (7) would be the only
 input. This is the load-bearing dependency; everything else degrades,
 this one doesn't.
 
-Blitz status: **in source**. `pointerdown/move/up/cancel` are delivered with
+Blitz status: **works** with a mouse; touch and pen are in source.
+`pointerdown/move/up/cancel` are delivered with
 `pointer_id`, `is_primary` and a `mouse`/`pen`/`touch` pointer type.
 
 ## 2. Native pointer capture (`MountedData::{set,release}_pointer_capture`)
@@ -86,8 +88,10 @@ never drop. (This is a documented failure mode already: dioxus-web without
 the `mounted` feature behaves exactly this way - see `Cargo.toml`'s
 dev-dependency comment.)
 
-Blitz status: **in source**. `get_client_rect` returns the laid-out bounding
-rect; scroll offset, scroll size, `scroll` and `scroll_to` are implemented too.
+Blitz status: **works**, with two differences from the web. `onmounted` fires
+before the first layout, when every rect reads as all zeros, so mount-time reads
+go through `platform::laid_out_rect`, which waits for one. Rects also ignore
+`transform`. Scroll offset, scroll size, `scroll` and `scroll_to` are in source.
 
 ## 4. CSS transitions + `transitionend`
 
@@ -102,9 +106,9 @@ Without it: `FlipItem` degrades to a jump (visual only), and a settle glide
 finishes on a timer instead, 100ms after its configured duration
 (`TRANSITION_END_GRACE` in `src/core/components/overlay.rs`).
 
-Blitz status: **`transitionend` missing**. Blitz has no transition event, and
-dioxus-native's `convert_transition_data` is `unimplemented!`, so settles there
-end on that timer.
+Blitz status: **transitions work, `transitionend` missing**. Blitz has no
+transition event, and dioxus-native's `convert_transition_data` is
+`unimplemented!`, so settles there end on that timer.
 
 ## 5. `prefers-reduced-motion`
 
@@ -229,8 +233,8 @@ Without correct fixed-positioning/transform: the ghost detaches from the
 pointer or the substitute fails to cover the viewport - both visually
 fatal for pointer drags.
 
-Blitz status: **unknown, structurally likely** (core CSS layout), left
-unverified per the honesty rule.
+Blitz status: **works** for the ghost and its settle glide. The capture
+substitute has not been exercised, as native capture succeeds.
 
 ## 14. HTML file input + `document::eval`
 

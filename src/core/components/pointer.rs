@@ -26,11 +26,18 @@ pub(crate) const fn touch_style(touch: TouchSense) -> &'static str {
     }
 }
 
+/// Whether a timer can fire here: native ones need a Tokio runtime.
+pub(crate) fn timers_run() -> bool {
+    #[cfg(not(target_family = "wasm"))]
+    return tokio::runtime::Handle::try_current().is_ok();
+    #[cfg(target_family = "wasm")]
+    true
+}
+
 /// Sleep via `dioxus-timers`, staying pending when called outside a Tokio
 /// runtime on native targets (e.g., synchronous headless `VirtualDom` or SSR tests).
 pub(crate) async fn sleep_or_pending(duration: Duration) {
-    #[cfg(not(target_family = "wasm"))]
-    if tokio::runtime::Handle::try_current().is_err() {
+    if !timers_run() {
         tracing::debug!(
             target: "dioxus_dnd::timer",
             ?duration,

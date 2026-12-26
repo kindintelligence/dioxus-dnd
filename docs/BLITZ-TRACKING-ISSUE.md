@@ -22,12 +22,14 @@ reconciliation).
 
 ## Blocking questions (everything else hangs on these)
 
-Answered from the dioxus-native source at alpha.4 (Blitz `0.3.0-beta.6`), not by
-running it:
+Answered by dragging a card in a real dioxus-native window at alpha.4 (Blitz
+`0.3.0-beta.6`, macOS, mouse only):
 
 1. Does Blitz deliver pointer events with `pointer_id` and `pointerType`,
-   including `pointercancel`? **Yes.** (Contract #1)
-2. Does `MountedData::get_client_rect` return real layout rects? **Yes.** (#3)
+   including `pointercancel`? **Yes** for a mouse; `pointercancel`, touch and pen
+   are in its source but were not tried. (Contract #1)
+2. Does `MountedData::get_client_rect` return real layout rects? **Yes, after the
+   first layout.** `onmounted` fires before it, so core waits for one. (#3)
 3. Does `transitionend` fire? **No**, so a settle glide ends on core's own
    timer, 100ms after its duration. (#4)
 
@@ -37,8 +39,8 @@ running it:
 |---|---|---|
 | `core::machine`, `core::modifiers`, `core::model`, `core::registry`, `core::strings`, `core::viewport` | **works as is** | pure Rust, no renderer contact |
 | `core::world` + `DragSim` (`test`) | **works as is** | host-neutral by design; headless tests already prove it |
-| `core::components` pointer path (`Draggable`, `DropZone`, `DndProvider`, delivery) | **should work** | pointer events in, rect measurement for hit-testing; `MountedData` pointer capture when supported (#2), with capture substitute covering `NotSupported`/in-flight |
-| `core::components::overlay` (ghost + settle) | **should work if #13 holds** | settle ends on a timer without `transitionend` (#4) |
+| `core::components` pointer path (`Draggable`, `DropZone`, `DndProvider`, delivery) | **works (mouse)** | pointer events in, rect measurement for hit-testing; `MountedData` pointer capture when supported (#2), with capture substitute covering `NotSupported`/in-flight |
+| `core::components::overlay` (ghost + settle) | **works** | settle ends on a timer without `transitionend` (#4) |
 | `core::components::pointer` hold clock (`TouchSense::Auto` long-press) | **works as is** | `dioxus-timers::sleep` (Tokio on native, zero DOM/CSS animations) (#6) |
 | `a11y` reorder buttons | **works as is** | plain click handlers |
 | `a11y` live region / keyboard drags | **keyboard should work; live region unknown** | `tabindex`/`keydown` are in source (#7); `aria-live`→AccessKit mapping unverified (#8) |
@@ -52,9 +54,8 @@ running it:
 | `debug` (`DndDebugOverlay`) | **works if #13 holds** | fixed-position divs |
 | `desktop` (tao/wry glue) | **N/A under Blitz, out of scope** | winit host = separate backend effort |
 
-## Suggested first verification pass
+## Next verification pass
 
-Smallest end-to-end probe: one `DndProvider` + two `DropZone`s + one
-`Draggable` + `DragOverlay` under dioxus-native, mouse only. That single
-scene confirms blocking questions 1-2 and settles the verdict for ~70% of
-the table above.
+The first scene (one `DndProvider`, two `DropZone`s, one `Draggable`, a settling
+`DragOverlay`, mouse only) works. Next: `SortableList` reordering, keyboard drags,
+touch, and `AutoScroll`.

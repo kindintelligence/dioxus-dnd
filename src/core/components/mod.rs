@@ -7,7 +7,7 @@ use dioxus::html::MountedData;
 use dioxus::prelude::*;
 
 use crate::core::state::DndContext;
-use crate::core::types::{ElementTag, Rect, SettleGeneration};
+use crate::core::types::{ElementTag, SettleGeneration};
 use crate::core::world::JoinedWindow;
 
 mod delivery;
@@ -122,7 +122,7 @@ pub(crate) use delivery::{
     deliver_drop, drop_query, update_drag_hover, DropCompletion, SettleRoute,
 };
 pub(crate) use handle::{ActivatorContext, PendingActivation};
-pub(crate) use pointer::{pointer_client, primary_press, sleep_or_pending, DelayTimer};
+pub(crate) use pointer::{pointer_client, primary_press, sleep_or_pending, timers_run, DelayTimer};
 pub(crate) use release::{release, release_pointer, ReceivingWindow, Released};
 
 /// Z-index for full-viewport pointer-capture fallback shields (below `OVERLAY_Z_INDEX`).
@@ -252,9 +252,9 @@ pub(crate) fn retarget_settle_node<T: Clone + 'static>(
         return;
     }
     spawn(async move {
-        if let Ok(r) = mounted.get_client_rect().await {
+        if let Ok(rect) = crate::core::platform::laid_out_rect(&mounted).await {
             if peek_settle_token(&dnd, membership) == Some(expected) {
-                dnd.retarget_settle(Rect::from(r));
+                dnd.retarget_settle(rect);
             }
         }
     });
