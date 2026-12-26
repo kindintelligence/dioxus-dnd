@@ -1524,6 +1524,11 @@ async fn touch_hold_capture_shield_autoscroll_file_drop_and_settle_slot_preserve
         assert!(dsim.release(dom.vdom()).is_some());
         sim.flush(&mut dom);
 
+        // The simulator answers rect reads at once, so the ghost waits for a layout.
+        for _ in 0..11 {
+            sim.advance(&mut dom, Duration::from_millis(4)).await;
+        }
+
         let settle_tr = sim.find_by_attr("id", "settle-tr");
         assert_eq!(sim.style_prop(settle_tr, "visibility"), Some("hidden"));
         let overlay = sim.find_by_attr("id", "core-overlay");

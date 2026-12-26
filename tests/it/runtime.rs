@@ -7328,3 +7328,32 @@ async fn a_zone_mounted_mid_drag_before_its_first_layout_becomes_hittable() {
         "{html}"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn flip_item_glides_when_its_new_rect_arrives_after_the_render() {
+    fn app() -> Element {
+        let epoch = use_context::<std::rc::Rc<Cell<usize>>>();
+        rsx! { FlipItem { id: "flip-row", epoch: epoch.get(), "row" } }
+    }
+    let epoch = std::rc::Rc::new(Cell::new(0usize));
+    let mut dom = TestDom::new(app).with_root_context(epoch.clone());
+    let mut ids = ElementIdTracker::default();
+    dom.rebuild(&mut ids);
+    let rect = std::rc::Rc::new(Cell::new(Rect::new(0.0, 10.0, 100.0, 40.0)));
+    let row = TestMounted::tracking(rect.clone(), std::rc::Rc::default());
+    dispatch_mounted(&mut dom, ids.id("flip-row"), row);
+    next_layout(&mut dom, &mut ids).await;
+
+    // dioxus-native still reports the old rect until it lays out the new order.
+    epoch.set(1);
+    dom.mark_dirty(ScopeId::APP);
+    flush_dom(&mut dom, &mut ids);
+    rect.set(Rect::new(0.0, 90.0, 100.0, 40.0));
+    advance(&mut dom, &mut ids, std::time::Duration::from_millis(4)).await;
+    let html = dioxus_ssr::render(dom.vdom());
+    assert!(html.contains("translate(0px, -80px)"), "{html}");
+
+    next_layout(&mut dom, &mut ids).await;
+    let html = dioxus_ssr::render(dom.vdom());
+    assert!(html.contains("transform: none;"), "{html}");
+}

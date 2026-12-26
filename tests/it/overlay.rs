@@ -848,11 +848,11 @@ fn settling_overlay(probe: &SettleProbe) -> (TestDom, ElementIdTracker) {
 
 /// A default 200ms glide from `(0, 0)` to `(300, 0)`, measured and playing.
 /// Nothing dispatches `transitionend`, as under dioxus-native.
-fn mount_gliding_overlay(probe: &SettleProbe) -> (TestDom, ElementIdTracker) {
+async fn mount_gliding_overlay(probe: &SettleProbe) -> (TestDom, ElementIdTracker) {
     let (mut dom, mut ids) = settling_overlay(probe);
     let at_rest = TestMounted::new(Rect::new(0.0, 0.0, 40.0, 40.0), Rc::default());
     dispatch_mounted(&mut dom, ids.id("ghost"), at_rest);
-    flush_dom(&mut dom, &mut ids);
+    next_layout(&mut dom, &mut ids).await;
     assert!(
         dioxus_ssr::render(dom.vdom()).contains("translate(300px, 0px)"),
         "precondition: the glide is playing"
@@ -863,7 +863,7 @@ fn mount_gliding_overlay(probe: &SettleProbe) -> (TestDom, ElementIdTracker) {
 #[tokio::test(start_paused = true)]
 async fn a_glide_that_never_hears_transitionend_still_settles_once() {
     let probe = SettleProbe::default();
-    let (mut dom, mut ids) = mount_gliding_overlay(&probe);
+    let (mut dom, mut ids) = mount_gliding_overlay(&probe).await;
 
     advance(&mut dom, &mut ids, Duration::from_millis(200)).await;
     assert_eq!(
@@ -883,7 +883,7 @@ async fn a_glide_that_never_hears_transitionend_still_settles_once() {
 #[tokio::test(start_paused = true)]
 async fn an_overdue_glide_does_not_end_the_next_one() {
     let probe = SettleProbe::default();
-    let (mut dom, mut ids) = mount_gliding_overlay(&probe);
+    let (mut dom, mut ids) = mount_gliding_overlay(&probe).await;
     advance(&mut dom, &mut ids, Duration::from_millis(250)).await;
 
     let mut dnd = probe.dnd.get().expect("context captured");
@@ -901,7 +901,7 @@ async fn an_overdue_glide_does_not_end_the_next_one() {
 #[tokio::test(start_paused = true)]
 async fn retargeting_a_glide_restarts_its_deadline() {
     let probe = SettleProbe::default();
-    let (mut dom, mut ids) = mount_gliding_overlay(&probe);
+    let (mut dom, mut ids) = mount_gliding_overlay(&probe).await;
     advance(&mut dom, &mut ids, Duration::from_millis(250)).await;
 
     let mut dnd = probe.dnd.get().expect("context captured");

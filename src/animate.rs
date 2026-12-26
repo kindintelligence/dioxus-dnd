@@ -279,8 +279,8 @@ pub fn FlipItem(
             }
         }
         spawn(async move {
-            match m.get_client_rect().await {
-                Ok(r) => {
+            match platform::laid_out_rect(&m).await {
+                Ok(raw) => {
                     if !measurement_generation
                         .try_read()
                         .while_alive()
@@ -295,7 +295,6 @@ pub fn FlipItem(
                         Some(FlipPhase::Invert(d)) => Some(d),
                         Some(FlipPhase::Rest) | None => None,
                     };
-                    let raw = Rect::from(r);
                     let now = match active_invert {
                         Some(d) => raw.translate(Point::new(-d.x, -d.y)),
                         None => raw,
@@ -346,7 +345,7 @@ pub fn FlipItem(
         let node = mounted.read().clone();
         if let Some(m) = node {
             spawn(async move {
-                let _ = m.get_client_rect().await;
+                let _ = platform::laid_out_rect(&m).await;
                 if measurement_generation
                     .try_read()
                     .while_alive()
@@ -395,7 +394,7 @@ pub fn FlipItem(
             }
             let generation = measurement_generation.write().advance();
             spawn(async move {
-                if let Ok(r) = data.get_client_rect().await {
+                if let Ok(rect) = platform::laid_out_rect(&data).await {
                     if !measurement_generation
                         .try_read()
                         .while_alive()
@@ -405,7 +404,7 @@ pub fn FlipItem(
                         return;
                     }
                     if let Some(mut slot) = prev.try_write().while_alive() {
-                        *slot = Some(Rect::from(r));
+                        *slot = Some(rect);
                     }
                 }
             });
