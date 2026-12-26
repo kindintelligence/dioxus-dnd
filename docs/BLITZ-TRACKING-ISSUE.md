@@ -43,10 +43,10 @@ Answered by dragging a card in a real dioxus-native window at alpha.4 (Blitz
 | `core::components::overlay` (ghost + settle) | **works** | settle ends on a timer without `transitionend` (#4) |
 | `core::components::pointer` hold clock (`TouchSense::Auto` long-press) | **works as is** | `dioxus-timers::sleep` (Tokio on native, zero DOM/CSS animations) (#6) |
 | `a11y` reorder buttons | **works as is** | plain click handlers |
-| `a11y` live region / keyboard drags | **keyboard should work; live region unknown** | `tabindex`/`keydown` are in source (#7); `aria-live`→AccessKit mapping unverified (#8) |
+| `a11y` live region / keyboard drags | **keyboard works; live region unknown** | rows take focus from Tab, not a click (#7); `aria-live`→AccessKit mapping unverified (#8) |
 | `animate` (`FlipItem`) | **degrades to jump-into-place** | inline CSS transitions (#4); already the documented no-`web`-feature caveat |
-| `autoscroll` | **should work** | 60 Hz clock uses `dioxus-timers` (#6), scrolls via `MountedData::scroll` (#3), and observes offsets via native `onscroll` (`ScrollEvent`) (#10) |
-| `sortable`, `grid`, `tree`, `multiselect`, `canvas` | **works if the pointer path works** | pure consumers of core + data-attribute styling (#9); `tree` spring-expand uses `dioxus-timers` (#6) |
+| `autoscroll` | **works** | 60 Hz clock uses `dioxus-timers` (#6), scrolls via `MountedData::scroll` (#3), and observes offsets via native `onscroll` (`ScrollEvent`) (#10) |
+| `sortable`, `grid`, `tree`, `multiselect`, `canvas` | **`SortableList` works; the rest should** | pure consumers of core + data-attribute styling (#9); `tree` spring-expand uses `dioxus-timers` (#6) |
 | `files` (OS drops + click picker) | **drops should work; picker does not** | drop events carry files (#11); click-to-choose relies on `document::eval`, which does nothing there (#14) |
 | `dragout` (drag out to other apps) | **N/A under Blitz** | no `dragstart` event (#11) |
 | `external` + `external::typed` (`serde`) | **should work** | drop events carry a `DataTransfer` (#11) |
@@ -56,6 +56,5 @@ Answered by dragging a card in a real dioxus-native window at alpha.4 (Blitz
 
 ## Next verification pass
 
-The first scene (one `DndProvider`, two `DropZone`s, one `Draggable`, a settling
-`DragOverlay`, mouse only) works. Next: `SortableList` reordering, keyboard drags,
-touch, and `AutoScroll`.
+Mouse drags, settling, `SortableList` (mouse and keyboard) and `AutoScroll` work.
+Next: touch, `SortableGroup` boards, trees, `FlipItem` and OS file drops.
