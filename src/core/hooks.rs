@@ -1,5 +1,6 @@
 //! Hooks for providing and consuming the drag context.
 
+use crate::core::access::TryAccess;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -7,7 +8,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use dioxus::html::MountedData;
 use dioxus::prelude::*;
 
-use super::components::update_drag_hover;
+use super::components::{drop_query, update_drag_hover, ZoneState};
+use super::effects::DropQuery;
 use super::registry::{
     RectRefresh, RefreshThunkId, ZonePolicy, ZoneRecord, ZoneRegistration, ZoneRegistry,
 };
@@ -42,7 +44,7 @@ impl<T> Clone for SettleFlag<T> {
 impl<T> SettleFlag<T> {
     pub(crate) fn arm(self, capability: SettleCapability) {
         let mut armed = self.armed;
-        if let Ok(mut value) = armed.try_write() {
+        if let Some(mut value) = armed.try_write().while_alive() {
             if *value != Some(capability) {
                 *value = Some(capability);
             }
@@ -50,13 +52,16 @@ impl<T> SettleFlag<T> {
     }
 
     pub(crate) fn is_armed(self) -> bool {
-        matches!(self.armed.try_read().as_deref(), Ok(Some(_)))
+        matches!(
+            self.armed.try_read().while_alive().as_deref(),
+            Some(Some(_))
+        )
     }
 
     /// Releases `capability` if still active; returns whether it owned the slot.
     pub(crate) fn release(self, capability: SettleCapability) -> bool {
         let mut armed = self.armed;
-        let Ok(mut value) = armed.try_write() else {
+        let Some(mut value) = armed.try_write().while_alive() else {
             return false;
         };
         if *value != Some(capability) {
@@ -80,10 +85,9 @@ pub fn use_dnd_provider<T: Clone + 'static>() -> DndContext<T> {
         armed: CopyValue::new(None),
         marker: std::marker::PhantomData,
     });
-    // Publish `None` too so nested providers shadow ancestor membership like contexts.
-    // A distinct `dioxus-desktop` `DesktopContext` (from a declarative `Window`
-    // rendered inside another window's provider) is treated as a fresh window.
-    let membership = use_hook(move || {
+    // Provide `None` too, so a nested provider shadows an ancestor's membership. An ancestor
+    // in another OS window (a declarative `Window` portal) does not count as nesting.
+    let joined_share = use_hook(move || {
         let host_window = super::platform::current_host_window_token();
         let ancestor = try_consume_context::<WorldMembership<T>>();
         let has_same_window_ancestor = ancestor.is_some_and(|a| a.is_same_window(host_window));
@@ -91,40 +95,48 @@ pub fn use_dnd_provider<T: Clone + 'static>() -> DndContext<T> {
             .filter(|a| !a.is_same_window(host_window))
             .and_then(|a| a.joined)
             .map(|j| j.geometry);
-        let joined = try_consume_context::<DndWorld<T>>()
+        let joined_share = try_consume_context::<DndWorld<T>>()
             .filter(|_| !has_same_window_ancestor)
-            .map(|world| {
-                // Across a declarative `Window` portal, ignore an inherited outer
-                // `WindowGeometry` if the child window did not install its own feed.
+            .and_then(|world| {
+                // The outer window's geometry does not describe this window.
                 let geometry = try_consume_context::<WindowGeometry>()
                     .filter(|g| Some(*g) != ancestor_geometry)
                     .unwrap_or_default();
-                let key = world.join(
+                let (key, share) = world.join(
                     geometry,
                     registry,
                     settle_flag,
                     Callback::new(move |_| registry.refresh_rects()),
-                );
-                JoinedWindow {
+                )?;
+                let joined = JoinedWindow {
                     world,
                     key,
                     geometry,
-                }
+                };
+                Some((joined, share))
             });
         provide_context(WorldMembership::<T> {
-            joined,
+            joined: joined_share.as_ref().map(|(joined, _)| *joined),
             host_window,
         });
-        joined
+        joined_share
     });
+    let membership = joined_share.as_ref().map(|(joined, _)| *joined);
+    // The share keeps the world alive until this window has left it.
     use_drop(move || {
-        if let Some(j) = membership {
-            j.world.leave(j.key);
+        if let Some((joined, _share)) = joined_share {
+            joined.world.leave(joined.key);
         }
     });
     let ctx = use_context_provider(move || match membership {
         Some(j) => j.world.context(),
-        None => DndContext::managed(state, announcement),
+        None => DndContext::from_parts(state, announcement),
+    });
+    use_drop(move || {
+        if membership.is_none() {
+            let mut ctx = ctx;
+            ctx.abandon_release();
+        }
     });
 
     use_rect_refresh_provider();
@@ -165,7 +177,7 @@ pub fn use_dnd_provider<T: Clone + 'static>() -> DndContext<T> {
 /// it to descendants.
 pub(crate) fn use_rect_refresh_provider() -> RectRefresh {
     let bus = use_hook(|| {
-        // Plain context lookup (not the memoizing hook - we're inside one).
+        // Plain context lookup: this closure already runs inside `use_hook`.
         try_consume_context::<RectRefresh>().unwrap_or_default()
     });
     use_context_provider(|| bus);
@@ -340,8 +352,8 @@ pub(crate) struct RegisteredZoneArgs<T: Clone + 'static> {
     pub(crate) label: Option<String>,
     pub(crate) priority: i32,
     pub(crate) on_drop: Callback<DropOutcome<T>>,
-    pub(crate) accepts: Option<Callback<T, bool>>,
-    pub(crate) policy: ZonePolicy<T>,
+    pub(crate) accepts: Option<Callback<DropQuery<T>, bool>>,
+    pub(crate) policy: ZonePolicy,
 }
 
 /// Register a zone in `registry`, unregister on unmount, and keep `zone_id`,
@@ -365,11 +377,11 @@ pub(crate) fn use_registered_zone_args<T: Clone + PartialEq + 'static>(
         record.label = label.clone();
         record.accepts = accepts;
         record.priority = priority;
-        CopyValue::new(registry.register_with_policy(record, policy.clone()))
+        CopyValue::new(registry.register_with_policy(record, policy))
     });
     use_drop(move || {
-        if let Ok(reg) = current_reg.try_read() {
-            registry.unregister_registration(*reg);
+        if let Some(reg) = current_reg.try_read().while_alive() {
+            registry.unregister(*reg);
         }
     });
     use_effect(use_reactive!(|(
@@ -384,7 +396,7 @@ pub(crate) fn use_registered_zone_args<T: Clone + PartialEq + 'static>(
         let tracked_id = registration.zone_id();
         if tracked_id != zone_id {
             let previous = registry.get(tracked_id);
-            registry.unregister_registration(registration);
+            registry.unregister(registration);
             let mut record = ZoneRecord::new(zone_id, on_drop);
             record.parent = parent;
             record.label = label;
@@ -447,8 +459,8 @@ impl<T: Clone + 'static> GeometrySink for RegistryGeometrySink<T> {
     }
 }
 
-/// Fans out one bridge element's mounted handle and measured rect across
-/// every [`use_bridge_world`] registry without allocating child-scope signals.
+/// Fans out one bridge element's mounted handle and measured rect to every
+/// [`use_bridge_world`] registry.
 #[derive(Clone, Default)]
 pub struct BridgeGeometry {
     state: Rc<RefCell<BridgeGeometryState>>,
@@ -575,18 +587,7 @@ impl BridgeGeometry {
     }
 }
 
-/// Live, type-erased state of one payload world at a bridge zone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub struct BridgeWorld {
-    /// An acceptable drag of this world's payload is in flight.
-    pub active: bool,
-    /// That drag currently hovers this zone.
-    pub over: bool,
-    /// A rejecting drag of this world's payload currently hovers this zone.
-    pub rejected: bool,
-}
-
-struct BridgeWorldRegistration {
+struct BridgeRegistration {
     zone_id: ZoneId,
     geometry: BridgeGeometry,
     registration: ZoneRegistration,
@@ -603,21 +604,19 @@ pub fn use_bridge_world_with_priority<T: DndPayload>(
     zone_id: ZoneId,
     parent: Option<ZoneId>,
     label: Option<String>,
-    accepts: Option<Callback<T, bool>>,
+    accepts: Option<Callback<DropQuery<T>, bool>>,
     on_drop: EventHandler<DropOutcome<T>>,
     geometry: BridgeGeometry,
     priority: i32,
-) -> BridgeWorld {
+) -> ZoneState {
     let dnd = use_dnd::<T>();
     let joined = use_joined_window::<T>();
     let mut reg = use_zone_registry::<T>();
     let on_drop = use_callback(move |outcome| on_drop.call(outcome));
     // Stable callback slot refreshed each render so delivery and styling see the
     // current `accepts` without a post-render registry sync pass.
-    let registered_accepts = use_callback(move |payload| {
-        accepts
-            .map(|callback| callback.call(payload))
-            .unwrap_or(true)
+    let registered_accepts = use_callback(move |query: DropQuery<T>| {
+        accepts.is_none_or(|callback| callback.call(query))
     });
     let has_accepts = accepts.is_some();
     let registrations = use_hook(|| {
@@ -628,7 +627,7 @@ pub fn use_bridge_world_with_priority<T: DndPayload>(
         record.accepts = has_accepts.then_some(registered_accepts);
         let registration = reg.register(record);
         let writer = geometry.register(reg, registration);
-        Rc::new(RefCell::new(Some(BridgeWorldRegistration {
+        Rc::new(RefCell::new(Some(BridgeRegistration {
             zone_id,
             geometry: geometry.clone(),
             registration,
@@ -671,7 +670,7 @@ pub fn use_bridge_world_with_priority<T: DndPayload>(
         }
 
         if let Some(old) = effect_registrations.borrow_mut().take() {
-            reg.unregister_registration(old.registration);
+            reg.unregister(old.registration);
             drop(old.writer);
         }
         let mut record = ZoneRecord::new(zone_id, on_drop);
@@ -681,7 +680,7 @@ pub fn use_bridge_world_with_priority<T: DndPayload>(
         record.accepts = has_accepts.then_some(registered_accepts);
         let registration = reg.register(record);
         let writer = geometry.register(reg, registration);
-        *effect_registrations.borrow_mut() = Some(BridgeWorldRegistration {
+        *effect_registrations.borrow_mut() = Some(BridgeRegistration {
             zone_id,
             geometry,
             registration,
@@ -690,18 +689,22 @@ pub fn use_bridge_world_with_priority<T: DndPayload>(
     }));
     use_drop(move || {
         if let Some(old) = registrations.borrow_mut().take() {
-            reg.unregister_registration(old.registration);
+            reg.unregister(old.registration);
             drop(old.writer);
         }
     });
 
     let dragging = dnd.dragging();
-    let acceptable = dragging
-        && dnd.proposed_effect() != DropEffect::None
-        && match accepts {
-            Some(cb) => dnd.payload().is_some_and(|p| cb.call(p)),
-            None => dnd.has_payload(),
-        };
+    let acceptable = dragging && {
+        let proposed = dnd.proposed_effect();
+        proposed != DropEffect::None
+            && match accepts {
+                Some(cb) => dnd
+                    .payload()
+                    .is_some_and(|p| cb.call(drop_query(&dnd, p, proposed))),
+                None => dnd.has_payload(),
+            }
+    };
     // Memoize hover and rejection so hovering unrelated zones does not re-render this bridge.
     let is_over_memo = use_memo(use_reactive!(|(acceptable, zone_id)| {
         acceptable && is_zone_over(&dnd, joined, zone_id)
@@ -710,14 +713,11 @@ pub fn use_bridge_world_with_priority<T: DndPayload>(
     let is_rejected_memo = use_memo(use_reactive!(|(dragging, acceptable, zone_id)| {
         dragging && !acceptable && is_zone_rejected(&dnd, joined, zone_id)
     }));
-    BridgeWorld {
-        active: acceptable,
-        over: is_over_memo(),
-        rejected: is_rejected_memo(),
-    }
+    ZoneState::new(acceptable, is_over_memo(), is_rejected_memo())
 }
 
 /// Register `zone_id` in `T`'s payload world and return its live state.
+///
 /// Call once per coexisting payload type with the same id and [`BridgeGeometry`].
 ///
 /// # Panics
@@ -727,15 +727,14 @@ pub fn use_bridge_world<T: DndPayload>(
     zone_id: ZoneId,
     parent: Option<ZoneId>,
     label: Option<String>,
-    accepts: Option<Callback<T, bool>>,
+    accepts: Option<Callback<DropQuery<T>, bool>>,
     on_drop: EventHandler<DropOutcome<T>>,
     geometry: BridgeGeometry,
-) -> BridgeWorld {
+) -> ZoneState {
     use_bridge_world_with_priority(zone_id, parent, label, accepts, on_drop, geometry, 0)
 }
 
-/// Client (viewport) coordinates of a native `DragEvent` (used by OS-boundary
-/// modules like [`crate::files`] and [`crate::external`]).
+/// Client (viewport) coordinates of a native `DragEvent`.
 #[must_use]
 pub fn client_point(evt: &DragEvent) -> Point {
     let c = evt.client_coordinates();
@@ -753,29 +752,21 @@ pub fn element_point(evt: &DragEvent) -> Point {
 mod tests {
     use super::*;
     use crate::sortable::SortableProvider;
-
-    fn capture_panic<R>(f: impl FnOnce() -> R) -> String {
-        let Err(err) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) else {
-            panic!("expected hook call to panic");
-        };
-        if let Some(msg) = err.downcast_ref::<String>() {
-            msg.clone()
-        } else if let Some(msg) = err.downcast_ref::<&'static str>() {
-            (*msg).to_string()
-        } else {
-            panic!("unexpected non-string panic payload");
-        }
-    }
+    use crate::test::harness::{expect_panic, TestDom};
 
     #[test]
     fn use_dnd_outside_provider_panics_with_actionable_message() {
         let seen = Rc::new(RefCell::new(None::<String>));
         let seen_app = seen.clone();
-        fn app(slot: Rc<RefCell<Option<String>>>) -> Element {
-            *slot.borrow_mut() = Some(capture_panic(use_dnd::<u32>));
-            rsx! {}
-        }
-        let mut dom = VirtualDom::new_with_props(app, seen_app);
+        let mut dom = TestDom::new_with_props(
+            |slot: Rc<RefCell<Option<String>>>| {
+                *slot.borrow_mut() = Some(expect_panic(|| {
+                    let _ = use_dnd::<u32>();
+                }));
+                rsx! {}
+            },
+            seen_app,
+        );
         dom.rebuild_in_place();
         let msg = seen.borrow().clone().expect("panic captured");
         assert!(msg.contains("DndProvider<u32>"), "{msg}");
@@ -797,12 +788,14 @@ mod tests {
 
         #[component]
         fn Child(props: SlotProps) -> Element {
-            *props.slot.borrow_mut() = Some(capture_panic(use_dnd::<u32>));
+            *props.slot.borrow_mut() = Some(expect_panic(|| {
+                let _ = use_dnd::<u32>();
+            }));
             rsx! {}
         }
 
         let seen = Rc::new(RefCell::new(None::<String>));
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             |props: SlotProps| {
                 rsx! {
                     SortableProvider::<u32> {
@@ -824,11 +817,15 @@ mod tests {
     fn use_zone_registry_outside_provider_panics_with_actionable_message() {
         let seen = Rc::new(RefCell::new(None::<String>));
         let seen_app = seen.clone();
-        fn app(slot: Rc<RefCell<Option<String>>>) -> Element {
-            *slot.borrow_mut() = Some(capture_panic(use_zone_registry::<u32>));
-            rsx! {}
-        }
-        let mut dom = VirtualDom::new_with_props(app, seen_app);
+        let mut dom = TestDom::new_with_props(
+            |slot: Rc<RefCell<Option<String>>>| {
+                *slot.borrow_mut() = Some(expect_panic(|| {
+                    let _ = use_zone_registry::<u32>();
+                }));
+                rsx! {}
+            },
+            seen_app,
+        );
         dom.rebuild_in_place();
         let msg = seen.borrow().clone().expect("panic captured");
         assert!(msg.contains("DndProvider<u32>"), "{msg}");
@@ -849,12 +846,14 @@ mod tests {
 
         #[component]
         fn Child(props: SlotProps) -> Element {
-            *props.slot.borrow_mut() = Some(capture_panic(use_zone_registry::<u32>));
+            *props.slot.borrow_mut() = Some(expect_panic(|| {
+                let _ = use_zone_registry::<u32>();
+            }));
             rsx! {}
         }
 
         let seen = Rc::new(RefCell::new(None::<String>));
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             |props: SlotProps| {
                 rsx! {
                     SortableProvider::<u32> {
@@ -877,11 +876,15 @@ mod tests {
     fn use_rect_refresh_outside_provider_panics_with_actionable_message() {
         let seen = Rc::new(RefCell::new(None::<String>));
         let seen_app = seen.clone();
-        fn app(slot: Rc<RefCell<Option<String>>>) -> Element {
-            *slot.borrow_mut() = Some(capture_panic(use_rect_refresh));
-            rsx! {}
-        }
-        let mut dom = VirtualDom::new_with_props(app, seen_app);
+        let mut dom = TestDom::new_with_props(
+            |slot: Rc<RefCell<Option<String>>>| {
+                *slot.borrow_mut() = Some(expect_panic(|| {
+                    let _ = use_rect_refresh();
+                }));
+                rsx! {}
+            },
+            seen_app,
+        );
         dom.rebuild_in_place();
         let msg = seen.borrow().clone().expect("panic captured");
         assert!(msg.contains("DndProvider"), "{msg}");

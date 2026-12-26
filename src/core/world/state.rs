@@ -1,28 +1,38 @@
-//! World construction and the joined-window table: process-lived state,
+//! World construction and the joined-window table: shared world storage,
 //! join/leave lifecycle, and window lookup.
 
-use std::cell::RefCell;
 use std::fmt;
-use std::mem::ManuallyDrop;
+use std::marker::PhantomData;
 
 use dioxus::prelude::*;
 
+use crate::core::access::TryAccess;
 use crate::core::hooks::SettleFlag;
-use crate::core::model::DndScope;
+use crate::core::model::{DndScope, WeakDndScope};
 use crate::core::monitor::CancelReason;
 use crate::core::registry::ZoneRegistry;
+use crate::core::session::DragCompletion;
 use crate::core::state::{DndContext, DragState};
 use crate::core::types::{GlobalPoint, Point, ZoneId};
 
-use super::drag::WorldPhase;
+use super::drag::{WorldAnchor, WorldPhase};
 use super::geometry::{WindowGeometry, WindowKey};
+use super::joined::JoinedWindow;
 use super::settle::SettleClaim;
 
-thread_local! {
-    /// Process-lived owners for every world's signals so any window can close
-    /// first without invalidating surviving windows. `ManuallyDrop` preserves
-    /// this invariant even if the UI thread exits before the process.
-    static WORLD_OWNERS: RefCell<Vec<ManuallyDrop<DndScope>>> = const { RefCell::new(Vec::new()) };
+/// One holder's share of a world's storage; the last share to drop frees it.
+pub(crate) struct WorldShare<T> {
+    _storage: DndScope,
+    _payload: PhantomData<fn() -> T>,
+}
+
+impl<T> Clone for WorldShare<T> {
+    fn clone(&self) -> Self {
+        Self {
+            _storage: self._storage.clone(),
+            _payload: PhantomData,
+        }
+    }
 }
 
 fn default_bridging(no_bridge: Option<&str>) -> bool {
@@ -33,18 +43,26 @@ fn default_bridging(no_bridge: Option<&str>) -> bool {
 }
 
 pub(super) fn try_peek_copy<V: Copy + 'static>(signal: Signal<V>) -> Option<V> {
-    signal.try_peek().ok().map(|v| *v)
+    signal.try_peek().while_alive().map(|v| *v)
 }
 
 pub(super) fn set_if_changed<V: PartialEq + 'static>(mut signal: Signal<V>, value: V) {
-    if signal.try_peek().is_ok_and(|current| *current != value) {
-        let _ = signal.try_write().map(|mut w| *w = value);
+    if signal
+        .try_peek()
+        .while_alive()
+        .is_some_and(|current| *current != value)
+    {
+        let _ = signal.try_write().while_alive().map(|mut w| *w = value);
     }
 }
 
 pub(super) fn clear_if_some<V: 'static>(mut signal: Signal<Option<V>>) {
-    if signal.try_peek().is_ok_and(|current| current.is_some()) {
-        let _ = signal.try_write().map(|mut w| *w = None);
+    if signal
+        .try_peek()
+        .while_alive()
+        .is_some_and(|current| current.is_some())
+    {
+        let _ = signal.try_write().while_alive().map(|mut w| *w = None);
     }
 }
 
@@ -105,9 +123,9 @@ impl<T: Clone + 'static> fmt::Debug for WindowRecord<T> {
 pub struct DndWorld<T: Clone + 'static> {
     pub(super) ctx: DndContext<T>,
     windows: Signal<Vec<WindowRecord<T>>>,
-    /// Origin anchor and lifecycle phase for the active world drag or settle;
-    /// `ctx.pointer()` is always in the origin window's client CSS px.
-    pub(super) active: Signal<Option<WorldPhase>>,
+    /// Where the world's drag was picked up; `ctx.pointer()` is always in
+    /// that origin window's client CSS px.
+    pub(super) active: Signal<Option<WorldAnchor>>,
     /// Active drag modifiers; kept separate from `active` so modifier changes
     /// do not invalidate drag-generation subscribers such as desktop pollers.
     pub(super) modifiers: Signal<Modifiers>,
@@ -127,6 +145,8 @@ pub struct DndWorld<T: Clone + 'static> {
     pub(super) settle_claim: Signal<Option<SettleClaim>>,
     /// World-owned kill switch so custom hosts also respect `set_bridging(false)`.
     bridging: Signal<bool>,
+    /// The scope owning these signals (non-owning).
+    storage: CopyValue<WeakDndScope>,
 }
 
 impl<T: Clone + 'static> Copy for DndWorld<T> {}
@@ -143,7 +163,12 @@ impl<T: Clone + 'static> PartialEq for DndWorld<T> {
 impl<T: Clone + 'static> Eq for DndWorld<T> {}
 impl<T: Clone + 'static> fmt::Debug for DndWorld<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let window_count = self.windows.try_peek().map(|w| w.len()).unwrap_or(0);
+        let window_count = self
+            .windows
+            .try_peek()
+            .while_alive()
+            .map(|w| w.len())
+            .unwrap_or(0);
         f.debug_struct("DndWorld")
             .field("windows", &window_count)
             .field("bridging", &self.bridging_enabled())
@@ -153,13 +178,17 @@ impl<T: Clone + 'static> fmt::Debug for DndWorld<T> {
 }
 
 impl<T: Clone + 'static> DndWorld<T> {
-    /// Create a process-lived world so windows may close in any order.
-    /// Must run inside a Dioxus app; prefer [`use_dnd_world`](super::use_dnd_world).
+    /// Create a world that lives while the current owner, or any window joined
+    /// to it or built with [`Self::vdom`], does. Must run inside a Dioxus app;
+    /// prefer [`use_dnd_world`](super::use_dnd_world).
     #[must_use]
     pub fn new() -> Self {
-        let scope = DndScope::new();
-        let world = scope.with(|| Self {
-            ctx: DndContext::managed(Store::new(DragState::default()), Signal::new(String::new())),
+        let storage = DndScope::new();
+        let world = storage.with(|| Self {
+            ctx: DndContext::from_parts(
+                Store::new(DragState::default()),
+                Signal::new(String::new()),
+            ),
             windows: Signal::new(Vec::new()),
             active: Signal::new(None),
             modifiers: Signal::new(Modifiers::empty()),
@@ -171,13 +200,35 @@ impl<T: Clone + 'static> DndWorld<T> {
             bridging: Signal::new(default_bridging(
                 std::env::var("DIOXUS_DND_NO_BRIDGE").ok().as_deref(),
             )),
+            storage: CopyValue::new(storage.downgrade()),
         });
-        WORLD_OWNERS.with_borrow_mut(|owners| owners.push(ManuallyDrop::new(scope)));
+        // The creator's share lives in the current owner and drops with it.
+        let _creator_share = CopyValue::new(WorldShare::<T> {
+            _storage: storage,
+            _payload: PhantomData,
+        });
         world
     }
 
+    /// The scope owning this world's state, without keeping it alive.
+    pub(crate) fn storage(&self) -> Option<WeakDndScope> {
+        self.storage
+            .try_peek()
+            .while_alive()
+            .map(|storage| storage.clone())
+    }
+
+    /// A new share of this world's storage, or `None` once it was freed.
+    pub(crate) fn share(&self) -> Option<WorldShare<T>> {
+        let storage = self.storage()?.upgrade()?;
+        Some(WorldShare {
+            _storage: storage,
+            _payload: PhantomData,
+        })
+    }
+
     /// Create a sibling window's [`VirtualDom`] with this world already in
-    /// its root context.
+    /// its root context. The window keeps the world alive until it is dropped.
     ///
     /// Chain `with_root_context` for the app model and any per-window data:
     ///
@@ -196,9 +247,25 @@ impl<T: Clone + 'static> DndWorld<T> {
     /// # dom
     /// # }
     /// ```
+    ///
+    /// # Panics
+    /// When the world was already freed.
     #[must_use]
+    #[track_caller]
     pub fn vdom(self, root: fn() -> Element) -> VirtualDom {
-        VirtualDom::new(root).with_root_context(self)
+        let Some(share) = self.share() else {
+            let ty = std::any::type_name::<T>();
+            panic!(
+                "dioxus-dnd: `DndWorld::vdom` at {} was called on a `DndWorld<{ty}>` that was \
+                 already freed: the component that called `use_dnd_world` has unmounted and no \
+                 window still holds the world. Fix: open each window with `world.vdom(..)` \
+                 while the creator or another window of the world is still open.",
+                std::panic::Location::caller()
+            );
+        };
+        VirtualDom::new(root)
+            .with_root_context(self)
+            .with_root_context(share)
     }
 
     /// The shared drag context every joined provider re-provides.
@@ -229,26 +296,33 @@ impl<T: Clone + 'static> DndWorld<T> {
         allow(dead_code)
     )]
     pub(crate) fn bridging_read(&self) -> bool {
-        self.bridging.try_read().map(|b| *b).unwrap_or(true)
+        self.bridging
+            .try_read()
+            .while_alive()
+            .map(|b| *b)
+            .unwrap_or(true)
     }
 
+    /// Join a window, returning its key and the share of the world it must
+    /// hold until it [leaves](Self::leave). `None` once the world was freed.
     pub(crate) fn join(
         &self,
         geometry: WindowGeometry,
         registry: ZoneRegistry<T>,
         settle: SettleFlag<T>,
         refresh: Callback<()>,
-    ) -> WindowKey {
+    ) -> Option<(WindowKey, WorldShare<T>)> {
+        let share = self.share()?;
         let key = WindowKey::auto();
         let mut windows = self.windows;
-        windows.write().push(WindowRecord {
+        windows.try_write().while_alive()?.push(WindowRecord {
             key,
             geometry,
             registry,
             settle,
             refresh,
         });
-        key
+        Some((key, share))
     }
 
     /// Window-qualified drop zones under the pointer that rejected the active drag.
@@ -263,6 +337,7 @@ impl<T: Clone + 'static> DndWorld<T> {
         }
         self.rejected_locations
             .try_read()
+            .while_alive()
             .map(|locs| {
                 locs.iter()
                     .copied()
@@ -276,158 +351,131 @@ impl<T: Clone + 'static> DndWorld<T> {
         if self
             .rejected_locations
             .try_peek()
-            .is_ok_and(|current| !current.is_empty())
+            .while_alive()
+            .is_some_and(|current| !current.is_empty())
         {
             let mut sig = self.rejected_locations;
-            let _ = sig.try_write().map(|mut w| w.clear());
-        }
-    }
-
-    /// Resolve settle ownership when `leaving` unmounts. Returns `true` if a
-    /// surviving presenter window still owns the in-flight settle.
-    fn reconcile_settle_on_leave(&self, leaving: WindowKey) -> bool {
-        match self.settle_presenter() {
-            Some(presenter) if presenter != leaving && self.record(presenter).is_some() => true,
-            Some(presenter) if presenter == leaving => {
-                let _ = self.finish_settle_from(leaving);
-                false
-            }
-            _ => {
-                // Claimless or presenter already gone: no surviving window can finish it.
-                let mut ctx = self.ctx;
-                ctx.finish_settle();
-                self.clear_world_state();
-                false
-            }
+            let _ = sig.try_write().while_alive().map(|mut w| w.clear());
         }
     }
 
     /// Unregister a closing window, aborting any drag that originated there.
     pub(crate) fn leave(&self, key: WindowKey) {
-        // Runs in a destructor where a panic aborts; degrade to a no-op if signals are gone.
-        if self.windows.try_peek().is_err() || !self.ctx.alive() {
+        // Runs in a destructor where a panic aborts; skip while unwinding and
+        // degrade to a no-op if signals are gone.
+        if std::thread::panicking()
+            || self.windows.try_peek().while_alive().is_none()
+            || !self.ctx.alive()
+        {
             return;
         }
-        let mut ctx = self.ctx;
-        {
-            let mut windows = self.windows;
-            if let Ok(mut list) = windows.try_write() {
-                list.retain(|w| w.key != key);
-            };
+        let mut windows = self.windows;
+        if let Some(mut list) = windows.try_write().while_alive() {
+            list.retain(|w| w.key != key);
         }
-        let remaining_rejected: Option<Vec<ZoneId>> = self
-            .rejected_locations
-            .try_peek()
-            .ok()
-            .filter(|locs| locs.iter().any(|loc| loc.window == key))
-            .map(|locs| {
-                let mut remaining: Vec<ZoneId> = locs
-                    .iter()
-                    .filter(|loc| loc.window != key)
-                    .map(|loc| loc.zone)
-                    .collect();
-                remaining.sort_unstable();
-                remaining.dedup();
-                remaining
-            });
-        if let Some(remaining_zones) = remaining_rejected {
-            let mut sig = self.rejected_locations;
-            if let Ok(mut locs) = sig.try_write() {
-                locs.retain(|loc| loc.window != key);
-            }
-            ctx.set_rejected_over(remaining_zones);
-        }
-        // Fall back to reachability when a keyboard/custom path set unqualified hover.
-        let qualified_over = try_peek_copy(self.over_location).flatten();
-        if qualified_over.is_some_and(|over| over.window == key) {
-            // Clear before `ctx.leave` so monitors see consistent state and
-            // cannot have synchronous re-entry clobbered.
-            clear_if_some(self.over_location);
-            if let Some(over) = ctx.over_peek() {
-                ctx.leave(over);
-            }
-        } else if qualified_over.is_none() {
-            // Check remaining windows: child zones drop and unregister before their provider leaves.
-            if let Some(over) = ctx.over_peek() {
-                let reachable = self
-                    .windows
-                    .try_peek()
-                    .ok()
-                    .is_some_and(|ws| ws.iter().any(|w| w.registry.contains(over)));
-                if !reachable {
-                    ctx.leave(over);
-                }
-            }
-        }
+        self.forget_window_targets(key);
         match self.active_phase() {
-            Some(WorldPhase::Dragging {
-                origin,
-                generation,
-                session,
-                origin_scale,
-                ..
-            }) if origin == key => {
-                if ctx.dragging_peek() {
-                    match session {
-                        Some(session) if ctx.is_session(session) => {
-                            // Abandon without calling source cleanup after child teardown.
-                            ctx.abandon_session(session, CancelReason::SourceUnmounted);
-                        }
-                        // Untracked replacement: cancel without consuming an unrelated committed session.
-                        _ => ctx.cancel_with_reason(CancelReason::SourceUnmounted),
-                    }
-                    // Preserve world state if a cancel monitor synchronously started a replacement drag.
-                    if !ctx.dragging_peek()
-                        && matches!(
-                            self.active_phase(),
-                            Some(WorldPhase::Dragging { generation: current, .. }) if current == generation
-                        )
-                    {
-                        self.clear_world_state();
-                    }
-                    return;
-                }
-                if ctx.settling_peek() {
-                    // Surviving presenter owns the settle via snapshotted global pointer and origin scale.
-                    if self.reconcile_settle_on_leave(key) {
-                        set_if_changed(
-                            self.active,
-                            Some(WorldPhase::Settling {
-                                origin,
-                                origin_scale,
-                            }),
-                        );
-                    }
-                    return;
-                }
-                if matches!(
-                    self.active_phase(),
-                    Some(WorldPhase::Dragging { generation: current, .. }) if current == generation
-                ) {
-                    self.clear_world_state();
-                }
-                return;
+            Some(WorldPhase::Dragging(anchor)) if anchor.origin == key => {
+                self.abort_drag_from_closed_origin(anchor);
             }
-            Some(WorldPhase::Settling { origin, .. }) if origin == key => {
-                if ctx.settling_peek() {
-                    self.reconcile_settle_on_leave(key);
-                } else {
-                    self.clear_world_state();
-                }
-                return;
-            }
-            Some(WorldPhase::Dragging { .. })
-                if try_peek_copy(self.presenting_window).flatten() == Some(key) =>
+            // No surviving presenter window can finish the glide.
+            Some(WorldPhase::Settling(anchor))
+                if anchor.origin == key && !self.settle_presenter_survives(key) =>
             {
-                self.sync_presenting_window(try_peek_copy(self.global_pointer).flatten());
+                let mut ctx = self.ctx;
+                ctx.finish_settle();
+                self.clear_world_state();
+            }
+            Some(WorldPhase::Dragging(_)) => {
+                let mut ctx = self.ctx;
+                if let Some(abandoned) = ctx.abandon_release_into(key) {
+                    self.finish_active(
+                        abandoned.session,
+                        DragCompletion::Cancelled(CancelReason::NoTarget),
+                    );
+                } else {
+                    self.sync_presenting_window(try_peek_copy(self.global_pointer).flatten());
+                }
+            }
+            None => {
+                let mut ctx = self.ctx;
+                if let Some(abandoned) = ctx.abandon_release_into(key) {
+                    self.finish_active(
+                        abandoned.session,
+                        DragCompletion::Cancelled(CancelReason::NoTarget),
+                    );
+                } else if self
+                    .anchor_peek()
+                    .is_some_and(|anchor| anchor.origin == key)
+                {
+                    self.clear_world_state();
+                }
             }
             _ => {}
         }
         if self.settle_presenter_is(key) {
             // Elected overlay is unmounting, so no transition listener remains to finish the glide.
-            self.clear_rejected_locations();
             let _ = self.finish_settle_from(key);
         }
+    }
+
+    /// Drop the closing window's zones from world hover and rejection state.
+    fn forget_window_targets(&self, key: WindowKey) {
+        let remaining_rejected = self
+            .rejected_locations
+            .try_peek()
+            .while_alive()
+            .filter(|locs| locs.iter().any(|loc| loc.window == key))
+            .map(|locs| {
+                locs.iter()
+                    .copied()
+                    .filter(|loc| loc.window != key)
+                    .collect()
+            });
+        if let Some(remaining) = remaining_rejected {
+            self.set_rejected_locations(remaining);
+        }
+        match try_peek_copy(self.over_location).flatten() {
+            Some(over) if over.window == key => self.clear_hover(),
+            Some(_) => {}
+            // Keyboard/custom paths set unqualified hover: clear it once no
+            // remaining window holds that zone (child zones unregister first).
+            None => {
+                let mut ctx = self.ctx;
+                if let Some(over) = ctx.over_peek() {
+                    let reachable = self
+                        .windows
+                        .try_peek()
+                        .while_alive()
+                        .is_some_and(|ws| ws.iter().any(|w| w.registry.contains(over)));
+                    if !reachable {
+                        ctx.leave(over);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Abort a drag whose origin window closed, skipping the torn-down source's cleanup.
+    fn abort_drag_from_closed_origin(&self, anchor: WorldAnchor) {
+        let mut ctx = self.ctx;
+        match anchor.session.filter(|session| ctx.is_session(*session)) {
+            Some(session) => {
+                ctx.abandon_session(session, CancelReason::SourceUnmounted);
+            }
+            // Untracked replacement: cancel without consuming an unrelated committed session.
+            None => ctx.cancel_with_reason(CancelReason::SourceUnmounted),
+        }
+        // A cancel monitor may have synchronously started a replacement drag.
+        if !ctx.dragging_peek() && self.anchor_peek() == Some(anchor) {
+            self.clear_world_state();
+        }
+    }
+
+    /// Whether a still-joined window other than `leaving` presents the settle.
+    fn settle_presenter_survives(&self, leaving: WindowKey) -> bool {
+        self.settle_presenter()
+            .is_some_and(|presenter| presenter != leaving && self.record(presenter).is_some())
     }
 
     /// Look up a joined window. `None` for unknown keys.
@@ -435,10 +483,21 @@ impl<T: Clone + 'static> DndWorld<T> {
     pub fn record(&self, key: WindowKey) -> Option<WindowRecord<T>> {
         self.windows
             .try_peek()
-            .ok()?
+            .while_alive()?
             .iter()
             .find(|w| w.key == key)
             .copied()
+    }
+
+    /// The membership of window `key`, if it joined this world.
+    #[must_use]
+    pub fn joined(&self, key: WindowKey) -> Option<JoinedWindow<T>> {
+        let record = self.record(key)?;
+        Some(JoinedWindow {
+            world: *self,
+            key,
+            geometry: record.geometry,
+        })
     }
 
     /// Every joined window in join order (subscribing read).
@@ -446,6 +505,7 @@ impl<T: Clone + 'static> DndWorld<T> {
     pub fn windows(&self) -> Vec<WindowRecord<T>> {
         self.windows
             .try_read()
+            .while_alive()
             .map(|w| w.to_vec())
             .unwrap_or_default()
     }
@@ -457,7 +517,7 @@ impl<T: Clone + 'static> DndWorld<T> {
     pub fn window_under(&self, global: GlobalPoint) -> Option<WindowRecord<T>> {
         self.windows
             .try_peek()
-            .ok()?
+            .while_alive()?
             .iter()
             .filter(|w| w.geometry.contains_global(global))
             .max_by_key(|w| w.geometry.focus_stamp())
@@ -476,9 +536,13 @@ impl<T: Clone + 'static> DndWorld<T> {
 
     /// Re-measure zones in every joined window within its own runtime.
     pub fn refresh_all_rects(&self) {
-        let windows: Vec<WindowRecord<T>> = match self.windows.try_peek() {
-            Ok(windows) => windows.iter().copied().collect(),
-            Err(_) => return,
+        let Some(windows) = self
+            .windows
+            .try_peek()
+            .while_alive()
+            .map(|windows| windows.iter().copied().collect::<Vec<WindowRecord<T>>>())
+        else {
+            return;
         };
         for rec in windows {
             // Re-check membership before invoking in case an earlier refresh
@@ -505,9 +569,12 @@ impl<T: Clone + 'static> Default for DndWorld<T> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
     use super::*;
     use crate::core::hooks::{use_dnd_provider, SettleFlag};
     use crate::core::registry::ZoneRegistry;
+    use crate::test::harness::TestDom;
 
     #[test]
     fn bridging_defaults_on_unless_no_bridge_is_meaningfully_set() {
@@ -531,42 +598,44 @@ mod tests {
     fn refresh_all_rects_allows_reentrant_window_mutation_and_skips_removed_windows() {
         let called = std::rc::Rc::new(RefCell::new(Vec::<&'static str>::new()));
         let called_app = called.clone();
-        fn app(called: std::rc::Rc<RefCell<Vec<&'static str>>>) -> Element {
-            let world = use_hook(DndWorld::<String>::new);
-            // Seed a SettleFlag in this test runtime via a throwaway provider.
-            use_dnd_provider::<String>();
-            let settle = use_context::<SettleFlag<String>>();
-            let key_b_slot = use_hook(|| std::rc::Rc::new(RefCell::new(None::<WindowKey>)));
-            let called_a = called.clone();
-            let key_b_for_a = key_b_slot.clone();
-            let refresh_a = use_callback(move |_: ()| {
-                called_a.borrow_mut().push("A");
-                if let Some(key_b) = *key_b_for_a.borrow() {
-                    world.leave(key_b);
-                }
-            });
-            let called_b = called.clone();
-            let refresh_b = use_callback(move |_: ()| {
-                called_b.borrow_mut().push("B");
-            });
-            let geom_a = use_hook(WindowGeometry::new);
-            let geom_b = use_hook(WindowGeometry::new);
-            let reg_a = use_hook(ZoneRegistry::<String>::new);
-            let reg_b = use_hook(ZoneRegistry::<String>::new);
-            let key_a = use_hook(|| world.join(geom_a, reg_a, settle, refresh_a));
-            let key_b = use_hook(|| {
-                let k = world.join(geom_b, reg_b, settle, refresh_b);
-                *key_b_slot.borrow_mut() = Some(k);
-                k
-            });
+        let mut dom = TestDom::new_with_props(
+            |called: std::rc::Rc<RefCell<Vec<&'static str>>>| {
+                let world = use_hook(DndWorld::<String>::new);
+                // Seed a SettleFlag in this test runtime via a throwaway provider.
+                use_dnd_provider::<String>();
+                let settle = use_context::<SettleFlag<String>>();
+                let key_b_slot = use_hook(|| std::rc::Rc::new(RefCell::new(None::<WindowKey>)));
+                let called_a = called.clone();
+                let key_b_for_a = key_b_slot.clone();
+                let refresh_a = use_callback(move |_: ()| {
+                    called_a.borrow_mut().push("A");
+                    if let Some(key_b) = *key_b_for_a.borrow() {
+                        world.leave(key_b);
+                    }
+                });
+                let called_b = called.clone();
+                let refresh_b = use_callback(move |_: ()| {
+                    called_b.borrow_mut().push("B");
+                });
+                let geom_a = use_hook(WindowGeometry::new);
+                let geom_b = use_hook(WindowGeometry::new);
+                let reg_a = use_hook(ZoneRegistry::<String>::new);
+                let reg_b = use_hook(ZoneRegistry::<String>::new);
+                let key_a = use_hook(|| world.join(geom_a, reg_a, settle, refresh_a).unwrap().0);
+                let key_b = use_hook(|| {
+                    let k = world.join(geom_b, reg_b, settle, refresh_b).unwrap().0;
+                    *key_b_slot.borrow_mut() = Some(k);
+                    k
+                });
 
-            world.refresh_window_rects(key_b);
-            world.refresh_all_rects();
-            assert!(world.record(key_a).is_some());
-            assert!(world.record(key_b).is_none());
-            rsx! {}
-        }
-        let mut dom = VirtualDom::new_with_props(app, called_app);
+                world.refresh_window_rects(key_b);
+                world.refresh_all_rects();
+                assert!(world.record(key_a).is_some());
+                assert!(world.record(key_b).is_none());
+                rsx! {}
+            },
+            called_app,
+        );
         dom.rebuild_in_place();
         assert_eq!(*called.borrow(), vec!["B", "A"]);
     }
@@ -577,23 +646,25 @@ mod tests {
 
         let world_slot = std::rc::Rc::new(RefCell::new(None::<DndWorld<String>>));
         let slot_for_app = world_slot.clone();
-        fn app(slot: std::rc::Rc<RefCell<Option<DndWorld<String>>>>) -> Element {
-            let world = use_hook(DndWorld::<String>::new);
-            *slot.borrow_mut() = Some(world);
-            let enabled = world.bridging_read();
-            rsx! { span { if enabled { "bridging-on" } else { "bridging-off" } } }
-        }
-        let mut dom = VirtualDom::new_with_props(app, slot_for_app);
+        let mut dom = TestDom::new_with_props(
+            |slot: std::rc::Rc<RefCell<Option<DndWorld<String>>>>| {
+                let world = use_hook(DndWorld::<String>::new);
+                *slot.borrow_mut() = Some(world);
+                let enabled = world.bridging_read();
+                rsx! { span { if enabled { "bridging-on" } else { "bridging-off" } } }
+            },
+            slot_for_app,
+        );
         dom.rebuild_in_place();
         let world = world_slot.borrow().expect("world created");
-        assert!(dioxus_ssr::render(&dom).contains("bridging-on"));
+        assert!(dioxus_ssr::render(dom.vdom()).contains("bridging-on"));
 
         dom.in_runtime(|| world.set_bridging(false));
         dom.render_immediate(&mut NoOpMutations);
-        assert!(dioxus_ssr::render(&dom).contains("bridging-off"));
+        assert!(dioxus_ssr::render(dom.vdom()).contains("bridging-off"));
 
         dom.in_runtime(|| world.set_bridging(true));
         dom.render_immediate(&mut NoOpMutations);
-        assert!(dioxus_ssr::render(&dom).contains("bridging-on"));
+        assert!(dioxus_ssr::render(dom.vdom()).contains("bridging-on"));
     }
 }

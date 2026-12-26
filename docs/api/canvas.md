@@ -5,7 +5,11 @@ Free-position drops (`CanvasDropZone`, `CanvasDrop`, `SnapGrid`, `Bounds`,
 modifiers (`apply_modifiers`, `DragModifier`).
 
 Concept guide: [docs/concepts/canvas.md](../concepts/canvas.md). `CanvasViewport` and
-`DragModifier` live in `dioxus_dnd::core`; everything here is re-exported in the prelude.
+`DragModifier` live in `dioxus_dnd::core`; everything here is re-exported in the prelude except the
+position helpers (`canvas_position`, `canvas_world_position`, `canvas_keyboard_pointer`,
+`client_to_canvas`, `canvas_to_client`), imported from `dioxus_dnd::canvas`, and the viewport
+functions (`screen_to_world`, `world_to_screen`, `screen_delta_to_world`, `world_delta_to_screen`)
+and `apply_modifiers`, imported from `dioxus_dnd::core`.
 
 ```rust,no_run
 use dioxus::prelude::*;
@@ -58,8 +62,7 @@ forwarding arbitrary attributes.
 | `viewport` | `Option<CanvasViewport>` | `None` | Pan/zoom viewport; reports drops in world units and applies `snap`/`bounds` in world units. |
 | `keyboard` | `CanvasKeyboardPlacement` | `Center` | Pointer placement policy for keyboard drops. |
 | `label` | `Option<String>` | `None` | Screen-reader label for keyboard drags; synced on change. |
-| `accepts` | `Option<Callback<T, bool>>` | `None` | Return `false` to reject a payload (suppresses highlight and drop). |
-| `accepts_query` | `Option<Callback<DropQuery<T>, bool>>` | `None` | Rich acceptance predicate with source, effect, input mode, pointer kind, and drag id. |
+| `accepts` | `Option<Callback<DropQuery<T>, bool>>` | `None` | Return `false` to reject a drag (suppresses highlight and drop); sees payload, source zone, proposed effect, input mode (with pointer kind), and drag id. |
 | `allowed_effects` | `DropEffects` | `DropEffects::ALL` | Effects this canvas zone accepts. |
 | `priority` | `i32` | `0` | Collision priority for overlapping or competing zones (higher wins). |
 | `as_tag` | `ElementTag` | `Div` | Semantic HTML element rendered for the wrapper. |
@@ -96,6 +99,8 @@ forwarding arbitrary attributes.
 
 ## Position helpers
 
+Pure helpers at `dioxus_dnd::canvas` (not in the prelude):
+
 | Function | Returns | Behavior |
 |---|---|---|
 | `canvas_position(pointer, grab, snap, bounds)` | `Point` | Runs `pointer - grab`, then `snap`, then `bounds` (edge clamps can sit off-grid). |
@@ -125,6 +130,7 @@ Pure composable `Point -> Point` constraints in `dioxus_dnd::core`: `apply_modif
 runs a slice in order; `DragModifier::apply(p, &ctx)` runs one.
 
 ```rust
+use dioxus_dnd::core::apply_modifiers;
 use dioxus_dnd::prelude::*;
 
 let ctx = ModifierCtx::new()

@@ -1,5 +1,6 @@
 //! Headless draggable hook ([`use_draggable_attrs`]) and [`Draggable`] wrapper component.
 
+use crate::core::access::TryAccess;
 use std::borrow::Cow;
 use std::rc::Rc;
 
@@ -64,7 +65,7 @@ struct DraggableRuntime<T: DndPayload> {
     node: CopyValue<Option<Rc<MountedData>>>,
     swallow_click: CopyValue<bool>,
     has_focus: CopyValue<bool>,
-    cancel_watch: CopyValue<Option<platform::CancelWatch>>,
+    window_watch: CopyValue<Option<platform::WindowWatch>>,
     payload_resolver: Option<Callback<(), T>>,
     on_drag_start: Option<EventHandler<()>>,
     on_drag_end: Option<EventHandler<DragCompletion>>,
@@ -154,7 +155,7 @@ pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> Dragg
     let activation_constraint = activation.constraint().cloned();
     let activation_threshold = activation_constraint
         .as_ref()
-        .and_then(|c| c.distance())
+        .and_then(crate::core::ActivationConstraint::min_distance)
         .unwrap_or(f64::INFINITY);
     let activation_delays = activation_constraint
         .as_ref()
@@ -181,7 +182,7 @@ pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> Dragg
     let swallow_click = use_hook(|| CopyValue::new(false));
     // Tracks focus on this element itself (not nested inputs), since `focus` does not bubble.
     let has_focus = use_hook(|| CopyValue::new(false));
-    let cancel_watch = use_hook(|| CopyValue::new(None::<platform::CancelWatch>));
+    let window_watch = use_hook(|| CopyValue::new(None::<platform::WindowWatch>));
 
     let rt = DraggableRuntime {
         drag_id,
@@ -206,7 +207,7 @@ pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> Dragg
         node,
         swallow_click,
         has_focus,
-        cancel_watch,
+        window_watch,
         payload_resolver,
         on_drag_start,
         on_drag_end,
@@ -226,7 +227,7 @@ pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> Dragg
             return;
         }
         cancel_keyboard_drag.call(CancelReason::SourceUnmounted);
-        let Some(id) = session.try_read().ok().and_then(|s| *s) else {
+        let Some(id) = session.try_read().while_alive().and_then(|s| *s) else {
             return;
         };
         finish_pointer_source(
@@ -241,7 +242,7 @@ pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> Dragg
             if *pending_activation.read() == PendingActivation::Keyboard {
                 pending_activation.set(PendingActivation::None);
             }
-            let active_session = session.try_read().ok().and_then(|s| *s);
+            let active_session = session.try_read().while_alive().and_then(|s| *s);
             if let Some(id) = active_session {
                 if dnd.alive() && dnd.is_session(id) && dnd.mode_peek() == DragMode::Keyboard {
                     finish_pointer_source(
@@ -255,26 +256,37 @@ pub fn use_draggable_attrs<T: DndPayload>(options: DraggableOptions<T>) -> Dragg
         }
     }));
 
-    let on_mounted_cb = use_callback(move |m: Rc<MountedData>| {
-        node.set(Some(m.clone()));
-        if !disabled && dnd.has_refocus_peek() {
-            let claimed = match payload_resolver {
-                Some(resolver) => {
-                    let resolved = resolver.call(());
-                    dnd.claim_refocus(&resolved)
-                }
-                None => dnd.claim_refocus(&mount_payload),
-            };
-            if claimed {
-                if uses_handle {
-                    activator_ctx.focus_or_defer();
-                } else {
-                    spawn(async move {
-                        let _ = m.set_focus(true).await;
-                    });
-                }
-            }
+    // A moved row is not remounted, so a keyboard drop's refocus is also claimed reactively.
+    let claim_refocus = use_callback(move |()| {
+        if disabled || !dnd.has_refocus_peek() {
+            return;
         }
+        let Some(mounted) = node.peek().clone() else {
+            return;
+        };
+        let claimed = match payload_resolver {
+            Some(resolver) => dnd.claim_refocus(&resolver.call(())),
+            None => dnd.claim_refocus(&mount_payload),
+        };
+        if !claimed {
+            return;
+        }
+        if uses_handle {
+            activator_ctx.focus_or_defer();
+        } else {
+            spawn(async move {
+                let _ = mounted.set_focus(true).await;
+            });
+        }
+    });
+    use_effect(move || {
+        if dnd.has_refocus() {
+            claim_refocus.call(());
+        }
+    });
+    let on_mounted_cb = use_callback(move |m: Rc<MountedData>| {
+        node.set(Some(m));
+        claim_refocus.call(());
     });
 
     let pointer = use_pointer_handlers(
@@ -381,7 +393,7 @@ pub fn Draggable<T: DndPayload>(
     /// Stable source identity. Auto-generated once per mounted draggable.
     #[props(default)]
     drag_id: Option<DragId>,
-    /// The zone this item currently lives in (reported in `DropOutcome::from`).
+    /// The zone this item currently lives in (reported in `DropOutcome::source`).
     #[props(default)]
     zone: Option<ZoneId>,
     /// Drop effect. Defaults to `Move`.

@@ -1,7 +1,5 @@
-//! Shift roster: 7-day weekly calendar built with DndProvider, DropZone::accepts_query,
-//! DropEffect::Copy (bench assign) vs DropEffect::Move (reschedule / Alt-copy),
-//! DragOverlay::render_snapshot + SettleSlot, segmented overtime progress bars, and live
-//! rejection diagnostics.
+//! Shift roster: a weekly calendar with `accepts` rules, Copy (bench) vs Move (reschedule)
+//! effects, `DragOverlay::render_snapshot` + `SettleSlot`, and live rejection diagnostics.
 
 use std::collections::HashMap;
 
@@ -15,7 +13,7 @@ pub fn RosterPage() -> Element {
     rsx! {
         ComponentHeader {
             title: "Shift roster",
-            primitive: "DropZone · accepts_query · render_snapshot",
+            primitive: "DropZone · accepts · render_snapshot",
             summary: "Seven-day Morning, Evening, and On Call shift calendar with segmented overtime progress bars, copy-from-bench staffing, move/Alt-copy rescheduling, and snapshot settle ghosts.",
         }
         DemoFrame {
@@ -28,7 +26,7 @@ pub fn RosterPage() -> Element {
             PropsTable {
                 title: "Roster Calendar Primitives",
                 rows: vec![
-                    ("DropZone { accepts_query }", "Callback<DropQuery<T>, bool>", "Inspects payload, source zone (source), and proposed_effect to enforce slot capacity, duplicate, and weekly-hour caps."),
+                    ("DropZone { accepts }", "Callback<DropQuery<T>, bool>", "Inspects payload, source zone (source), and proposed_effect to enforce slot capacity, duplicate, and weekly-hour caps."),
                     ("Draggable { effect: Copy / Move }", "DropEffect", "Bench staff copy onto multiple days while scheduled shifts move between slots (Alt/Option upgrades Move to Copy)."),
                     ("DropZone { allowed_effects }", "DropEffects", "Calendar cells accept MOVE | COPY; the Team unassign zone accepts MOVE only when query.source.is_some()."),
                     ("DragOverlay { render_snapshot, settle }", "Callback<DragSnapshot<T>, Element>", "Reads live snapshot.effect to display a Move or Copy badge on the floating ghost while settling into SettleSlot."),
@@ -57,12 +55,12 @@ DndProvider::<RosterDrag> {
         StaffCard { person, shifts: staff_shifts(person.id) }
     }
 
-    // Each of the 7 days x 3 shifts (Morning, Evening, On Call) enforces rules via accepts_query.
+    // Each of the 7 days x 3 shifts (Morning, Evening, On Call) enforces rules via accepts.
     DropZone::<RosterDrag> {
         id: slot.zone_id(),
         label: slot.label(),
         allowed_effects: DropEffects::MOVE | DropEffects::COPY,
-        accepts_query: move |q: DropQuery<RosterDrag>| can_assign(&roster.read(), slot, &q),
+        accepts: move |q: DropQuery<RosterDrag>| can_assign(&roster.read(), slot, &q),
         on_drop: move |o: DropOutcome<RosterDrag>| assign_shift(&mut roster.write(), slot, o),
         for entry in slot_entries(slot) {
             SettleSlot::<RosterDrag> {
@@ -409,8 +407,7 @@ fn staff_assigned_shifts(
     out
 }
 
-/// Returns the entry IDs that fall past the 24h regular threshold (4th+ shift)
-/// in chronological week order, so overtime shifts carry the amber OT card tint.
+/// Entries past each person's `REGULAR_SHIFTS`, counted in chronological week order.
 fn overtime_entry_ids(
     roster: &HashMap<RosterSlot, Vec<ShiftEntry>>,
 ) -> std::collections::HashSet<u32> {
@@ -507,7 +504,6 @@ fn RosterDemo() -> Element {
             LiveRegion::<RosterDrag> {}
 
             div { class: "dnd-roster-shell",
-                // Unified top bar: prominent date on left, Reset + All staff | Available on right
                 div { class: "dnd-roster-topbar",
                     div { class: "space-y-0.5",
                         div { class: "flex items-baseline gap-2",
@@ -558,16 +554,14 @@ fn RosterDemo() -> Element {
                     }
                 }
 
-                // Split workspace: compact Team rail on left + 7-day x 3-shift calendar on right
                 div { class: "dnd-roster-body",
-                    // Left Team sidebar (copy sources + unassign drop zone)
                     DropZone::<RosterDrag> {
                         id: BENCH_ZONE,
                         label: "Team bench (unassign)",
                         allowed_effects: DropEffects::MOVE,
-                        accepts_query: move |q: DropQuery<RosterDrag>| q.source.is_some(),
+                        accepts: move |q: DropQuery<RosterDrag>| q.source.is_some(),
                         on_drop: move |o: DropOutcome<RosterDrag>| {
-                            if let (Some(from_zone), Some(entry_id)) = (o.from, o.payload.assignment_id) {
+                            if let (Some(from_zone), Some(entry_id)) = (o.source, o.payload.assignment_id) {
                                 if let Some(slot) = RosterSlot::from_zone(from_zone) {
                                     if let Some(list) = roster.write().get_mut(&slot) {
                                         list.retain(|e| e.id != entry_id);
@@ -677,7 +671,6 @@ fn RosterDemo() -> Element {
                         }
                     }
 
-                    // Right 7-day x 3-shift calendar
                     RosterCalendar {
                         roster,
                         next_entry_id,
@@ -687,7 +680,6 @@ fn RosterDemo() -> Element {
                     }
                 }
 
-                // Footer bar: Legend when idle, live drag/rejection status when dragging
                 RosterStatusBar { roster }
             }
 
@@ -742,7 +734,6 @@ fn RosterCalendar(
     rsx! {
         div { class: "dnd-roster-cal-wrap",
             div { class: "dnd-roster-grid",
-                // Header row
                 div { class: "dnd-roster-head dnd-roster-shift-head flex items-end bg-zinc-50/80 px-2.5 py-2 text-[10px] font-semibold uppercase tracking-wider text-zinc-400 dark:bg-zinc-900/50 dark:text-zinc-500",
                     "Shift"
                 }
@@ -778,7 +769,6 @@ fn RosterCalendar(
                     }
                 }
 
-                // Shift rows (Morning, Evening, On Call)
                 for (shift_ix, shift) in ShiftKind::ALL.into_iter().enumerate() {
                     {
                         let is_last_row = shift_ix + 1 == ShiftKind::ALL.len();
@@ -823,7 +813,7 @@ fn RosterCalendar(
                                             id: zone_id,
                                             label: slot.label(),
                                             allowed_effects: DropEffects::MOVE | DropEffects::COPY,
-                                            accepts_query: move |q: DropQuery<RosterDrag>| {
+                                            accepts: move |q: DropQuery<RosterDrag>| {
                                                 slot_rejection(
                                                     &roster.read(),
                                                     slot,
@@ -834,12 +824,12 @@ fn RosterCalendar(
                                                 .is_none()
                                             },
                                             on_drop: move |o: DropOutcome<RosterDrag>| {
-                                                if slot_rejection(&roster.read(), slot, o.payload, o.from, o.effect).is_some() {
+                                                if slot_rejection(&roster.read(), slot, o.payload, o.source, o.effect).is_some() {
                                                     return;
                                                 }
                                                 let mut r = roster.write();
                                                 let new_id = if o.effect == DropEffect::Move {
-                                                    if let (Some(from_zone), Some(existing_id)) = (o.from, o.payload.assignment_id) {
+                                                    if let (Some(from_zone), Some(existing_id)) = (o.source, o.payload.assignment_id) {
                                                         if let Some(from_slot) = RosterSlot::from_zone(from_zone) {
                                                             if let Some(list) = r.get_mut(&from_slot) {
                                                                 list.retain(|e| e.id != existing_id);

@@ -1,6 +1,7 @@
 //! Pointer-session completion: commit a result before receiver code runs,
 //! then notify the originating source exactly once.
 
+use crate::core::access::TryAccess;
 use dioxus::prelude::*;
 
 use super::monitor::CancelReason;
@@ -145,7 +146,7 @@ impl<T: Clone + 'static> DndContext<T> {
         self.runtime
             .completion
             .try_read()
-            .ok()?
+            .while_alive()?
             .as_ref()
             .map(|completion| completion.id)
     }
@@ -159,7 +160,7 @@ impl<T: Clone + 'static> DndContext<T> {
             .runtime
             .completion
             .try_read()
-            .ok()?
+            .while_alive()?
             .filter(|completion| completion.id == id)?;
         match completion.status {
             CompletionStatus::Pending => None,
@@ -170,7 +171,7 @@ impl<T: Clone + 'static> DndContext<T> {
     /// Commit outcome before receiver callbacks run so a synchronous unmount
     /// finalizes this result instead of cancelling it.
     pub(crate) fn commit_source(&mut self, id: DragSessionId, result: DragCompletion) -> bool {
-        let Ok(mut slot) = self.runtime.completion.try_write() else {
+        let Some(mut slot) = self.runtime.completion.try_write().while_alive() else {
             return false;
         };
         let Some(completion) = slot.as_mut().filter(|c| c.id == id) else {
@@ -185,7 +186,7 @@ impl<T: Clone + 'static> DndContext<T> {
     /// Fire a previously committed result exactly once.
     pub(crate) fn finalize_source(&mut self, id: DragSessionId) -> bool {
         let completion = {
-            let Ok(mut slot) = self.runtime.completion.try_write() else {
+            let Some(mut slot) = self.runtime.completion.try_write().while_alive() else {
                 return false;
             };
             let Some(entry) = slot.as_ref().filter(|c| c.id == id) else {
@@ -227,8 +228,8 @@ impl<T: Clone + 'static> DndContext<T> {
     pub(crate) fn abandon_session(&mut self, id: DragSessionId, reason: CancelReason) -> bool {
         // Detach before `cancel_state` emits so a reentrant replacement drag
         // neither invokes this dead callback nor gets its own completion cleared.
-        let Some(should_cancel) = (match self.runtime.completion.try_write() {
-            Ok(mut slot) => match slot.as_ref().filter(|c| c.id == id) {
+        let Some(should_cancel) = (match self.runtime.completion.try_write().while_alive() {
+            Some(mut slot) => match slot.as_ref().filter(|c| c.id == id) {
                 Some(entry) => {
                     let pending = matches!(entry.status, CompletionStatus::Pending);
                     *slot = None;
@@ -236,7 +237,7 @@ impl<T: Clone + 'static> DndContext<T> {
                 }
                 None => None,
             },
-            Err(_) => None,
+            None => None,
         }) else {
             return false;
         };
@@ -254,6 +255,7 @@ mod tests {
     use super::*;
     use crate::core::state::DragState;
     use crate::core::types::Rect;
+    use crate::test::harness::TestDom;
 
     thread_local! {
         static CONTEXT: RefCell<Option<DndContext<String>>> = const { RefCell::new(None) };
@@ -298,7 +300,7 @@ mod tests {
     #[test]
     fn tracked_source_completion_is_exactly_once() {
         COMPLETIONS.with_borrow_mut(|calls| calls.clear());
-        let mut dom = VirtualDom::new(probe);
+        let mut dom = TestDom::new(probe);
         dom.rebuild_in_place();
         let mut dnd = context();
 
@@ -351,7 +353,7 @@ mod tests {
     #[test]
     fn successful_source_completion_preserves_settle_payload() {
         COMPLETIONS.with_borrow_mut(|calls| calls.clear());
-        let mut dom = VirtualDom::new(probe);
+        let mut dom = TestDom::new(probe);
         dom.rebuild_in_place();
         let mut dnd = context();
         let session = dom.in_runtime(|| {
@@ -380,7 +382,7 @@ mod tests {
 
     #[test]
     fn cancellation_callback_replacement_is_not_overwritten_by_outer_start() {
-        let mut dom = VirtualDom::new(probe);
+        let mut dom = TestDom::new(probe);
         dom.rebuild_in_place();
         let mut dnd = context();
 
@@ -408,7 +410,7 @@ mod tests {
     #[test]
     fn committed_success_survives_source_cleanup_during_delivery() {
         COMPLETIONS.with_borrow_mut(|calls| calls.clear());
-        let mut dom = VirtualDom::new(probe);
+        let mut dom = TestDom::new(probe);
         dom.rebuild_in_place();
         let mut dnd = context();
         let session = dom.in_runtime(|| {
@@ -435,7 +437,7 @@ mod tests {
     #[test]
     fn abandon_session_preserves_monitor_started_replacement_completion() {
         COMPLETIONS.with_borrow_mut(|calls| calls.clear());
-        let mut dom = VirtualDom::new(probe);
+        let mut dom = TestDom::new(probe);
         dom.rebuild_in_place();
         let mut dnd = context();
 
@@ -488,7 +490,7 @@ mod tests {
     #[test]
     fn start_tracked_generated_uses_generated_identity_and_tracks_completion() {
         COMPLETIONS.with_borrow_mut(|calls| calls.clear());
-        let mut dom = VirtualDom::new(probe);
+        let mut dom = TestDom::new(probe);
         dom.rebuild_in_place();
         let mut dnd = context();
 

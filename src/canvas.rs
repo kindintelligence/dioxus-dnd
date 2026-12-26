@@ -82,10 +82,8 @@ impl SnapGrid {
     }
 }
 
-/// Where a keyboard-driven canvas drop should place its pointer.
-///
-/// Pointer drops use their event geometry. This policy is only applied when
-/// the completed drop came from keyboard interaction.
+/// Where a keyboard-driven canvas drop places its pointer; pointer drops
+/// ignore it and use their event geometry.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub enum CanvasKeyboardPlacement {
@@ -231,13 +229,9 @@ pub fn CanvasDropZone<T: DndPayload>(
     /// Announced to screen readers when a keyboard drag targets the canvas.
     #[props(default)]
     label: Option<String>,
-    /// Return `false` to reject a payload (suppresses highlight and drop).
+    /// Return `false` to reject a drag (suppresses highlight and drop).
     #[props(default)]
-    accepts: Option<Callback<T, bool>>,
-    /// Rich acceptance predicate with source, effect, input mode, pointer
-    /// kind, and drag identity.
-    #[props(default)]
-    accepts_query: Option<Callback<DropQuery<T>, bool>>,
+    accepts: Option<Callback<DropQuery<T>, bool>>,
     /// Effects this canvas zone supports. Defaults to `DropEffects::ALL`.
     #[props(default = DropEffects::ALL)]
     allowed_effects: DropEffects,
@@ -256,7 +250,6 @@ pub fn CanvasDropZone<T: DndPayload>(
             id,
             label,
             accepts,
-            accepts_query,
             allowed_effects,
             priority,
             as_tag,
@@ -285,7 +278,9 @@ pub fn CanvasDropZone<T: DndPayload>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::{use_dnd, use_zone_registry, DropEffect};
+    use crate::core::DragStart;
+    use crate::core::{use_dnd, use_zone_registry};
+    use crate::test::harness::TestDom;
 
     #[test]
     fn snap_and_clamp() {
@@ -468,9 +463,9 @@ mod tests {
             }
         }
 
-        let mut dom = VirtualDom::new(app);
+        let mut dom = TestDom::new(app);
         dom.rebuild_in_place();
-        // Re-render to verify CanvasDropZoneInstance does not self-parent from its own ParentZone.
+        // Self-parenting would only show once a re-render reads the canvas's own `ParentZone`.
         dom.mark_dirty(ScopeId::APP);
         for _ in 0..3 {
             dom.process_events();
@@ -524,19 +519,14 @@ mod tests {
         }
 
         fn app(props: ShortCircuitProps) -> Element {
-            let calls_a = props.calls.clone();
-            let calls_b = props.calls.clone();
+            let calls = props.calls.clone();
             rsx! {
                 DndProvider::<u8> {
                     CanvasDropZone::<u8> {
                         id: ZoneId::new(600),
                         allowed_effects: DropEffects::EMPTY,
-                        accepts: move |_: u8| {
-                            calls_a.set(calls_a.get() + 1);
-                            true
-                        },
-                        accepts_query: move |_: DropQuery<u8>| {
-                            calls_b.set(calls_b.get() + 1);
+                        accepts: move |_: DropQuery<u8>| {
+                            calls.set(calls.get() + 1);
                             true
                         },
                         on_drop: move |_| {},
@@ -548,7 +538,7 @@ mod tests {
         }
 
         let calls = Rc::new(Cell::new(0));
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             app,
             ShortCircuitProps {
                 calls: calls.clone(),
@@ -557,20 +547,13 @@ mod tests {
         dom.rebuild_in_place();
         let mut ctx = CTX.with_borrow(|slot| slot.expect("probe mounted"));
         dom.in_runtime(|| {
-            ctx.start(
-                1,
-                None,
-                Point::default(),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::default(),
-            );
+            ctx.start(DragStart::new(1, Point::default()).with_mode(DragMode::default()));
         });
         dom.render_immediate(&mut dioxus::core::NoOpMutations);
         assert_eq!(
             calls.get(),
             0,
-            "disallowed effect must skip accepts and accepts_query callbacks"
+            "disallowed effect must skip the accepts callback"
         );
     }
 }

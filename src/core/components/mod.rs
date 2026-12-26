@@ -17,16 +17,23 @@ mod handle;
 mod overlay;
 mod pointer;
 mod provider;
+mod release;
 
 pub use draggable::{use_draggable_attrs, Draggable, DraggableAttrs, DraggableOptions};
-pub(crate) use drop_zone::FlatDropZone;
 pub use drop_zone::{
-    use_drop_zone_attrs, use_parent_zone, BridgeDropZone, BridgeParentZoneBoundary, DropZone,
-    DropZoneAttrs, DropZoneOptions, ParentZone,
+    use_drop_zone_attrs, BridgeDropZone, DropZone, DropZoneAttrs, DropZoneOptions, ParentZone,
+    ZoneState,
 };
+pub(crate) use drop_zone::{use_parent_zone, FlatDropZone};
 pub use handle::{DragHandle, NoDrag};
 pub use overlay::{DragOverlay, SettleConfig, SettleSlot};
 pub use provider::DndProvider;
+
+/// Macro plumbing for [`crate::bridge_drop_zone!`].
+#[doc(hidden)]
+pub mod __private {
+    pub use super::drop_zone::{use_parent_zone, BridgeParentZoneBoundary};
+}
 
 /// Render an HTML element selected by [`crate::core::ElementTag`] with arbitrary
 /// attributes and children (unkeyed or keyed). Build attributes before invoking
@@ -88,10 +95,8 @@ macro_rules! render_element_tag {
 }
 pub(crate) use render_element_tag;
 
-/// Construct an HTML event listener attribute using `AttributeValue::listener`
-/// so programmatic attribute builders work across both Dioxus `0.8.0-alpha.1`
-/// and newer `0.8` git snapshots where `dioxus::html::events::on*` free
-/// functions were replaced by builder trait methods.
+/// An event listener attribute built on `AttributeValue::listener`, because
+/// Dioxus 0.8 has no `dioxus::html::events::on*` functions.
 pub(crate) fn event_attr<Data>(
     name: &'static str,
     mut handler: impl FnMut(Event<Data>) + 'static,
@@ -114,15 +119,11 @@ where
 #[cfg(test)]
 pub(crate) use delivery::DropDelivery;
 pub(crate) use delivery::{
-    deliver_drop, drop_query, resolve_drag_target, update_drag_hover, DropCompletion, SettleRoute,
-    RELEASE_RECOVERY_MOVES,
+    deliver_drop, drop_query, update_drag_hover, DropCompletion, SettleRoute,
 };
-pub(crate) use handle::ActivatorContext;
-pub(crate) use overlay::{is_transform_transition, overlay_style};
-pub(crate) use pointer::{
-    pointer_client, primary_press, primary_press_for, sleep_or_pending, touch_style, DelayTimer,
-    HoldTimer,
-};
+pub(crate) use handle::{ActivatorContext, PendingActivation};
+pub(crate) use pointer::{pointer_client, primary_press, sleep_or_pending, DelayTimer};
+pub(crate) use release::{release, release_pointer, ReceivingWindow, Released};
 
 /// Z-index for full-viewport pointer-capture fallback shields (below `OVERLAY_Z_INDEX`).
 pub(crate) const CAPTURE_SHIELD_Z_INDEX: u32 = 9998;
@@ -206,7 +207,7 @@ pub(crate) fn set_or_push_attr(attrs: &mut Vec<Attribute>, attr: Attribute) {
     }
 }
 
-/// Convert `duration` into CSS milliseconds.
+/// `d` in CSS milliseconds.
 #[must_use]
 pub(crate) fn duration_ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1000.0

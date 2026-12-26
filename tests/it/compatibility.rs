@@ -1,5 +1,8 @@
+//! The 4.x public records stay constructible and keep their fields and
+//! return types.
+
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use dioxus::prelude::*;
@@ -7,9 +10,9 @@ use dioxus_dnd::canvas::{CanvasDrop, CanvasPlacement};
 use dioxus_dnd::core::{
     apply_clone_or_move, apply_list_clone_or_move, apply_modifiers, use_dnd_monitor,
     CollisionDetector, CollisionStrategy, DndEvent, DndProvider, DragId, DragMode, DragModifier,
-    DragSnapshot, DragState, DraggableOptions, DropEffect, DropOutcome, DropQuery, DropReceipt,
-    DropZone, DropZoneOptions, ElementTag, ModifierCtx, Point, PointerKind, Rect, ReleasePolicy,
-    Size, ZoneCandidate, ZoneId, ZoneRecord,
+    DragSnapshot, DraggableOptions, DropEffect, DropOutcome, DropQuery, DropReceipt, DropZone,
+    DropZoneOptions, ElementTag, ModifierCtx, Point, PointerKind, Rect, ReleasePolicy, Size,
+    ZoneCandidate, ZoneId, ZoneRecord,
 };
 use dioxus_dnd::external::{ExternalDrop, ExternalPayload};
 use dioxus_dnd::files::{FileDrop, FileDropOrigin};
@@ -18,12 +21,15 @@ use dioxus_dnd::sortable::{DropPlacement, ReorderEvent, SortableGroupId, Sortabl
 use dioxus_dnd::test::{drag_sim, DragSimProbe};
 use dioxus_dnd::tree::{DropIntent, NodeId, TreeDropEvent, TreeDropOutcome};
 
+use super::harness::*;
 #[cfg(feature = "serde")]
-use dioxus_dnd::external::{TypedDrop, TypedPayloadError};
+use dioxus_dnd::external::TypedDrop;
+#[cfg(feature = "serde")]
+use dioxus_dnd::external::TypedPayloadError;
 
 fn outcome(payload: u32) -> DropOutcome<u32> {
     DropOutcome::new(payload, ZoneId::new(2))
-        .with_from(Some(ZoneId::new(1)))
+        .with_source(Some(ZoneId::new(1)))
         .with_effect(DropEffect::Move)
         .with_mode(DragMode::Pointer(PointerKind::Mouse))
         .with_client(Point::default())
@@ -32,9 +38,7 @@ fn outcome(payload: u32) -> DropOutcome<u32> {
         .with_edge(None)
 }
 
-fn construct_version_four_public_records(
-    on_drop: Callback<DropOutcome<u32>>,
-) -> (ZoneRecord<u32>, DragState<u32>) {
+fn construct_version_four_public_records(on_drop: Callback<DropOutcome<u32>>) -> ZoneRecord<u32> {
     let mut zone = ZoneRecord::<u32>::new(ZoneId::new(1), on_drop);
     zone.parent = None;
     zone.label = Some("target".to_string());
@@ -42,25 +46,12 @@ fn construct_version_four_public_records(
     zone.priority = 3;
     zone.mounted = None;
     zone.rect = Some(Rect::new(0.0, 0.0, 10.0, 10.0));
-
-    let mut drag = DragState::<u32>::default();
-    drag.payload = Some(1);
-    drag.source = Some(ZoneId::new(1));
-    drag.over = None;
-    drag.pointer = Point::default();
-    drag.grab = Point::default();
-    drag.effect = DropEffect::Move;
-    drag.mode = DragMode::Pointer(PointerKind::Mouse);
-    drag.source_rect = None;
-    drag.refocus = None;
-    drag.settle = None;
-
-    (zone, drag)
+    zone
 }
 
 #[test]
 fn version_four_public_records_are_constructible_via_builders_and_defaults() {
-    type RecordBuilder = fn(Callback<DropOutcome<u32>>) -> (ZoneRecord<u32>, DragState<u32>);
+    type RecordBuilder = fn(Callback<DropOutcome<u32>>) -> ZoneRecord<u32>;
     let _contract: RecordBuilder = construct_version_four_public_records;
 }
 
@@ -242,7 +233,7 @@ fn version_four_value_records_and_constructors_remain_accessible() {
     assert_eq!(drag_opts.zone, Some(explicit_zone));
     assert_eq!(drag_opts.label.as_deref(), Some("card"));
 
-    let mut dom = VirtualDom::new(|| {
+    let mut dom = TestDom::new(|| {
         let zone_opts = DropZoneOptions::new(EventHandler::new(|_: DropOutcome<u32>| {}))
             .with_id(ZoneId::new(42))
             .with_label("column")
@@ -289,7 +280,7 @@ fn drag_snapshot_and_drop_receipt_expose_version_four_fields() {
     }
 
     let events = Rc::new(RefCell::new(Vec::new()));
-    let mut dom = VirtualDom::new_with_props(
+    let mut dom = TestDom::new_with_props(
         app,
         MonitorProps {
             events: events.clone(),
@@ -298,10 +289,14 @@ fn drag_snapshot_and_drop_receipt_expose_version_four_fields() {
     dom.rebuild_in_place();
 
     let mut sim = drag_sim::<u32>();
-    sim.place(&dom, ZoneId::new(10), Rect::new(0.0, 0.0, 100.0, 100.0));
-    sim.pick_up_from(&dom, 55u32, Some(ZoneId::new(1)));
-    sim.move_to(&dom, Point::new(40.0, 50.0));
-    assert_eq!(sim.release(&dom), Some(ZoneId::new(10)));
+    sim.place(
+        dom.vdom(),
+        ZoneId::new(10),
+        Rect::new(0.0, 0.0, 100.0, 100.0),
+    );
+    sim.pick_up_from(dom.vdom(), 55u32, Some(ZoneId::new(1)));
+    sim.move_to(dom.vdom(), Point::new(40.0, 50.0));
+    assert_eq!(sim.release(dom.vdom()), Some(ZoneId::new(10)));
 
     let captured = events.borrow();
     let started: &DragSnapshot<u32> = captured
@@ -332,7 +327,7 @@ fn drag_snapshot_and_drop_receipt_expose_version_four_fields() {
     assert_eq!(receipt.drag.over, Some(ZoneId::new(10)));
     assert_eq!(receipt.outcome.payload, 55);
     assert_eq!(receipt.outcome.to, ZoneId::new(10));
-    assert_eq!(receipt.outcome.from, Some(ZoneId::new(1)));
+    assert_eq!(receipt.outcome.source, Some(ZoneId::new(1)));
 }
 
 #[cfg(feature = "serde")]
@@ -355,226 +350,4 @@ fn serde_public_records_and_errors_are_constructible() {
         "failed to deserialize typed payload: bad de"
     );
     assert_eq!(dt.to_string(), "DataTransfer operation failed: bad dt");
-}
-
-fn strip_rust_comments(source: &str) -> String {
-    let bytes = source.as_bytes();
-    let mut out = String::with_capacity(source.len());
-    let mut i = 0;
-    let mut block_depth = 0usize;
-    while i < bytes.len() {
-        if block_depth > 0 {
-            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-                block_depth += 1;
-                i += 2;
-            } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
-                block_depth -= 1;
-                i += 2;
-            } else {
-                if bytes[i] == b'\n' {
-                    out.push('\n');
-                }
-                i += 1;
-            }
-            continue;
-        }
-        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
-        } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-            block_depth = 1;
-            i += 2;
-        } else {
-            let ch = source[i..].chars().next().expect("valid utf-8 boundary");
-            out.push(ch);
-            i += ch.len_utf8();
-        }
-    }
-    out
-}
-
-fn extract_prelude_block(source: &str) -> &str {
-    let marker = "pub mod prelude";
-    let start = source
-        .find(marker)
-        .expect("src/lib.rs must define `pub mod prelude`");
-    let open = source[start..]
-        .find('{')
-        .map(|offset| start + offset)
-        .expect("`pub mod prelude` must have an opening brace");
-    let mut depth = 0usize;
-    for (offset, ch) in source[open..].char_indices() {
-        match ch {
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return &source[open + 1..open + offset];
-                }
-            }
-            _ => {}
-        }
-    }
-    panic!("unclosed `pub mod prelude` block in src/lib.rs");
-}
-
-fn split_top_level_commas(input: &str) -> Vec<&str> {
-    let mut items = Vec::new();
-    let mut depth = 0usize;
-    let mut start = 0usize;
-    for (idx, ch) in input.char_indices() {
-        match ch {
-            '{' => depth += 1,
-            '}' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => {
-                let slice = input[start..idx].trim();
-                if !slice.is_empty() {
-                    items.push(slice);
-                }
-                start = idx + 1;
-            }
-            _ => {}
-        }
-    }
-    let tail = input[start..].trim();
-    if !tail.is_empty() {
-        items.push(tail);
-    }
-    items
-}
-
-fn collect_use_tree_exports(tree: &str, parent_segment: Option<&str>, out: &mut BTreeSet<String>) {
-    for item in split_top_level_commas(tree) {
-        if let Some(open) = item.find('{') {
-            let close = item
-                .rfind('}')
-                .expect("brace group in `pub use` must be closed");
-            let prefix = item[..open].trim().trim_end_matches("::").trim();
-            let next_parent = prefix
-                .rsplit("::")
-                .next()
-                .map(str::trim)
-                .filter(|seg| !seg.is_empty())
-                .or(parent_segment);
-            collect_use_tree_exports(&item[open + 1..close], next_parent, out);
-            continue;
-        }
-
-        let trimmed = item.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-
-        // Handle `path::Item as Alias` (with whitespace around `as`).
-        let mut parts = trimmed.split_whitespace();
-        let path = parts.next().expect("non-empty use item");
-        if parts.next() == Some("as") {
-            let alias = parts.next().expect("`as` must be followed by an alias");
-            if alias != "_" {
-                out.insert(alias.to_string());
-            }
-            continue;
-        }
-
-        let last = path.rsplit("::").next().unwrap_or(path).trim();
-        if last == "self" {
-            if let Some(parent) = parent_segment {
-                out.insert(parent.to_string());
-            }
-        } else if !last.is_empty() && last != "*" {
-            out.insert(last.to_string());
-        }
-    }
-}
-
-fn parse_prelude_exports(lib_rs: &str) -> BTreeSet<String> {
-    let stripped = strip_rust_comments(lib_rs);
-    let prelude_body = extract_prelude_block(&stripped);
-    let mut exports = BTreeSet::new();
-    let mut rest = prelude_body;
-    while let Some(pos) = rest.find("pub use") {
-        let after_kw = &rest[pos + "pub use".len()..];
-        let is_word_boundary = after_kw.chars().next().is_some_and(|ch| ch.is_whitespace());
-        if !is_word_boundary {
-            rest = after_kw;
-            continue;
-        }
-        let end = after_kw
-            .find(';')
-            .expect("every `pub use` inside `prelude` must end with `;`");
-        collect_use_tree_exports(after_kw[..end].trim(), None, &mut exports);
-        rest = &after_kw[end + 1..];
-    }
-    exports
-}
-
-fn identifier_tokens(doc: &str) -> HashSet<&str> {
-    let mut tokens = HashSet::new();
-    let mut start: Option<usize> = None;
-    for (idx, ch) in doc.char_indices() {
-        let is_ident = ch.is_ascii_alphanumeric() || ch == '_';
-        match (start, is_ident) {
-            (None, true) => start = Some(idx),
-            (Some(s), false) => {
-                tokens.insert(&doc[s..idx]);
-                start = None;
-            }
-            _ => {}
-        }
-    }
-    if let Some(s) = start {
-        tokens.insert(&doc[s..]);
-    }
-    tokens
-}
-
-#[test]
-fn llms_txt_documents_every_prelude_export() {
-    let lib_rs = include_str!("../src/lib.rs");
-    let llms_txt = include_str!("../llms.txt");
-
-    let extracted = parse_prelude_exports(lib_rs);
-    assert!(
-        extracted.len() >= 200,
-        "prelude parser extracted too few exports ({}); check src/lib.rs parsing",
-        extracted.len()
-    );
-
-    // Sanity-check cfg-gated and macro exports are extracted regardless of feature flags.
-    for required in [
-        "MultiWindowProvider",
-        "TypedDragSource",
-        "TypedDrop",
-        "TypedDropZone",
-        "TypedPayloadError",
-        "bridge_drop_zone",
-    ] {
-        assert!(
-            extracted.contains(required),
-            "prelude parser missed expected export `{required}`"
-        );
-    }
-
-    let ref_start = llms_txt
-        .find("## Module & Type Reference")
-        .expect("llms.txt must have `## Module & Type Reference`");
-    let ref_end = llms_txt[ref_start..]
-        .find("## Canonical RSX Recipes")
-        .map(|offset| ref_start + offset)
-        .expect("llms.txt must have `## Canonical RSX Recipes`");
-    let reference_section = &llms_txt[ref_start..ref_end];
-
-    let tokens = identifier_tokens(reference_section);
-    let missing: Vec<&str> = extracted
-        .iter()
-        .map(String::as_str)
-        .filter(|ident| !tokens.contains(ident))
-        .collect();
-
-    assert!(
-        missing.is_empty(),
-        "llms.txt `## Module & Type Reference` is missing {} prelude export(s): {missing:?}",
-        missing.len()
-    );
 }

@@ -1,19 +1,18 @@
-//! Windows/WebView2 raw-input leg (`WM_INPUT` via `Event::DeviceEvent`).
-//!
-//! WebView2's child HWND consumes mouse and keyboard messages before tao sees
-//! them, so portable `WindowEvent` legs never fire. `DeviceEventFilter::Never`
-//! is set process-globally on first use because the default `Unfocused` filter
-//! omits `RIDEV_INPUTSINK` while WebView2's process holds foreground focus.
+//! Windows/WebView2 raw-input leg (`WM_INPUT` via `Event::DeviceEvent`): sets
+//! `DeviceEventFilter::Never` only while a bridged drag is in flight.
 
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 use dioxus::prelude::*;
 use dioxus_desktop::tao::event::{DeviceEvent, ElementState, Event, WindowEvent};
-use dioxus_desktop::tao::event_loop::DeviceEventFilter;
+use dioxus_desktop::tao::event_loop::{DeviceEventFilter, EventLoopWindowTarget};
 use dioxus_desktop::tao::keyboard::KeyCode;
-use dioxus_desktop::{use_wry_event_handler, window};
+use dioxus_desktop::tao::window::WindowId;
+use dioxus_desktop::{use_wry_event_handler, window, DesktopContext};
 
 use crate::core::world::WorldDragToken;
 use crate::core::{DndContext, GlobalPoint, JoinedWindow};
@@ -21,33 +20,177 @@ use crate::core::{DndContext, GlobalPoint, JoinedWindow};
 use super::super::bridge::{bridged, current_bridged_generation, current_generation};
 use super::GlobalCapability;
 
-static DEVICE_FILTER_CLAIMED: AtomicBool = AtomicBool::new(false);
+/// Whether a window needs every raw device event (`DeviceEventFilter::Never`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sink {
+    Off,
+    /// A bridged drag is in flight in this window's world.
+    On,
+}
+
+impl Sink {
+    const fn filter(self) -> DeviceEventFilter {
+        match self {
+            Self::Off => DeviceEventFilter::Unfocused,
+            Self::On => DeviceEventFilter::Never,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FilterSetupAction {
-    Skip,
-    Install,
-    AlreadyInstalled,
+enum WindowLifecycle {
+    Alive,
+    Destroyed,
 }
 
-fn filter_setup_action(was_claimed: bool, bridging_enabled: bool) -> FilterSetupAction {
-    if !bridging_enabled {
-        FilterSetupAction::Skip
-    } else if was_claimed {
-        FilterSetupAction::AlreadyInstalled
-    } else {
-        FilterSetupAction::Install
+fn wanted_sink(is_bridged: bool, lifecycle: WindowLifecycle) -> Sink {
+    match (is_bridged, lifecycle) {
+        (true, WindowLifecycle::Alive) => Sink::On,
+        (false, _) | (_, WindowLifecycle::Destroyed) => Sink::Off,
     }
 }
 
-fn claim_device_filter(bridging_enabled: bool) -> FilterSetupAction {
-    if !bridging_enabled {
-        return FilterSetupAction::Skip;
+/// Whether raw button/key trackers must be re-seeded for a newly started drag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SinkReset {
+    Keep,
+    Reset,
+}
+
+fn should_reset_sink(
+    was_sink: Sink,
+    now_sink: Sink,
+    previous_drag: Option<WorldDragToken>,
+    current_drag: Option<WorldDragToken>,
+) -> SinkReset {
+    match now_sink {
+        Sink::Off => SinkReset::Keep,
+        Sink::On if was_sink == Sink::Off => SinkReset::Reset,
+        Sink::On if current_drag.is_some() && current_drag != previous_drag => SinkReset::Reset,
+        Sink::On => SinkReset::Keep,
     }
-    if DEVICE_FILTER_CLAIMED.load(Ordering::Acquire) {
-        return FilterSetupAction::AlreadyInstalled;
+}
+
+/// Whether dropping a window's raw-input hold left the process-wide filter
+/// needing restoration on the next event-loop turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SinkRelease {
+    StillHeld,
+    NeedsRestore,
+}
+
+/// Count of windows holding the sink on: tao's device filter is process-wide,
+/// but every window of every world runs its own handler.
+struct SinkHolders {
+    holders: AtomicUsize,
+    installed: AtomicBool,
+}
+
+impl SinkHolders {
+    const fn new() -> Self {
+        Self {
+            holders: AtomicUsize::new(0),
+            installed: AtomicBool::new(false),
+        }
     }
-    filter_setup_action(DEVICE_FILTER_CLAIMED.swap(true, Ordering::AcqRel), true)
+
+    /// Record one window's handler going from `was` to `now`, and return the
+    /// filter to install if the process-wide state changes.
+    fn update(&self, was: Sink, now: Sink) -> Option<DeviceEventFilter> {
+        match (was, now) {
+            (Sink::Off, Sink::On) => {
+                self.holders.fetch_add(1, Ordering::AcqRel);
+            }
+            (Sink::On, Sink::Off) => {
+                let _ = self.release();
+            }
+            _ => {}
+        }
+        self.reconcile()
+    }
+
+    /// Return the filter to install if the installed state disagrees with `holders`.
+    fn reconcile(&self) -> Option<DeviceEventFilter> {
+        let wanted = self.holders.load(Ordering::Acquire) > 0;
+        (self.installed.swap(wanted, Ordering::AcqRel) != wanted)
+            .then(|| if wanted { Sink::On } else { Sink::Off }.filter())
+    }
+
+    /// Drop one window's hold (it unmounted) and report whether the filter must be restored.
+    fn release(&self) -> SinkRelease {
+        // Not `fetch_update`: deprecated on new toolchains; its replacement postdates MSRV.
+        let mut current = self.holders.load(Ordering::Acquire);
+        let mut remaining = current;
+        while current > 0 {
+            match self.holders.compare_exchange_weak(
+                current,
+                current - 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => {
+                    remaining = current - 1;
+                    break;
+                }
+                Err(actual) => {
+                    current = actual;
+                    remaining = actual;
+                }
+            }
+        }
+        if remaining == 0 && self.installed.load(Ordering::Acquire) {
+            SinkRelease::NeedsRestore
+        } else {
+            SinkRelease::StillHeld
+        }
+    }
+}
+
+static RAW_INPUT_SINK: SinkHolders = SinkHolders::new();
+static RESTORER_WINDOWS: LazyLock<Mutex<HashSet<WindowId>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// Apply any pending device-event filter restoration on the next event any window handles.
+pub(super) fn reconcile_raw_input_sink<E>(target: &EventLoopWindowTarget<E>) {
+    if let Some(filter) = RAW_INPUT_SINK.reconcile() {
+        target.set_device_event_filter(filter);
+    }
+}
+
+/// Ensure the window hosting an unmounted holder restores the default filter on its next event.
+fn ensure_window_restorer(desktop: &DesktopContext) {
+    let id = desktop.id();
+    let inserted = RESTORER_WINDOWS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(id);
+    if !inserted {
+        return;
+    }
+    let _ = desktop.create_wry_event_handler(move |event, target| {
+        reconcile_raw_input_sink(target);
+        if matches!(
+            event,
+            Event::WindowEvent {
+                event: WindowEvent::Destroyed,
+                ..
+            }
+        ) {
+            RESTORER_WINDOWS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&id);
+        }
+    });
+}
+
+/// Raw input just turned on for a drag: seed held modifiers from the world and
+/// forget earlier presses (a stale one would latch the wrong button).
+fn sink_started(keys: &Cell<RawKeyMask>, buttons: &Cell<RawPrimaryButton>, held: Modifiers) {
+    keys.set(RawKeyMask::seeded(held));
+    let mut tracker = buttons.get();
+    tracker.reset_idle();
+    buttons.set(tracker);
 }
 
 // `WM_INPUT` reports physical buttons before `SM_SWAPBUTTON` swapping (1 = left,
@@ -77,6 +220,13 @@ impl PhysicalButton {
             Self::Right => 0b10,
         }
     }
+
+    const fn other(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,32 +247,31 @@ impl RawPrimaryButton {
         self.held_mask & button.bit() != 0
     }
 
-    fn ensure_latched(&mut self, generation: WorldDragToken) -> PhysicalButton {
+    /// The drag's latched or held button; `None` when the press that started
+    /// the drag went unseen.
+    fn ensure_latched(&mut self, generation: WorldDragToken) -> Option<PhysicalButton> {
         if let Some((latched_gen, button)) = self.latched {
             if latched_gen == generation {
-                return button;
+                return Some(button);
             }
         }
         let chosen = match self.last_pressed {
             Some(button) if self.is_held(button) => button,
             _ if self.held_mask == PhysicalButton::Left.bit() => PhysicalButton::Left,
             _ if self.held_mask == PhysicalButton::Right.bit() => PhysicalButton::Right,
-            _ => self.last_pressed.unwrap_or(PhysicalButton::Left),
+            _ => return None,
         };
         self.latched = Some((generation, chosen));
-        chosen
+        Some(chosen)
     }
 
     fn on_press(&mut self, button: PhysicalButton, active_generation: Option<WorldDragToken>) {
         if let Some(generation) = active_generation {
             // Latch the already-held button first so pressing the other button
-            // mid-drag cannot steal release ownership.
-            if self.latched.is_none_or(|(g, _)| g != generation) {
-                if self.held_mask != 0 {
-                    self.ensure_latched(generation);
-                } else {
-                    self.latched = Some((generation, button));
-                }
+            // mid-drag cannot steal release ownership; if the drag's press went
+            // unseen, its button is the other one.
+            if self.ensure_latched(generation).is_none() {
+                self.latched = Some((generation, button.other()));
             }
             self.held_mask |= button.bit();
         } else {
@@ -137,15 +286,14 @@ impl RawPrimaryButton {
         active_generation: Option<WorldDragToken>,
     ) -> ButtonRelease {
         let release = match active_generation {
-            Some(generation) => {
-                let expected = self.ensure_latched(generation);
-                if button == expected {
+            Some(generation) => match self.ensure_latched(generation) {
+                Some(expected) if button != expected => ButtonRelease::Ignored,
+                // The latched button, or the first release after an unseen press.
+                _ => {
                     self.latched = None;
                     ButtonRelease::Primary
-                } else {
-                    ButtonRelease::Ignored
                 }
-            }
+            },
             None => {
                 self.latched = None;
                 ButtonRelease::Ignored
@@ -200,6 +348,58 @@ fn apply_raw_key(mask: u8, key: KeyCode, state: ElementState) -> u8 {
         ElementState::Pressed => mask | bit,
         ElementState::Released => mask & !bit,
         _ => mask,
+    }
+}
+
+/// The modifier sides a key belongs to.
+const fn modifier_sides(bit: u8) -> u8 {
+    match bit {
+        _ if bit & CONTROL_SIDES != 0 => CONTROL_SIDES,
+        _ if bit & ALT_SIDES != 0 => ALT_SIDES,
+        _ if bit & SHIFT_SIDES != 0 => SHIFT_SIDES,
+        _ if bit & SUPER_SIDES != 0 => SUPER_SIDES,
+        _ => 0,
+    }
+}
+
+/// Modifier sides down from raw key events, plus modifiers held before raw
+/// input turned on (side unknown, so either side's key-up clears them).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct RawKeyMask {
+    sides: u8,
+    held_before: u8,
+}
+
+impl RawKeyMask {
+    fn seeded(mods: Modifiers) -> Self {
+        let held_before = [
+            (Modifiers::CONTROL, CONTROL_SIDES),
+            (Modifiers::ALT, ALT_SIDES),
+            (Modifiers::SHIFT, SHIFT_SIDES),
+            (Modifiers::META, SUPER_SIDES),
+        ]
+        .into_iter()
+        .filter(|&(modifier, _)| mods.contains(modifier))
+        .fold(0, |mask, (_, sides)| mask | sides);
+        Self {
+            sides: 0,
+            held_before,
+        }
+    }
+
+    fn apply(self, key: KeyCode, state: ElementState) -> Self {
+        let held_before = match (raw_modifier_bit(key), state) {
+            (Some(bit), ElementState::Released) => self.held_before & !modifier_sides(bit),
+            _ => self.held_before,
+        };
+        Self {
+            sides: apply_raw_key(self.sides, key, state),
+            held_before,
+        }
+    }
+
+    fn modifiers(self) -> Modifiers {
+        mask_modifiers(self.sides | self.held_before)
     }
 }
 
@@ -280,35 +480,69 @@ pub(super) fn use_pointer_legs<T: Clone + PartialEq + 'static>(
 /// to every window's handler, so the origin gate ensures only one acts.
 fn use_raw_input_leg<T: Clone + PartialEq + 'static>(joined: JoinedWindow<T>, ctx: DndContext<T>) {
     let desktop = window();
-    let key_mask = use_hook(|| Rc::new(Cell::new(0u8)));
+    let drop_desktop = desktop.clone();
+    let key_mask = use_hook(|| Rc::new(Cell::new(RawKeyMask::default())));
+    let sink = use_hook(|| Rc::new(Cell::new(Sink::Off)));
+    let sink_drag = use_hook(|| Rc::new(Cell::new(None::<WorldDragToken>)));
     let primary_button = use_hook(|| Rc::new(Cell::new(RawPrimaryButton::default())));
     let engaged = use_hook(|| Rc::new(Cell::new(None::<WorldDragToken>)));
     let last_tracked = use_hook(|| Rc::new(Cell::new(None::<GlobalPoint>)));
+    {
+        let sink = sink.clone();
+        use_drop(move || {
+            if sink.get() == Sink::On
+                && RAW_INPUT_SINK.release() == SinkRelease::NeedsRestore
+                && cfg!(target_os = "windows")
+            {
+                ensure_window_restorer(&drop_desktop);
+            }
+        });
+    }
     use_wry_event_handler(move |event, target| {
         if !cfg!(target_os = "windows") {
             return;
         }
-        // Check bridging before filter installation so `set_bridging(false)` leaves raw-input untouched.
-        match claim_device_filter(joined.world.bridging_enabled()) {
-            FilterSetupAction::Skip => return,
-            FilterSetupAction::Install => {
-                target.set_device_event_filter(DeviceEventFilter::Never);
+        let lifecycle = if matches!(
+            event,
+            Event::WindowEvent {
+                event: WindowEvent::Destroyed,
+                ..
             }
-            FilterSetupAction::AlreadyInstalled => {}
+        ) {
+            WindowLifecycle::Destroyed
+        } else {
+            WindowLifecycle::Alive
+        };
+        let bridging = joined.world.bridging_enabled();
+        let wanted = wanted_sink(bridged(joined, &ctx), lifecycle);
+        let current_drag = match wanted {
+            Sink::On => current_bridged_generation(joined, &ctx),
+            Sink::Off => None,
+        };
+        let was = sink.replace(wanted);
+        let previous_drag = sink_drag.replace(current_drag);
+        if let Some(filter) = RAW_INPUT_SINK.update(was, wanted) {
+            target.set_device_event_filter(filter);
+        }
+        if should_reset_sink(was, wanted, previous_drag, current_drag) == SinkReset::Reset {
+            sink_started(&key_mask, &primary_button, joined.world.modifiers());
+        }
+        if !bridging || lifecycle == WindowLifecycle::Destroyed {
+            return;
         }
         if let Event::WindowEvent {
             event: WindowEvent::Focused(focused),
             ..
         } = event
         {
-            // Idle focus loss (e.g. UAC/UIPI, Win+L) can drop raw up events. Do not
-            // clear on focus gain or mid-drag: clicking an unfocused window delivers
-            // raw press events before `Focused(true)` and before drag activation.
+            // Idle focus loss (UAC/UIPI, Win+L) can drop raw up events. Never clear
+            // on focus gain or mid-drag: clicking an unfocused window delivers raw
+            // presses before `Focused(true)` and drag activation.
             if should_reset_idle_on_focus(
                 *focused,
                 current_bridged_generation(joined, &ctx).is_some(),
             ) {
-                key_mask.set(0);
+                key_mask.set(RawKeyMask::default());
                 let mut buttons = primary_button.get();
                 buttons.reset_idle();
                 primary_button.set(buttons);
@@ -327,7 +561,7 @@ fn use_raw_input_leg<T: Clone + PartialEq + 'static>(joined: JoinedWindow<T>, ct
                 return;
             }
             let prev = key_mask.get();
-            let mask = apply_raw_key(prev, key.physical_key, key.state);
+            let mask = prev.apply(key.physical_key, key.state);
             if key.state == ElementState::Pressed && mask == prev {
                 return;
             }
@@ -335,7 +569,7 @@ fn use_raw_input_leg<T: Clone + PartialEq + 'static>(joined: JoinedWindow<T>, ct
             if joined.world.origin_window_peek() == Some(joined.key)
                 && current_bridged_generation(joined, &ctx).is_some()
             {
-                joined.world.update_modifiers(mask_modifiers(mask));
+                joined.world.update_modifiers(mask.modifiers());
             }
             return;
         }
@@ -449,18 +683,148 @@ mod tests {
     }
 
     #[test]
-    fn device_filter_setup_is_process_once_and_respects_bridging() {
-        assert_eq!(filter_setup_action(false, false), FilterSetupAction::Skip);
-        assert_eq!(filter_setup_action(true, false), FilterSetupAction::Skip);
-
-        let first = filter_setup_action(false, true);
-        let claimed = first == FilterSetupAction::Install;
-
-        assert_eq!(first, FilterSetupAction::Install);
+    fn the_sink_is_installed_while_any_window_holds_it_and_removed_after_the_last() {
+        let sink = SinkHolders::new();
         assert_eq!(
-            filter_setup_action(claimed, true),
-            FilterSetupAction::AlreadyInstalled
+            sink.update(Sink::Off, Sink::On),
+            Some(DeviceEventFilter::Never)
         );
+        assert_eq!(sink.update(Sink::On, Sink::On), None);
+        assert_eq!(sink.update(Sink::Off, Sink::Off), None);
+        assert_eq!(sink.update(Sink::Off, Sink::On), None);
+        assert_eq!(sink.update(Sink::On, Sink::Off), None);
+        assert_eq!(
+            sink.update(Sink::On, Sink::Off),
+            Some(DeviceEventFilter::Unfocused)
+        );
+        assert_eq!(sink.update(Sink::Off, Sink::Off), None);
+    }
+
+    #[test]
+    fn a_holder_that_unmounts_lets_the_next_event_remove_the_sink() {
+        let sink = SinkHolders::new();
+        assert_eq!(
+            sink.update(Sink::Off, Sink::On),
+            Some(DeviceEventFilter::Never)
+        );
+        assert_eq!(sink.release(), SinkRelease::NeedsRestore);
+        assert_eq!(sink.reconcile(), Some(DeviceEventFilter::Unfocused));
+        assert_eq!(sink.release(), SinkRelease::StillHeld);
+        assert_eq!(sink.reconcile(), None);
+    }
+
+    #[test]
+    fn last_holder_unmount_and_window_destroy_restore_default_filter() {
+        let sink = SinkHolders::new();
+        assert_eq!(
+            sink.update(Sink::Off, Sink::On),
+            Some(DeviceEventFilter::Never)
+        );
+        assert_eq!(sink.update(Sink::Off, Sink::On), None);
+
+        assert_eq!(sink.release(), SinkRelease::StillHeld);
+        assert_eq!(sink.reconcile(), None);
+
+        assert_eq!(sink.release(), SinkRelease::NeedsRestore);
+        assert_eq!(sink.reconcile(), Some(DeviceEventFilter::Unfocused));
+        assert_eq!(sink.reconcile(), None);
+
+        assert_eq!(
+            sink.update(Sink::Off, wanted_sink(true, WindowLifecycle::Alive)),
+            Some(DeviceEventFilter::Never)
+        );
+        let on_destroy = wanted_sink(true, WindowLifecycle::Destroyed);
+        assert_eq!(on_destroy, Sink::Off);
+        assert_eq!(
+            sink.update(Sink::On, on_destroy),
+            Some(DeviceEventFilter::Unfocused)
+        );
+    }
+
+    #[test]
+    fn switching_drags_while_sink_stays_on_resets_button_latch_and_key_mask() {
+        let drag_a = WorldDragToken {
+            world: WorldDragGeneration::from_raw(11),
+            session: None,
+        };
+        let drag_b = WorldDragToken {
+            world: WorldDragGeneration::from_raw(12),
+            session: None,
+        };
+        assert_eq!(
+            should_reset_sink(Sink::Off, Sink::On, None, Some(drag_a)),
+            SinkReset::Reset
+        );
+        assert_eq!(
+            should_reset_sink(Sink::On, Sink::On, Some(drag_a), Some(drag_a)),
+            SinkReset::Keep
+        );
+        assert_eq!(
+            should_reset_sink(Sink::On, Sink::On, Some(drag_a), Some(drag_b)),
+            SinkReset::Reset
+        );
+        assert_eq!(
+            should_reset_sink(Sink::On, Sink::Off, Some(drag_b), None),
+            SinkReset::Keep
+        );
+
+        let keys = Cell::new(RawKeyMask::default());
+        let buttons = Cell::new(RawPrimaryButton::default());
+        sink_started(&keys, &buttons, Modifiers::empty());
+
+        keys.set(
+            keys.get()
+                .apply(KeyCode::ControlLeft, ElementState::Pressed),
+        );
+        let mut tracker = buttons.get();
+        tracker.on_press(PhysicalButton::Right, Some(drag_a));
+        buttons.set(tracker);
+
+        if should_reset_sink(Sink::On, Sink::On, Some(drag_a), Some(drag_b)) == SinkReset::Reset {
+            sink_started(&keys, &buttons, Modifiers::SHIFT);
+        }
+
+        assert_eq!(
+            keys.get().modifiers(),
+            Modifiers::SHIFT,
+            "drag B must not inherit drag A's Control key mask"
+        );
+        let mut tracker = buttons.get();
+        assert_eq!(
+            tracker.on_release(PhysicalButton::Right, Some(drag_b)),
+            ButtonRelease::Primary,
+            "drag B must not inherit drag A's button latch"
+        );
+    }
+
+    #[test]
+    fn a_press_left_over_from_the_last_drag_does_not_latch_the_next_drag() {
+        let drag_a = WorldDragToken {
+            world: WorldDragGeneration::from_raw(7),
+            session: None,
+        };
+        let drag_b = WorldDragToken {
+            world: WorldDragGeneration::from_raw(8),
+            session: None,
+        };
+        let keys = Cell::new(RawKeyMask::default());
+        let buttons = Cell::new(RawPrimaryButton::default());
+        sink_started(&keys, &buttons, Modifiers::empty());
+        let mut tracker = buttons.get();
+        tracker.on_press(PhysicalButton::Right, Some(drag_a));
+        assert_eq!(
+            tracker.on_release(PhysicalButton::Left, Some(drag_a)),
+            ButtonRelease::Primary
+        );
+        buttons.set(tracker);
+
+        sink_started(&keys, &buttons, Modifiers::SHIFT);
+        let mut tracker = buttons.get();
+        assert_eq!(
+            tracker.on_release(PhysicalButton::Left, Some(drag_b)),
+            ButtonRelease::Primary
+        );
+        assert_eq!(keys.get().modifiers(), Modifiers::SHIFT);
     }
 
     #[test]
@@ -486,7 +850,7 @@ mod tests {
         let mut tracker = RawPrimaryButton::default();
 
         tracker.on_press(PhysicalButton::Right, None);
-        assert_eq!(tracker.ensure_latched(drag), PhysicalButton::Right);
+        assert_eq!(tracker.ensure_latched(drag), Some(PhysicalButton::Right));
 
         tracker.on_press(PhysicalButton::Left, Some(drag));
         assert_eq!(
@@ -509,7 +873,6 @@ mod tests {
         let mut tracker = RawPrimaryButton::default();
 
         tracker.on_press(PhysicalButton::Left, None);
-        // Pressing physical right mid-drag before motion latches left.
         tracker.on_press(PhysicalButton::Right, Some(drag));
         assert_eq!(
             tracker.on_release(PhysicalButton::Right, Some(drag)),
@@ -522,21 +885,59 @@ mod tests {
     }
 
     #[test]
-    fn raw_primary_button_defaults_to_physical_left_without_prior_press() {
+    fn a_drag_whose_press_went_unseen_drops_on_its_first_release_either_handed() {
         let drag = WorldDragToken {
             world: WorldDragGeneration::from_raw(3),
             session: None,
         };
-        let mut tracker = RawPrimaryButton::default();
+        for held in [PhysicalButton::Left, PhysicalButton::Right] {
+            let mut tracker = RawPrimaryButton::default();
+            assert_eq!(
+                tracker.on_release(held, Some(drag)),
+                ButtonRelease::Primary,
+                "{held:?}"
+            );
+        }
+    }
 
+    #[test]
+    fn a_button_pressed_during_a_drag_whose_press_went_unseen_never_drops_it() {
+        let drag = WorldDragToken {
+            world: WorldDragGeneration::from_raw(6),
+            session: None,
+        };
+        for held in [PhysicalButton::Left, PhysicalButton::Right] {
+            let mut tracker = RawPrimaryButton::default();
+            let other = held.other();
+            tracker.on_press(other, Some(drag));
+            assert_eq!(
+                tracker.on_release(other, Some(drag)),
+                ButtonRelease::Ignored,
+                "{held:?} held"
+            );
+            assert_eq!(
+                tracker.on_release(held, Some(drag)),
+                ButtonRelease::Primary,
+                "{held:?} held"
+            );
+        }
+    }
+
+    #[test]
+    fn modifiers_held_before_raw_input_turned_on_survive_other_keys_and_clear_on_either_side() {
+        let mask = RawKeyMask::seeded(Modifiers::CONTROL | Modifiers::ALT);
+        assert_eq!(mask.modifiers(), Modifiers::CONTROL | Modifiers::ALT);
+
+        let mask = mask.apply(KeyCode::ShiftLeft, ElementState::Pressed);
         assert_eq!(
-            tracker.on_release(PhysicalButton::Right, Some(drag)),
-            ButtonRelease::Ignored
+            mask.modifiers(),
+            Modifiers::CONTROL | Modifiers::ALT | Modifiers::SHIFT
         );
-        assert_eq!(
-            tracker.on_release(PhysicalButton::Left, Some(drag)),
-            ButtonRelease::Primary
-        );
+
+        let mask = mask.apply(KeyCode::ControlRight, ElementState::Released);
+        assert_eq!(mask.modifiers(), Modifiers::ALT | Modifiers::SHIFT);
+        let mask = mask.apply(KeyCode::AltLeft, ElementState::Released);
+        assert_eq!(mask.modifiers(), Modifiers::SHIFT);
     }
 
     #[test]

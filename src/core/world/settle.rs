@@ -1,5 +1,6 @@
 //! Settle-glide presentation routing across joined windows.
 
+use crate::core::access::TryAccess;
 use dioxus::prelude::*;
 
 use crate::core::types::SettleGeneration;
@@ -20,7 +21,7 @@ impl<T: Clone + 'static> DndWorld<T> {
     pub fn claim_settle(&self, key: WindowKey) {
         let generation = SettleGeneration::next();
         let mut claim = self.settle_claim;
-        let _ = claim.try_write().map(|mut w| {
+        let _ = claim.try_write().while_alive().map(|mut w| {
             *w = Some(SettleClaim {
                 presenter: key,
                 generation,
@@ -28,15 +29,13 @@ impl<T: Clone + 'static> DndWorld<T> {
         });
     }
 
-    // Gate on `ctx.settle_generation()` (not `ctx.settling()`) so a direct
-    // context cancel/reset immediately invalidates a lingering claim while
-    // `retarget_settle` rect writes never wake non-presenting overlays.
-
     pub(crate) fn settle_token(&self, key: WindowKey) -> Option<SettleGeneration> {
+        // Gate on `settle_generation`, not `settling`: a context cancel drops a lingering
+        // claim at once, and `retarget_settle` rect writes never wake other overlays.
         self.ctx.settle_generation()?;
         self.settle_claim
             .try_read()
-            .ok()
+            .while_alive()
             .and_then(|claim| *claim)
             .filter(|claim| claim.presenter == key)
             .map(|claim| claim.generation)
@@ -98,7 +97,7 @@ impl<T: Clone + 'static> DndWorld<T> {
         self.ctx.settle_generation().and_then(|_| {
             self.settle_claim
                 .try_read()
-                .ok()
+                .while_alive()
                 .and_then(|claim| *claim)
                 .map(|claim| claim.presenter)
         })
@@ -107,10 +106,12 @@ impl<T: Clone + 'static> DndWorld<T> {
 
 #[cfg(test)]
 mod tests {
+    use crate::core::DragStart;
     use std::cell::RefCell;
 
     use super::*;
-    use crate::core::{DragMode, DropEffect, Point, Rect};
+    use crate::core::{DragMode, Point, Rect};
+    use crate::test::harness::TestDom;
 
     thread_local! {
         static WORLD: RefCell<Option<DndWorld<String>>> = const { RefCell::new(None) };
@@ -124,7 +125,7 @@ mod tests {
 
     #[test]
     fn stale_generation_cannot_finish_its_successor() {
-        let mut dom = VirtualDom::new(test_app);
+        let mut dom = TestDom::new(test_app);
         dom.rebuild_in_place();
         let world = WORLD.with_borrow(|slot| slot.expect("test world"));
         dom.in_runtime(|| {
@@ -132,12 +133,8 @@ mod tests {
             let presenter = WindowKey::auto();
             let mut ctx = world.context();
             ctx.start(
-                "payload".to_string(),
-                None,
-                Point::new(10.0, 10.0),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::default(),
+                DragStart::new("payload".to_string(), Point::new(10.0, 10.0))
+                    .with_mode(DragMode::default()),
             );
             world.begin_from(origin);
             world.claim_settle(presenter);
@@ -156,7 +153,7 @@ mod tests {
 
     #[test]
     fn cancelled_context_settle_retires_the_claim_tokens() {
-        let mut dom = VirtualDom::new(test_app);
+        let mut dom = TestDom::new(test_app);
         dom.rebuild_in_place();
         let world = WORLD.with_borrow(|slot| slot.expect("test world"));
         dom.in_runtime(|| {
@@ -164,12 +161,8 @@ mod tests {
             let presenter = WindowKey::auto();
             let mut ctx = world.context();
             ctx.start(
-                "payload".to_string(),
-                None,
-                Point::new(10.0, 10.0),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::default(),
+                DragStart::new("payload".to_string(), Point::new(10.0, 10.0))
+                    .with_mode(DragMode::default()),
             );
             world.begin_from(origin);
             world.claim_settle(presenter);

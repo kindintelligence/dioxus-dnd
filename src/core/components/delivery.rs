@@ -130,7 +130,8 @@ pub(crate) fn drop_query<T: Clone + 'static>(
     }
 }
 
-fn active_rect<T: Clone + 'static>(dnd: &DndContext<T>, point: Point) -> Option<Rect> {
+/// The dragged element's rect if its top-left sits at `point - grab`.
+pub(super) fn active_rect<T: Clone + 'static>(dnd: &DndContext<T>, point: Point) -> Option<Rect> {
     let source = dnd.source_rect_peek()?;
     let grab = dnd.grab_peek();
     Some(Rect::new(
@@ -139,23 +140,6 @@ fn active_rect<T: Clone + 'static>(dnd: &DndContext<T>, point: Point) -> Option<
         source.width,
         source.height,
     ))
-}
-
-pub(crate) fn resolve_drag_target<T: Clone + 'static>(
-    registry: ZoneRegistry<T>,
-    dnd: &DndContext<T>,
-    point: Point,
-    proposed_effect: DropEffect,
-    max_distance: f64,
-) -> Option<ZoneId> {
-    if dnd.phase_peek() != DragPhase::Dragging {
-        return None;
-    }
-    let payload = dnd.payload_peek()?;
-    let query = drop_query(dnd, payload, proposed_effect);
-    registry
-        .resolve(&query, point, active_rect(dnd, point), max_distance)
-        .map(|(zone, _)| zone)
 }
 
 fn resolve_drag_hover_and_rejected<T: Clone + 'static>(
@@ -271,8 +255,7 @@ pub(crate) fn deliver_drop<T: Clone + PartialEq + 'static>(
     let Some(negotiated) = registry.negotiate_zone(target, &query) else {
         return DropDelivery::Rejected;
     };
-    // Acceptance callbacks in `negotiate_zone` may synchronously cancel or
-    // replace the drag; re-verify session identity before mutating state.
+    // `negotiate_zone`'s acceptance callbacks may cancel or replace the drag.
     if dnd.active_drag_token_peek() != Some(expected_token) {
         return DropDelivery::DragChanged;
     }
@@ -300,7 +283,8 @@ pub(crate) fn deliver_drop<T: Clone + PartialEq + 'static>(
     completion.commit(dnd);
     let outcome = DropOutcome {
         payload: p,
-        from,
+        source: from,
+        drag_id: query.drag_id,
         to: target,
         effect,
         mode,

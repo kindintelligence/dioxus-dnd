@@ -1,3 +1,4 @@
+use crate::core::access::TryAccess;
 use std::fmt;
 use std::rc::Rc;
 
@@ -58,9 +59,8 @@ pub fn use_parent_zone() -> Option<ZoneId> {
     }
 }
 
-/// Keyed context boundary used by the exported bridge macro.
-///
-/// This is public only because macro expansion happens in downstream crates.
+/// Keyed context boundary for [`crate::bridge_drop_zone!`]; public only
+/// because the macro expands in downstream crates.
 #[doc(hidden)]
 #[component]
 pub fn BridgeParentZoneBoundary(zone_id: ZoneId, children: Element) -> Element {
@@ -94,11 +94,9 @@ pub struct DropZoneOptions<T: DndPayload> {
     pub id: Option<ZoneId>,
     /// Human label for screen-reader announcements ("Over {label}").
     pub label: Option<String>,
-    /// Return `false` to reject a payload (suppresses highlight and drop).
-    pub accepts: Option<Callback<T, bool>>,
-    /// Rich acceptance predicate with source, effect, input mode, pointer kind,
-    /// and drag identity.
-    pub accepts_query: Option<Callback<DropQuery<T>, bool>>,
+    /// Return `false` to reject a drag (suppresses highlight and drop). Sees
+    /// the payload, source zone, proposed effect, input mode, and drag id.
+    pub accepts: Option<Callback<DropQuery<T>, bool>>,
     /// Effects this zone supports. Defaults to `DropEffects::ALL`.
     pub allowed_effects: DropEffects,
     /// Nearest-edge tracking for `data-edge` during pointer hover and
@@ -116,7 +114,6 @@ impl<T: DndPayload> Clone for DropZoneOptions<T> {
             id: self.id,
             label: self.label.clone(),
             accepts: self.accepts,
-            accepts_query: self.accepts_query,
             allowed_effects: self.allowed_effects,
             edge: self.edge,
             priority: self.priority,
@@ -130,7 +127,6 @@ impl<T: DndPayload> PartialEq for DropZoneOptions<T> {
         self.id == other.id
             && self.label == other.label
             && self.accepts == other.accepts
-            && self.accepts_query == other.accepts_query
             && self.allowed_effects == other.allowed_effects
             && self.edge == other.edge
             && self.priority == other.priority
@@ -144,7 +140,6 @@ impl<T: DndPayload> fmt::Debug for DropZoneOptions<T> {
             .field("id", &self.id)
             .field("label", &self.label)
             .field("has_accepts", &self.accepts.is_some())
-            .field("has_accepts_query", &self.accepts_query.is_some())
             .field("allowed_effects", &self.allowed_effects)
             .field("edge", &self.edge)
             .field("priority", &self.priority)
@@ -160,7 +155,6 @@ impl<T: DndPayload> DropZoneOptions<T> {
             id: None,
             label: None,
             accepts: None,
-            accepts_query: None,
             allowed_effects: DropEffects::default(),
             edge: None,
             priority: 0,
@@ -181,17 +175,11 @@ impl<T: DndPayload> DropZoneOptions<T> {
     }
 
     #[must_use]
-    pub fn with_accepts(mut self, accepts: impl Into<Option<Callback<T, bool>>>) -> Self {
-        self.accepts = accepts.into();
-        self
-    }
-
-    #[must_use]
-    pub fn with_accepts_query(
+    pub fn with_accepts(
         mut self,
-        accepts_query: impl Into<Option<Callback<DropQuery<T>, bool>>>,
+        accepts: impl Into<Option<Callback<DropQuery<T>, bool>>>,
     ) -> Self {
-        self.accepts_query = accepts_query.into();
+        self.accepts = accepts.into();
         self
     }
 
@@ -214,17 +202,56 @@ impl<T: DndPayload> DropZoneOptions<T> {
     }
 }
 
+/// What the drag in flight means for one drop zone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ZoneState {
+    /// No drag this zone accepts is in flight, and none it rejects is over it.
+    #[default]
+    Idle,
+    /// A drag this zone accepts is in flight, not over it.
+    Available,
+    /// A drag this zone accepts is over it.
+    Over,
+    /// A drag this zone rejects is over it.
+    Rejected,
+}
+
+impl ZoneState {
+    pub(crate) const fn new(acceptable: bool, over: bool, rejected: bool) -> Self {
+        match (acceptable, over, rejected) {
+            (true, true, _) => Self::Over,
+            (true, false, _) => Self::Available,
+            (false, _, true) => Self::Rejected,
+            (false, _, false) => Self::Idle,
+        }
+    }
+
+    /// A drag this zone accepts is in flight (`data-active`).
+    #[must_use]
+    pub const fn is_active(self) -> bool {
+        matches!(self, Self::Available | Self::Over)
+    }
+
+    /// A drag this zone accepts is over it (`data-over`).
+    #[must_use]
+    pub const fn is_over(self) -> bool {
+        matches!(self, Self::Over)
+    }
+
+    /// A drag this zone rejects is over it (`data-rejected`).
+    #[must_use]
+    pub const fn is_rejected(self) -> bool {
+        matches!(self, Self::Rejected)
+    }
+}
+
 /// Live drop-zone state and attribute bundle returned by [`use_drop_zone_attrs`].
 #[derive(Clone, PartialEq)]
 pub struct DropZoneAttrs {
     /// Stable identifier registered in [`crate::core::ZoneRegistry`].
     pub zone_id: ZoneId,
-    /// Whether an acceptable drag is currently in flight.
-    pub active: bool,
-    /// Whether an acceptable drag currently hovers this zone.
-    pub over: bool,
-    /// Whether a rejecting drag currently hovers this zone.
-    pub rejected: bool,
+    /// What the drag in flight means for this zone.
+    pub state: ZoneState,
     /// Nearest tracked edge during pointer hover, when `edge` is configured.
     pub edge: Option<Edge>,
     on_mounted_cb: Callback<Rc<MountedData>>,
@@ -234,9 +261,7 @@ impl fmt::Debug for DropZoneAttrs {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DropZoneAttrs")
             .field("zone_id", &self.zone_id)
-            .field("active", &self.active)
-            .field("over", &self.over)
-            .field("rejected", &self.rejected)
+            .field("state", &self.state)
             .field("edge", &self.edge)
             .finish_non_exhaustive()
     }
@@ -246,16 +271,16 @@ impl DropZoneAttrs {
     /// Push presence-only `data-*` attributes (`data-active`, `data-edge`,
     /// `data-over`, `data-rejected`) in sorted name order into `attrs`.
     pub(crate) fn push_data_attrs(&self, attrs: &mut Vec<Attribute>) {
-        if self.active {
+        if self.state.is_active() {
             attrs.push(Attribute::new("data-active", "true", None, false));
         }
         if let Some(edge) = self.edge {
             attrs.push(Attribute::new("data-edge", edge.as_str(), None, false));
         }
-        if self.over {
+        if self.state.is_over() {
             attrs.push(Attribute::new("data-over", "true", None, false));
         }
-        if self.rejected {
+        if self.state.is_rejected() {
             attrs.push(Attribute::new("data-rejected", "true", None, false));
         }
     }
@@ -264,10 +289,10 @@ impl DropZoneAttrs {
     /// `data-over`, `data-rejected`) without `onmounted`, in sorted name order.
     #[must_use]
     pub fn data_attrs(&self) -> Vec<Attribute> {
-        let cap = usize::from(self.active)
+        let cap = usize::from(self.state.is_active())
             + usize::from(self.edge.is_some())
-            + usize::from(self.over)
-            + usize::from(self.rejected);
+            + usize::from(self.state.is_over())
+            + usize::from(self.state.is_rejected());
         if cap == 0 {
             return Vec::new();
         }
@@ -291,10 +316,10 @@ impl DropZoneAttrs {
     #[must_use]
     pub fn attrs(&self) -> Vec<Attribute> {
         let cap = 1
-            + usize::from(self.active)
+            + usize::from(self.state.is_active())
             + usize::from(self.edge.is_some())
-            + usize::from(self.over)
-            + usize::from(self.rejected);
+            + usize::from(self.state.is_over())
+            + usize::from(self.state.is_rejected());
         let mut attrs = Vec::with_capacity(cap);
         self.push_data_attrs(&mut attrs);
         let on_mounted = self.on_mounted_cb;
@@ -321,26 +346,18 @@ fn use_drop_zone_attrs_with_parent<T: DndPayload>(
         id: _,
         label,
         accepts,
-        accepts_query,
         allowed_effects,
         edge,
         priority,
         on_drop,
     } = options;
 
-    // Keep predicate identity stable across renders while reading the latest
-    // closure synchronously, so inline `accepts` props never trigger registry
-    // churn yet `None` remains `None` for zero-clone unconditional zones.
+    // A stable callback over the latest `accepts`, so inline closures cause no
+    // registry churn; `None` stays `None` so unconditional zones never clone `T`.
     let mut accepts_slot = use_hook(|| CopyValue::new(accepts));
     accepts_slot.set(accepts);
-    let mut accepts_query_slot = use_hook(|| CopyValue::new(accepts_query));
-    accepts_query_slot.set(accepts_query);
-    let stable_accepts = use_callback(move |payload: T| {
-        let cb = accepts_slot.try_read().ok().and_then(|slot| *slot);
-        cb.is_none_or(|cb| cb.call(payload))
-    });
-    let stable_accepts_query = use_callback(move |query: DropQuery<T>| {
-        let cb = accepts_query_slot.try_read().ok().and_then(|slot| *slot);
+    let stable_accepts = use_callback(move |query: DropQuery<T>| {
+        let cb = accepts_slot.try_read().while_alive().and_then(|slot| *slot);
         cb.is_none_or(|cb| cb.call(query))
     });
 
@@ -355,7 +372,6 @@ fn use_drop_zone_attrs_with_parent<T: DndPayload>(
             on_drop: registered_drop,
             accepts: accepts.is_some().then_some(stable_accepts),
             policy: ZonePolicy {
-                accepts_query: accepts_query.is_some().then_some(stable_accepts_query),
                 allowed_effects,
                 edge,
             },
@@ -369,15 +385,10 @@ fn use_drop_zone_attrs_with_parent<T: DndPayload>(
         let proposed = dnd.proposed_effect();
         proposed != crate::core::DropEffect::None
             && allowed_effects.negotiate(proposed).is_some()
-            && match (accepts, accepts_query) {
-                (None, None) => dnd.has_payload(),
-                (Some(cb), None) => dnd.payload().is_some_and(|payload| cb.call(payload)),
-                (None, Some(query_cb)) => dnd.payload().is_some_and(|payload| {
-                    query_cb.call(super::delivery::drop_query(&dnd, payload, proposed))
-                }),
-                (Some(cb), Some(query_cb)) => dnd.payload().is_some_and(|payload| {
-                    cb.call(payload.clone())
-                        && query_cb.call(super::delivery::drop_query(&dnd, payload, proposed))
+            && match accepts {
+                None => dnd.has_payload(),
+                Some(cb) => dnd.payload().is_some_and(|payload| {
+                    cb.call(super::delivery::drop_query(&dnd, payload, proposed))
                 }),
             }
     };
@@ -405,16 +416,14 @@ fn use_drop_zone_attrs_with_parent<T: DndPayload>(
     }));
     let live_edge = live_edge_memo();
     let on_mounted_cb = use_callback(move |mounted: Rc<MountedData>| {
-        if let Ok(reg) = registration.try_read() {
+        if let Some(reg) = registration.try_read().while_alive() {
             crate::core::hooks::mount_and_measure_zone(registry, *reg, mounted);
         }
     });
 
     DropZoneAttrs {
         zone_id,
-        active: is_acceptable,
-        over: is_over,
-        rejected: is_rejected,
+        state: ZoneState::new(is_acceptable, is_over, is_rejected),
         edge: live_edge,
         on_mounted_cb,
     }
@@ -455,16 +464,12 @@ pub fn DropZone<T: DndPayload>(
     /// Human label for screen-reader announcements ("Over {label}").
     #[props(default)]
     label: Option<String>,
-    /// Return `false` to reject a payload (suppresses highlight and drop).
-    /// Keep cheap; registry queries snapshot candidates before calling it.
+    /// Return `false` to reject a drag (suppresses highlight and drop). Keep
+    /// cheap; registry queries snapshot candidates before calling it.
     #[props(default)]
-    accepts: Option<Callback<T, bool>>,
-    /// Rich acceptance predicate with source, effect, input mode, pointer
-    /// kind, and drag identity.
-    #[props(default)]
-    accepts_query: Option<Callback<DropQuery<T>, bool>>,
-    /// Effects this zone supports. Defaults to all effects for 3.x
-    /// compatibility; prefer `DropEffects::STANDARD` for new zones.
+    accepts: Option<Callback<DropQuery<T>, bool>>,
+    /// Effects this zone supports. Defaults to all effects; prefer
+    /// `DropEffects::STANDARD` for new zones.
     #[props(default)]
     allowed_effects: DropEffects,
     /// Nearest-edge tracking for `data-edge` during pointer hover and
@@ -494,7 +499,6 @@ pub fn DropZone<T: DndPayload>(
                 parent_scope: ParentScope::Provide,
                 label,
                 accepts,
-                accepts_query,
                 allowed_effects,
                 edge,
                 priority,
@@ -513,8 +517,7 @@ fn DropZoneInstance<T: DndPayload>(
     parent: Option<ZoneId>,
     parent_scope: ParentScope,
     label: Option<String>,
-    accepts: Option<Callback<T, bool>>,
-    accepts_query: Option<Callback<DropQuery<T>, bool>>,
+    accepts: Option<Callback<DropQuery<T>, bool>>,
     allowed_effects: DropEffects,
     edge: Option<EdgeSet>,
     priority: i32,
@@ -528,7 +531,6 @@ fn DropZoneInstance<T: DndPayload>(
             id: Some(zone_id),
             label,
             accepts,
-            accepts_query,
             allowed_effects,
             edge,
             priority,
@@ -580,7 +582,7 @@ fn DropZoneInstance<T: DndPayload>(
 pub(crate) fn FlatDropZone<T: DndPayload>(
     zone_id: ZoneId,
     #[props(default)] label: Option<String>,
-    #[props(default)] accepts_query: Option<Callback<DropQuery<T>, bool>>,
+    #[props(default)] accepts: Option<Callback<DropQuery<T>, bool>>,
     #[props(default)] edge: Option<EdgeSet>,
     #[props(default)] priority: i32,
     #[props(default)] as_tag: ElementTag,
@@ -597,8 +599,7 @@ pub(crate) fn FlatDropZone<T: DndPayload>(
                 parent,
                 parent_scope: ParentScope::Inherit,
                 label,
-                accepts: None,
-                accepts_query,
+                accepts,
                 allowed_effects: DropEffects::default(),
                 edge,
                 priority,
@@ -637,12 +638,12 @@ pub fn BridgeDropZone<A: DndPayload, B: DndPayload>(
     /// HTML element tag to render (defaults to [`ElementTag::Div`]).
     #[props(default)]
     as_tag: ElementTag,
-    /// Return `false` to reject a payload from the first world.
+    /// Return `false` to reject a drag from the first world.
     #[props(default)]
-    accepts_a: Option<Callback<A, bool>>,
-    /// Return `false` to reject a payload from the second world.
+    accepts_a: Option<Callback<DropQuery<A>, bool>>,
+    /// Return `false` to reject a drag from the second world.
     #[props(default)]
-    accepts_b: Option<Callback<B, bool>>,
+    accepts_b: Option<Callback<DropQuery<B>, bool>>,
     /// Fired when a drag from the first world drops here.
     on_drop_a: EventHandler<DropOutcome<A>>,
     /// Fired when a drag from the second world drops here.
@@ -680,8 +681,8 @@ fn BridgeDropZoneInstance<A: DndPayload, B: DndPayload>(
     label: Option<String>,
     priority: i32,
     as_tag: ElementTag,
-    accepts_a: Option<Callback<A, bool>>,
-    accepts_b: Option<Callback<B, bool>>,
+    accepts_a: Option<Callback<DropQuery<A>, bool>>,
+    accepts_b: Option<Callback<DropQuery<B>, bool>>,
     on_drop_a: EventHandler<DropOutcome<A>>,
     on_drop_b: EventHandler<DropOutcome<B>>,
     attributes: Vec<Attribute>,
@@ -715,13 +716,13 @@ fn BridgeDropZoneInstance<A: DndPayload, B: DndPayload>(
         &["data-active", "data-over", "data-rejected", "onmounted"],
     );
     let mut merged_attrs = Vec::with_capacity(attributes.len() + 4);
-    if a.active || b.active {
+    if a.is_active() || b.is_active() {
         merged_attrs.push(Attribute::new("data-active", "true", None, false));
     }
-    if a.over || b.over {
+    if a.is_over() || b.is_over() {
         merged_attrs.push(Attribute::new("data-over", "true", None, false));
     }
-    if a.rejected || b.rejected {
+    if a.is_rejected() || b.is_rejected() {
         merged_attrs.push(Attribute::new("data-rejected", "true", None, false));
     }
     merged_attrs.push(super::event_attr(
@@ -741,7 +742,7 @@ fn BridgeDropZoneInstance<A: DndPayload, B: DndPayload>(
 /// Generates a bridge drop-zone component for N coexisting payload worlds.
 ///
 /// Each `(Type, accepts_prop, on_drop_prop)` entry registers one world with an
-/// optional `Callback<Type, bool>` filter and required
+/// optional `Callback<DropQuery<Type>, bool>` filter and required
 /// `EventHandler<DropOutcome<Type>>`. The generated component accepts `id`,
 /// `label`, `priority`, `as_tag`, and forwarded `div` attributes, and sets
 /// `data-active`, `data-over`, and `data-rejected` whenever any world qualifies.
@@ -762,7 +763,7 @@ fn BridgeDropZoneInstance<A: DndPayload, B: DndPayload>(
 /// rsx! {
 ///     StandupZone {
 ///         label: "agenda",
-///         accepts_ticket: move |t: Ticket| !t.done,
+///         accepts_ticket: move |q: DropQuery<Ticket>| !q.payload.done,
 ///         on_drop_ticket: move |o: DropOutcome<Ticket>| { /* … */ },
 ///         on_drop_person: move |o: DropOutcome<Person>| { /* … */ },
 ///         on_drop_alert: move |o: DropOutcome<Alert>| { /* … */ },
@@ -799,7 +800,9 @@ macro_rules! bridge_drop_zone {
             as_tag: $crate::core::ElementTag,
             $(
                 #[props(default)]
-                $accepts: ::std::option::Option<::dioxus::prelude::Callback<$ty, bool>>,
+                $accepts: ::std::option::Option<
+                    ::dioxus::prelude::Callback<$crate::core::DropQuery<$ty>, bool>,
+                >,
                 $on_drop: ::dioxus::prelude::EventHandler<$crate::core::DropOutcome<$ty>>,
             )+
             #[props(extends = div, extends = GlobalAttributes)]
@@ -810,7 +813,7 @@ macro_rules! bridge_drop_zone {
 
             let auto_id = $crate::core::use_zone_id();
             let zone_id = id.unwrap_or(auto_id);
-            let parent = $crate::core::use_parent_zone();
+            let parent = $crate::core::components::__private::use_parent_zone();
             let geometry = use_hook($crate::core::BridgeGeometry::default);
             let mut attributes = attributes;
             attributes.retain(|attribute| {
@@ -832,9 +835,9 @@ macro_rules! bridge_drop_zone {
                     geometry.clone(),
                     priority,
                 );
-                active |= world.active;
-                over |= world.over;
-                rejected |= world.rejected;
+                active |= world.is_active();
+                over |= world.is_over();
+                rejected |= world.is_rejected();
             )+
 
             let mut merged_attrs = ::std::vec::Vec::with_capacity(attributes.len() + 4);
@@ -907,7 +910,7 @@ macro_rules! bridge_drop_zone {
             };
 
             rsx! {
-                $crate::core::BridgeParentZoneBoundary {
+                $crate::core::components::__private::BridgeParentZoneBoundary {
                     key: "{zone_id}",
                     zone_id,
                     {element}
@@ -919,30 +922,28 @@ macro_rules! bridge_drop_zone {
 
 #[cfg(test)]
 mod tests {
+    use crate::core::DragStart;
     use std::cell::Cell;
     use std::rc::Rc;
 
     use super::*;
-    use crate::core::{DndProvider, DropEffect, Point};
+    use crate::core::{DndProvider, DropEffect, Point, ZoneRegistry};
+    use crate::test::harness::TestDom;
 
     #[component]
     fn ProposedEffectProbe() -> Element {
         let mut dnd = use_dnd::<u8>();
         use_hook(move || {
             dnd.start(
-                7,
-                None,
-                Point::new(10.0, 10.0),
-                Point::default(),
-                DropEffect::Move,
-                crate::core::DragMode::default(),
+                DragStart::new(7, Point::new(10.0, 10.0))
+                    .with_mode(crate::core::DragMode::default()),
             );
             dnd.set_proposed_effect(DropEffect::Copy);
         });
         rsx! {
             DropZone::<u8> {
                 allowed_effects: DropEffects::COPY,
-                accepts_query: move |query: DropQuery<u8>| {
+                accepts: move |query: DropQuery<u8>| {
                     query.proposed_effect == DropEffect::Copy
                 },
                 on_drop: move |_| {},
@@ -959,9 +960,9 @@ mod tests {
 
     #[test]
     fn active_state_uses_the_live_proposed_effect() {
-        let mut dom = VirtualDom::new(proposed_effect_app);
+        let mut dom = TestDom::new(proposed_effect_app);
         dom.rebuild_in_place();
-        let html = dioxus_ssr::render(&dom);
+        let html = dioxus_ssr::render(dom.vdom());
         assert!(
             html.contains(r#"data-active="true""#),
             "copy target stayed dark: {html}"
@@ -971,6 +972,7 @@ mod tests {
     #[derive(Clone, Props)]
     struct DynamicIdProps {
         phase: Rc<Cell<bool>>,
+        registry: Rc<Cell<Option<ZoneRegistry<u8>>>>,
     }
 
     impl PartialEq for DynamicIdProps {
@@ -990,39 +992,56 @@ mod tests {
                 DropZone::<u8> {
                     id,
                     on_drop: move |_| {},
-                    DynamicIdProbe { expected: id }
+                    DynamicIdProbe { expected: id, registry: props.registry }
                 }
             }
         }
     }
 
     #[component]
-    fn DynamicIdProbe(expected: ZoneId) -> Element {
-        let registry = use_zone_registry::<u8>();
-        let stale = if expected == ZoneId::new(1) {
-            ZoneId::new(2)
-        } else {
-            ZoneId::new(1)
-        };
-        assert!(registry.contains(expected));
-        assert!(!registry.contains(stale));
+    fn DynamicIdProbe(expected: ZoneId, registry: Rc<Cell<Option<ZoneRegistry<u8>>>>) -> Element {
+        let live = use_zone_registry::<u8>();
+        registry.set(Some(live));
+        assert!(
+            live.contains(expected),
+            "a zone's children render once it is registered"
+        );
         rsx! { div {} }
     }
 
     #[test]
     fn changing_an_explicit_id_replaces_the_registered_instance() {
         let phase = Rc::new(Cell::new(false));
-        let mut dom = VirtualDom::new_with_props(
+        let registry = Rc::new(Cell::new(None));
+        let mut dom = TestDom::new_with_props(
             dynamic_id_app,
             DynamicIdProps {
                 phase: phase.clone(),
+                registry: registry.clone(),
             },
         );
         dom.rebuild_in_place();
+        let registry = registry.get().expect("the probe captured the registry");
+        dom.in_runtime(|| {
+            assert!(registry.contains(ZoneId::new(1)));
+            assert!(!registry.contains(ZoneId::new(2)));
+        });
 
         phase.set(true);
         dom.mark_dirty(ScopeId::APP);
         dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        // Dioxus 0.8 renders the new keyed instance before it unmounts the
+        // old one, so the swap is only complete once the render is.
+        dom.in_runtime(|| {
+            assert!(
+                registry.contains(ZoneId::new(2)),
+                "the new id is registered"
+            );
+            assert!(
+                !registry.contains(ZoneId::new(1)),
+                "the old id's instance is gone"
+            );
+        });
     }
 
     #[component]
@@ -1086,7 +1105,7 @@ mod tests {
             }
         }
 
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             nesting_app,
             NestingProps {
                 parents: parents.clone(),
@@ -1144,12 +1163,9 @@ mod tests {
             registry_slot.set(Some(registry));
             use_hook(move || {
                 dnd.start(
-                    1,
-                    None,
-                    Point::new(10.0, 10.0),
-                    Point::default(),
-                    crate::core::DropEffect::Move,
-                    crate::core::DragMode::default(),
+                    DragStart::new(1, Point::new(10.0, 10.0))
+                        .with_effect(crate::core::DropEffect::Move)
+                        .with_mode(crate::core::DragMode::default()),
                 );
                 dnd.enter(ZoneId::new(200));
             });
@@ -1158,7 +1174,7 @@ mod tests {
                     DropZone::<u8> {
                         id: ZoneId::new(200),
                         edge: EdgeSet::All,
-                        accepts: move |_: u8| {
+                        accepts: move |_: DropQuery<u8>| {
                             accepts_calls.set(accepts_calls.get() + 1);
                             true
                         },
@@ -1183,7 +1199,7 @@ mod tests {
             }
         }
 
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             app,
             Props {
                 accepts_calls: accepts_calls.clone(),
@@ -1225,7 +1241,7 @@ mod tests {
     #[test]
     fn rejecting_drop_zone_emits_data_rejected_only_when_hovered() {
         use crate::core::Rect;
-        use crate::test::{drag_sim, rerender, DragSimProbe};
+        use crate::test::{drag_sim, DragSimProbe};
 
         #[derive(Clone, PartialEq)]
         struct RejectPayload(u8);
@@ -1236,13 +1252,13 @@ mod tests {
                     DragSimProbe::<RejectPayload> {}
                     DropZone::<RejectPayload> {
                         id: ZoneId::new(1),
-                        accepts: move |p: RejectPayload| p.0 == 1,
+                        accepts: move |q: DropQuery<RejectPayload>| q.payload.0 == 1,
                         on_drop: move |_| {},
                         "zone-one"
                     }
                     DropZone::<RejectPayload> {
                         id: ZoneId::new(2),
-                        accepts: move |p: RejectPayload| p.0 == 2,
+                        accepts: move |q: DropQuery<RejectPayload>| q.payload.0 == 2,
                         on_drop: move |_| {},
                         "zone-two"
                     }
@@ -1250,33 +1266,37 @@ mod tests {
             }
         }
 
-        let mut dom = VirtualDom::new(app);
+        let mut dom = TestDom::new(app);
         dom.rebuild_in_place();
         let mut sim = drag_sim::<RejectPayload>();
-        sim.place(&dom, ZoneId::new(1), Rect::new(0.0, 0.0, 100.0, 50.0));
-        sim.place(&dom, ZoneId::new(2), Rect::new(200.0, 0.0, 100.0, 50.0));
+        sim.place(dom.vdom(), ZoneId::new(1), Rect::new(0.0, 0.0, 100.0, 50.0));
+        sim.place(
+            dom.vdom(),
+            ZoneId::new(2),
+            Rect::new(200.0, 0.0, 100.0, 50.0),
+        );
 
-        assert!(!dioxus_ssr::render(&dom).contains("data-rejected"));
+        assert!(!dioxus_ssr::render(dom.vdom()).contains("data-rejected"));
 
-        sim.pick_up(&dom, RejectPayload(1));
-        rerender(&mut dom);
+        sim.pick_up(dom.vdom(), RejectPayload(1));
+        dom.rerender();
         assert!(
-            !dioxus_ssr::render(&dom).contains("data-rejected"),
+            !dioxus_ssr::render(dom.vdom()).contains("data-rejected"),
             "not hovered yet -> data-rejected must be absent"
         );
 
-        sim.move_to(&dom, Point::new(50.0, 25.0));
-        rerender(&mut dom);
-        let html_accept = dioxus_ssr::render(&dom);
+        sim.move_to(dom.vdom(), Point::new(50.0, 25.0));
+        dom.rerender();
+        let html_accept = dioxus_ssr::render(dom.vdom());
         assert!(html_accept.contains(r#"data-over="true""#), "{html_accept}");
         assert!(
             !html_accept.contains("data-rejected"),
             "accepted hover must not emit data-rejected: {html_accept}"
         );
 
-        sim.move_to(&dom, Point::new(250.0, 25.0));
-        rerender(&mut dom);
-        let html_reject = dioxus_ssr::render(&dom);
+        sim.move_to(dom.vdom(), Point::new(250.0, 25.0));
+        dom.rerender();
+        let html_reject = dioxus_ssr::render(dom.vdom());
         assert!(
             html_reject.contains(r#"data-rejected="true""#),
             "rejected hover must emit data-rejected=\"true\": {html_reject}"
@@ -1286,10 +1306,10 @@ mod tests {
             "rejected hover must not emit data-over: {html_reject}"
         );
 
-        sim.move_to(&dom, Point::new(500.0, 500.0));
-        rerender(&mut dom);
+        sim.move_to(dom.vdom(), Point::new(500.0, 500.0));
+        dom.rerender();
         assert!(
-            !dioxus_ssr::render(&dom).contains("data-rejected"),
+            !dioxus_ssr::render(dom.vdom()).contains("data-rejected"),
             "moving off rejecting zone must clear data-rejected"
         );
     }
@@ -1297,7 +1317,7 @@ mod tests {
     #[test]
     fn drop_zone_as_tag_priority_and_headless_hook_work() {
         use crate::core::Rect;
-        use crate::test::{drag_sim, rerender, DragSimProbe};
+        use crate::test::{drag_sim, DragSimProbe};
 
         #[derive(Clone, PartialEq)]
         struct TagPayload(u8);
@@ -1351,29 +1371,29 @@ mod tests {
         }
 
         let dropped = Rc::new(Cell::new(0));
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             app,
             TagProps {
                 dropped: dropped.clone(),
             },
         );
         dom.rebuild_in_place();
-        let html = dioxus_ssr::render(&dom);
+        let html = dioxus_ssr::render(dom.vdom());
         assert!(html.contains("<li"), "expected <li> tag: {html}");
         assert!(html.contains("<tr"), "expected <tr> tag: {html}");
         assert!(html.contains("<section"), "expected <section> tag: {html}");
 
         let mut sim = drag_sim::<TagPayload>();
         let shared = Rect::new(0.0, 0.0, 100.0, 100.0);
-        sim.place(&dom, ZoneId::new(1), shared);
-        sim.place(&dom, ZoneId::new(2), shared);
-        sim.place(&dom, ZoneId::new(3), shared);
+        sim.place(dom.vdom(), ZoneId::new(1), shared);
+        sim.place(dom.vdom(), ZoneId::new(2), shared);
+        sim.place(dom.vdom(), ZoneId::new(3), shared);
 
-        sim.pick_up(&dom, TagPayload(42));
-        sim.move_to(&dom, Point::new(50.0, 50.0));
-        rerender(&mut dom);
-        assert_eq!(sim.over(&dom), Some(ZoneId::new(3)));
-        assert_eq!(sim.release(&dom), Some(ZoneId::new(3)));
+        sim.pick_up(dom.vdom(), TagPayload(42));
+        sim.move_to(dom.vdom(), Point::new(50.0, 50.0));
+        dom.rerender();
+        assert_eq!(sim.over(dom.vdom()), Some(ZoneId::new(3)));
+        assert_eq!(sim.release(dom.vdom()), Some(ZoneId::new(3)));
         assert_eq!(dropped.get(), 42);
     }
 
@@ -1386,7 +1406,7 @@ mod tests {
     fn bridge_zones_support_priority_as_tag_and_data_rejected() {
         use crate::core::hooks::use_bridge_world;
         use crate::core::Rect;
-        use crate::test::{drag_sim, rerender, DragSimProbe};
+        use crate::test::{drag_sim, DragSimProbe};
 
         const BRIDGE: ZoneId = ZoneId::new(501);
         const LOW: ZoneId = ZoneId::new(502);
@@ -1412,11 +1432,11 @@ mod tests {
                 WORLD,
                 None,
                 None,
-                Some(Callback::new(|v: u32| v >= 10)),
+                Some(Callback::new(|q: DropQuery<u32>| q.payload >= 10)),
                 EventHandler::new(|_| {}),
                 geometry,
             );
-            world_rejected.set(w.rejected);
+            world_rejected.set(w.is_rejected());
             rsx! { div { "probe" } }
         }
 
@@ -1433,7 +1453,7 @@ mod tests {
                             priority: 10,
                             as_tag: ElementTag::Section,
                             class: "b-sec",
-                            accepts_a: move |v: u32| v >= 10,
+                            accepts_a: move |q: DropQuery<u32>| q.payload >= 10,
                             on_drop_a: move |_| d1.set(Some("bridge")),
                             on_drop_b: move |_| {},
                             "bridge"
@@ -1449,7 +1469,7 @@ mod tests {
                             priority: 10,
                             as_tag: ElementTag::Article,
                             class: "b-art",
-                            accepts_a: move |v: u32| v >= 10,
+                            accepts_a: move |q: DropQuery<u32>| q.payload >= 10,
                             on_drop_a: move |_| d3.set(Some("macro")),
                             on_drop_b: move |_| {},
                             "macro"
@@ -1462,7 +1482,7 @@ mod tests {
 
         let world_rejected = Rc::new(Cell::new(false));
         let dropped = Rc::new(Cell::new(None));
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             app,
             BridgeTestProps {
                 world_rejected: world_rejected.clone(),
@@ -1470,31 +1490,31 @@ mod tests {
             },
         );
         dom.rebuild_in_place();
-        let idle = dioxus_ssr::render(&dom);
+        let idle = dioxus_ssr::render(dom.vdom());
         assert!(idle.contains(r#"<section class="b-sec""#), "{idle}");
         assert!(idle.contains(r#"<article class="b-art""#), "{idle}");
         assert!(!idle.contains("data-rejected"), "{idle}");
 
         let mut sim = drag_sim::<u32>();
-        sim.place(&dom, BRIDGE, Rect::new(0.0, 0.0, 100.0, 50.0));
-        sim.place(&dom, LOW, Rect::new(0.0, 0.0, 100.0, 50.0));
-        sim.place(&dom, MACRO, Rect::new(150.0, 0.0, 100.0, 50.0));
-        sim.place(&dom, WORLD, Rect::new(300.0, 0.0, 100.0, 50.0));
+        sim.place(dom.vdom(), BRIDGE, Rect::new(0.0, 0.0, 100.0, 50.0));
+        sim.place(dom.vdom(), LOW, Rect::new(0.0, 0.0, 100.0, 50.0));
+        sim.place(dom.vdom(), MACRO, Rect::new(150.0, 0.0, 100.0, 50.0));
+        sim.place(dom.vdom(), WORLD, Rect::new(300.0, 0.0, 100.0, 50.0));
 
-        sim.pick_up(&dom, 20u32);
-        sim.move_to(&dom, Point::new(50.0, 25.0));
-        assert_eq!(sim.release(&dom), Some(BRIDGE));
+        sim.pick_up(dom.vdom(), 20u32);
+        sim.move_to(dom.vdom(), Point::new(50.0, 25.0));
+        assert_eq!(sim.release(dom.vdom()), Some(BRIDGE));
         assert_eq!(dropped.get(), Some("bridge"));
 
-        sim.pick_up(&dom, 1u32);
-        sim.move_to(&dom, Point::new(50.0, 25.0));
-        rerender(&mut dom);
-        let h1 = dioxus_ssr::render(&dom);
+        sim.pick_up(dom.vdom(), 1u32);
+        sim.move_to(dom.vdom(), Point::new(50.0, 25.0));
+        dom.rerender();
+        let h1 = dioxus_ssr::render(dom.vdom());
         assert!(h1.contains(r#"data-rejected="true""#), "{h1}");
 
-        sim.move_to(&dom, Point::new(200.0, 25.0));
-        rerender(&mut dom);
-        let h2 = dioxus_ssr::render(&dom);
+        sim.move_to(dom.vdom(), Point::new(200.0, 25.0));
+        dom.rerender();
+        let h2 = dioxus_ssr::render(dom.vdom());
         let art = h2
             .split("<article")
             .nth(1)
@@ -1502,13 +1522,13 @@ mod tests {
             .expect("article tag");
         assert!(art.contains(r#"data-rejected="true""#), "{art}");
 
-        sim.move_to(&dom, Point::new(350.0, 25.0));
-        rerender(&mut dom);
+        sim.move_to(dom.vdom(), Point::new(350.0, 25.0));
+        dom.rerender();
         assert!(world_rejected.get());
 
-        sim.move_to(&dom, Point::new(900.0, 900.0));
-        rerender(&mut dom);
+        sim.move_to(dom.vdom(), Point::new(900.0, 900.0));
+        dom.rerender();
         assert!(!world_rejected.get());
-        sim.cancel(&dom);
+        sim.cancel(dom.vdom());
     }
 }

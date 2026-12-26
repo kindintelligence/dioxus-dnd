@@ -108,7 +108,7 @@ fn BrowserTabsDemo() -> Element {
                     transition: Duration::from_millis(180),
                     item_key: move |ix: usize| tabs.read()[ix].id.to_string(),
                     on_sort: move |ev: SortEvent| apply_sort(&mut tabs.write(), ev),
-                    class: "dnd-tabs-rail flex min-w-0 flex-1 items-end gap-1 overflow-x-auto pb-0 [&>[data-dnd-motion]]:shrink-0 [&>[data-dnd-motion]]:cursor-grab [&>[data-dnd-motion]]:select-none [&>[data-dnd-motion]]:rounded-t-lg [&>[data-dnd-motion]]:transition-colors [&>[data-dnd-motion][data-dragging]]:cursor-grabbing",
+                    class: "dnd-tabs-rail flex min-w-0 flex-1 items-end gap-1 overflow-x-auto pb-0 [&>[data-sortable-item]]:shrink-0 [&>[data-sortable-item]]:cursor-grab [&>[data-sortable-item]]:select-none [&>[data-sortable-item]]:rounded-t-lg [&>[data-sortable-item]]:transition-colors [&>[data-sortable-item][data-dragging]]:cursor-grabbing",
                     render: move |ix: usize| {
                         let tab = tabs.read()[ix];
                         let is_active = tab.id == active_id();

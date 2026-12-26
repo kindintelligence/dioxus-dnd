@@ -1,3 +1,6 @@
+//! Reorder planning: pure functions that turn a `ReorderEvent` into a new key
+//! order, shared by the live preview and the `apply_*` helpers.
+
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, Hash};
 
@@ -33,55 +36,65 @@ fn plan_single_move_order(len: usize, from: usize, to: usize) -> Vec<usize> {
     order
 }
 
+/// Where one item moves within its own list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SingleMove {
+    /// Remove the item at `from` and insert it at `to`.
+    Move { from: usize, to: usize },
+    /// Exchange the items at `from` and `with` ([`DropPlacement::On`]).
+    Swap { from: usize, with: usize },
+}
+
+/// Plan moving `active` to `target` within `keys`; the outcome when nothing
+/// moves (`NoOp`) or an item is missing.
+pub(crate) fn plan_single_move<K: PartialEq>(
+    keys: &[K],
+    active: &K,
+    target: &DropPlacement<K>,
+) -> Result<SingleMove, ReorderOutcome> {
+    let position = |key: &K| keys.iter().position(|item| item == key);
+    let from = position(active).ok_or(ReorderOutcome::MissingActive)?;
+    let step = match target {
+        DropPlacement::On(over) => {
+            let with = position(over).ok_or(ReorderOutcome::MissingTarget)?;
+            SingleMove::Swap { from, with }
+        }
+        DropPlacement::Before(over) | DropPlacement::After(over) if over == active => {
+            return Err(ReorderOutcome::NoOp);
+        }
+        DropPlacement::Before(over) => {
+            let over = position(over).ok_or(ReorderOutcome::MissingTarget)?;
+            let to = if from < over { over - 1 } else { over };
+            SingleMove::Move { from, to }
+        }
+        DropPlacement::After(over) => {
+            let over = position(over).ok_or(ReorderOutcome::MissingTarget)?;
+            let to = if from < over { over } else { over + 1 };
+            SingleMove::Move { from, to }
+        }
+        DropPlacement::Append => SingleMove::Move {
+            from,
+            to: keys.len() - 1,
+        },
+    };
+    match step {
+        SingleMove::Move { from, to } | SingleMove::Swap { from, with: to } if from == to => {
+            Err(ReorderOutcome::NoOp)
+        }
+        step => Ok(step),
+    }
+}
+
 fn plan_single_item_same_group<K: PartialEq>(
     keys: &[K],
     active: &K,
     target: &DropPlacement<K>,
 ) -> SameGroupPlan {
-    let Some(from) = keys.iter().position(|item| item == active) else {
-        return SameGroupPlan::Early(ReorderOutcome::MissingActive);
-    };
-    match target {
-        DropPlacement::On(over_item) => {
-            let Some(over) = keys.iter().position(|item| item == over_item) else {
-                return SameGroupPlan::Early(ReorderOutcome::MissingTarget);
-            };
-            if from == over {
-                return SameGroupPlan::Early(ReorderOutcome::NoOp);
-            }
-            SameGroupPlan::Swap(from, over)
-        }
-        DropPlacement::Before(over_item) => {
-            if over_item == active {
-                return SameGroupPlan::Early(ReorderOutcome::NoOp);
-            }
-            let Some(over) = keys.iter().position(|item| item == over_item) else {
-                return SameGroupPlan::Early(ReorderOutcome::MissingTarget);
-            };
-            let to = if from < over { over - 1 } else { over };
-            if to == from {
-                return SameGroupPlan::Early(ReorderOutcome::NoOp);
-            }
+    match plan_single_move(keys, active, target) {
+        Err(outcome) => SameGroupPlan::Early(outcome),
+        Ok(SingleMove::Swap { from, with }) => SameGroupPlan::Swap(from, with),
+        Ok(SingleMove::Move { from, to }) => {
             SameGroupPlan::Permute(plan_single_move_order(keys.len(), from, to))
-        }
-        DropPlacement::After(over_item) => {
-            if over_item == active {
-                return SameGroupPlan::Early(ReorderOutcome::NoOp);
-            }
-            let Some(over) = keys.iter().position(|item| item == over_item) else {
-                return SameGroupPlan::Early(ReorderOutcome::MissingTarget);
-            };
-            let to = if from < over { over } else { over + 1 };
-            if to == from {
-                return SameGroupPlan::Early(ReorderOutcome::NoOp);
-            }
-            SameGroupPlan::Permute(plan_single_move_order(keys.len(), from, to))
-        }
-        DropPlacement::Append => {
-            if from + 1 == keys.len() {
-                return SameGroupPlan::Early(ReorderOutcome::NoOp);
-            }
-            SameGroupPlan::Permute(plan_single_move_order(keys.len(), from, keys.len() - 1))
         }
     }
 }
@@ -256,196 +269,6 @@ where
         .collect()
 }
 
-fn apply_reorder_with<T, K>(
-    items: &mut Vec<T>,
-    event: &ReorderEvent<K>,
-    matches: impl Fn(&T, &K) -> bool,
-) -> ReorderOutcome
-where
-    K: PartialEq,
-{
-    if event.from_group != event.to_group {
-        return ReorderOutcome::CrossGroup;
-    }
-    let Some(from) = items.iter().position(|item| matches(item, &event.active)) else {
-        return ReorderOutcome::MissingActive;
-    };
-    match &event.target {
-        DropPlacement::On(over_item) => {
-            let Some(over) = items.iter().position(|item| matches(item, over_item)) else {
-                return ReorderOutcome::MissingTarget;
-            };
-            if from == over {
-                return ReorderOutcome::NoOp;
-            }
-            items.swap(from, over);
-            ReorderOutcome::Applied
-        }
-        DropPlacement::Before(over_item) => {
-            if over_item == &event.active {
-                return ReorderOutcome::NoOp;
-            }
-            let Some(over) = items.iter().position(|item| matches(item, over_item)) else {
-                return ReorderOutcome::MissingTarget;
-            };
-            let to = if from < over { over - 1 } else { over };
-            if to == from {
-                return ReorderOutcome::NoOp;
-            }
-            let item = items.remove(from);
-            items.insert(to, item);
-            ReorderOutcome::Applied
-        }
-        DropPlacement::After(over_item) => {
-            if over_item == &event.active {
-                return ReorderOutcome::NoOp;
-            }
-            let Some(over) = items.iter().position(|item| matches(item, over_item)) else {
-                return ReorderOutcome::MissingTarget;
-            };
-            let to = if from < over { over } else { over + 1 };
-            if to == from {
-                return ReorderOutcome::NoOp;
-            }
-            let item = items.remove(from);
-            items.insert(to, item);
-            ReorderOutcome::Applied
-        }
-        DropPlacement::Append => {
-            if from + 1 == items.len() {
-                return ReorderOutcome::NoOp;
-            }
-            let item = items.remove(from);
-            items.push(item);
-            ReorderOutcome::Applied
-        }
-    }
-}
-
-fn apply_group_reorder_with<T, K, S>(
-    groups: &mut HashMap<SortableGroupId, Vec<T>, S>,
-    event: &ReorderEvent<K>,
-    matches: impl Fn(&T, &K) -> bool,
-) -> ReorderOutcome
-where
-    K: PartialEq,
-    S: BuildHasher,
-{
-    if event.from_group == event.to_group {
-        let Some(items) = groups.get_mut(&event.to_group) else {
-            return ReorderOutcome::MissingActive;
-        };
-        return apply_reorder_with(items, event, matches);
-    }
-
-    let Some(from) = groups
-        .get(&event.from_group)
-        .and_then(|src| src.iter().position(|item| matches(item, &event.active)))
-    else {
-        return ReorderOutcome::MissingActive;
-    };
-
-    if let DropPlacement::On(over) = &event.target {
-        let Some(to_pos) = groups
-            .get(&event.to_group)
-            .and_then(|dst| dst.iter().position(|item| matches(item, over)))
-        else {
-            return ReorderOutcome::MissingTarget;
-        };
-        let from_item = groups
-            .get_mut(&event.from_group)
-            .expect("verified above")
-            .swap_remove(from);
-        let to_item = std::mem::replace(
-            &mut groups.get_mut(&event.to_group).expect("verified above")[to_pos],
-            from_item,
-        );
-        let src = groups.get_mut(&event.from_group).expect("verified above");
-        src.push(to_item);
-        let last = src.len() - 1;
-        src.swap(from, last);
-        return ReorderOutcome::Applied;
-    }
-
-    // Resolve target index before mutating `from_group` so missing targets leave `groups` untouched.
-    let target_index = match &event.target {
-        DropPlacement::Append => groups.get(&event.to_group).map_or(0, Vec::len),
-        DropPlacement::Before(over) => {
-            let Some(pos) = groups
-                .get(&event.to_group)
-                .and_then(|dst| dst.iter().position(|item| matches(item, over)))
-            else {
-                return ReorderOutcome::MissingTarget;
-            };
-            pos
-        }
-        DropPlacement::After(over) => {
-            let Some(pos) = groups
-                .get(&event.to_group)
-                .and_then(|dst| dst.iter().position(|item| matches(item, over)))
-            else {
-                return ReorderOutcome::MissingTarget;
-            };
-            pos + 1
-        }
-        DropPlacement::On(_) => unreachable!("handled above"),
-    };
-
-    let moved = groups
-        .get_mut(&event.from_group)
-        .expect("verified above")
-        .remove(from);
-    let dst = groups.entry(event.to_group).or_default();
-    dst.insert(target_index.min(dst.len()), moved);
-    ReorderOutcome::Applied
-}
-
-/// Apply a same-list stable-ID reorder.
-pub fn apply_reorder<K: PartialEq>(items: &mut Vec<K>, event: &ReorderEvent<K>) -> ReorderOutcome {
-    apply_reorder_with(items, event, |item, key| item == key)
-}
-
-/// Apply a same-list reorder to values `T` identified by `key`.
-pub fn apply_reorder_by<T, K>(
-    items: &mut Vec<T>,
-    event: &ReorderEvent<K>,
-    key: impl Fn(&T) -> K,
-) -> ReorderOutcome
-where
-    K: PartialEq,
-{
-    apply_reorder_with(items, event, |item, target| key(item) == *target)
-}
-
-/// Apply a same-group or cross-group reorder to a group map of keys `K`.
-///
-/// Missing active or target items leave `groups` untouched.
-pub fn apply_group_reorder<K, S>(
-    groups: &mut HashMap<SortableGroupId, Vec<K>, S>,
-    event: &ReorderEvent<K>,
-) -> ReorderOutcome
-where
-    K: PartialEq,
-    S: BuildHasher,
-{
-    apply_group_reorder_with(groups, event, |item, key| item == key)
-}
-
-/// Apply a same-group or cross-group reorder to a group map of values `T` identified by `key`.
-///
-/// Missing active or target items leave `groups` untouched.
-pub fn apply_group_reorder_by<T, K, S>(
-    groups: &mut HashMap<SortableGroupId, Vec<T>, S>,
-    event: &ReorderEvent<K>,
-    key: impl Fn(&T) -> K,
-) -> ReorderOutcome
-where
-    K: PartialEq,
-    S: BuildHasher,
-{
-    apply_group_reorder_with(groups, event, |item, target| key(item) == *target)
-}
-
 fn apply_permutation<T>(items: &mut Vec<T>, new_order: Vec<usize>) {
     let mut slots: Vec<Option<T>> = items.drain(..).map(Some).collect();
     for orig_idx in new_order {
@@ -453,21 +276,16 @@ fn apply_permutation<T>(items: &mut Vec<T>, new_order: Vec<usize>) {
     }
 }
 
-fn apply_multi_reorder_indexed<T, K: Eq + Hash>(
-    items: &mut Vec<T>,
-    keys: &[K],
-    batch: &[&K],
-    batch_set: &HashSet<&K>,
-    event: &ReorderEvent<K>,
-) -> ReorderOutcome {
-    match plan_multi_batch_same_group(keys, batch, batch_set, &event.target) {
+/// Carry out a same-list plan on `items`, in the order the plan was made from.
+fn apply_same_group_plan<T>(items: &mut Vec<T>, plan: SameGroupPlan) -> ReorderOutcome {
+    match plan {
         SameGroupPlan::Early(outcome) => outcome,
         SameGroupPlan::Swap(a, b) => {
             items.swap(a, b);
             ReorderOutcome::Applied
         }
-        SameGroupPlan::Permute(new_order) => {
-            apply_permutation(items, new_order);
+        SameGroupPlan::Permute(order) => {
+            apply_permutation(items, order);
             ReorderOutcome::Applied
         }
     }
@@ -631,45 +449,165 @@ fn apply_multi_group_extraction<T, S: BuildHasher>(
     ReorderOutcome::Applied
 }
 
-/// Apply a single-item or multi-select batch [`ReorderEvent`] to a same-list collection of keys `K`.
-///
-/// Delegates to [`apply_reorder`] when `event.selected.len() <= 1`. For multi-item batches,
-/// duplicates are removed while preserving order, targets inside the batch return
-/// [`ReorderOutcome::NoOp`], missing targets leave `items` untouched, and
-/// [`DropPlacement::On`] inserts the batch contiguously immediately before `over`.
-pub fn apply_multi_reorder<K: Eq + Hash>(
-    items: &mut Vec<K>,
-    event: &ReorderEvent<K>,
-) -> ReorderOutcome {
-    let (batch, batch_set) = dedup_keys_hashed(&event.selected);
-    if batch.len() <= 1 {
-        return apply_reorder_with(items, event, |item, key| item == key);
-    }
-    if event.from_group != event.to_group {
-        return ReorderOutcome::CrossGroup;
-    }
-    let plan = plan_multi_batch_same_group(items, &batch, &batch_set, &event.target);
-    match plan {
-        SameGroupPlan::Early(outcome) => outcome,
-        SameGroupPlan::Swap(a, b) => {
-            items.swap(a, b);
-            ReorderOutcome::Applied
+/// What a group-map reorder will do, worked out on the keys alone so a
+/// missing item leaves every group untouched.
+enum GroupPlan {
+    Within(SameGroupPlan),
+    /// Move the item at `from` in `from_group` to index `to` of `to_group`.
+    MoveAcross {
+        from: usize,
+        to: usize,
+    },
+    /// Exchange the item at `from` in `from_group` with the one at `over` in
+    /// `to_group` ([`DropPlacement::On`]).
+    SwapAcross {
+        from: usize,
+        over: usize,
+    },
+    Batch(MultiGroupPlan),
+}
+
+/// The items a drag of `active` moves: the distinct `selected` keys when
+/// there are two or more, otherwise `active` alone.
+pub(super) fn batch<'a, K: PartialEq>(active: &'a K, selected: &'a [K]) -> Vec<&'a K> {
+    let mut distinct: Vec<&K> = Vec::with_capacity(selected.len());
+    for key in selected {
+        if !distinct.contains(&key) {
+            distinct.push(key);
         }
-        SameGroupPlan::Permute(new_order) => {
-            apply_permutation(items, new_order);
-            ReorderOutcome::Applied
-        }
+    }
+    if distinct.len() > 1 {
+        distinct
+    } else {
+        vec![active]
     }
 }
 
-/// Apply a single-item or multi-select batch [`ReorderEvent`] to a same-list collection of
-/// values `T` identified by `key`.
+fn is_batch<K: Eq + Hash>(event: &ReorderEvent<K>) -> bool {
+    batch(&event.active, &event.selected).len() > 1
+}
+
+/// The groups whose keys a plan needs, in search order: only the source and
+/// destination for one item, every group for a batch.
+fn groups_to_plan<T, K: Eq + Hash, S: BuildHasher>(
+    groups: &HashMap<SortableGroupId, Vec<T>, S>,
+    event: &ReorderEvent<K>,
+) -> Vec<SortableGroupId> {
+    let mut order = group_search_order(groups, event.from_group, event.to_group);
+    if !is_batch(event) {
+        order.retain(|&gid| gid == event.from_group || gid == event.to_group);
+    }
+    order
+}
+
+fn plan_group_reorder<K: Eq + Hash>(
+    group_slices: &[(SortableGroupId, &[K])],
+    event: &ReorderEvent<K>,
+) -> Result<GroupPlan, ReorderOutcome> {
+    let (batch, batch_set) = dedup_keys_hashed(&event.selected);
+    if batch.len() > 1 {
+        return plan_multi_group_batch(group_slices, &batch, &batch_set, event)
+            .map(GroupPlan::Batch);
+    }
+    let group = |id: SortableGroupId| {
+        group_slices
+            .iter()
+            .find(|&&(gid, _)| gid == id)
+            .map(|&(_, keys)| keys)
+    };
+    if event.from_group == event.to_group {
+        let keys = group(event.to_group).ok_or(ReorderOutcome::MissingActive)?;
+        return Ok(GroupPlan::Within(plan_single_item_same_group(
+            keys,
+            &event.active,
+            &event.target,
+        )));
+    }
+    let from = group(event.from_group)
+        .and_then(|keys| keys.iter().position(|key| *key == event.active))
+        .ok_or(ReorderOutcome::MissingActive)?;
+    let target_index = |over: &K| {
+        group(event.to_group)
+            .and_then(|keys| keys.iter().position(|key| key == over))
+            .ok_or(ReorderOutcome::MissingTarget)
+    };
+    Ok(match &event.target {
+        DropPlacement::On(over) => GroupPlan::SwapAcross {
+            from,
+            over: target_index(over)?,
+        },
+        DropPlacement::Before(over) => GroupPlan::MoveAcross {
+            from,
+            to: target_index(over)?,
+        },
+        DropPlacement::After(over) => GroupPlan::MoveAcross {
+            from,
+            to: target_index(over)? + 1,
+        },
+        DropPlacement::Append => GroupPlan::MoveAcross {
+            from,
+            to: group(event.to_group).map_or(0, <[K]>::len),
+        },
+    })
+}
+
+fn apply_group_plan<T, K, S: BuildHasher>(
+    groups: &mut HashMap<SortableGroupId, Vec<T>, S>,
+    event: &ReorderEvent<K>,
+    plan: GroupPlan,
+) -> ReorderOutcome {
+    const PLANNED: &str = "the plan was made from this group";
+    match plan {
+        GroupPlan::Within(plan) => {
+            apply_same_group_plan(groups.get_mut(&event.to_group).expect(PLANNED), plan)
+        }
+        GroupPlan::MoveAcross { from, to } => {
+            let moved = groups
+                .get_mut(&event.from_group)
+                .expect(PLANNED)
+                .remove(from);
+            let dst = groups.entry(event.to_group).or_default();
+            dst.insert(to.min(dst.len()), moved);
+            ReorderOutcome::Applied
+        }
+        GroupPlan::SwapAcross { from, over } => {
+            // Two entries of one map can't be borrowed mutably at once: take
+            // the active item out, swap it in, then put the other one back.
+            let active = groups
+                .get_mut(&event.from_group)
+                .expect(PLANNED)
+                .swap_remove(from);
+            let other = std::mem::replace(
+                &mut groups.get_mut(&event.to_group).expect(PLANNED)[over],
+                active,
+            );
+            let src = groups.get_mut(&event.from_group).expect(PLANNED);
+            src.push(other);
+            let last = src.len() - 1;
+            src.swap(from, last);
+            ReorderOutcome::Applied
+        }
+        GroupPlan::Batch(plan) => apply_multi_group_extraction(groups, event.to_group, plan),
+    }
+}
+
+/// Apply a [`ReorderEvent`] to one list of keys `K`, moving `active` or the
+/// multi-select batch in `event.selected`.
 ///
-/// Delegates to [`apply_reorder_by`] when `event.selected.len() <= 1`. For multi-item batches,
-/// duplicates are removed while preserving order, targets inside the batch return
-/// [`ReorderOutcome::NoOp`], missing targets leave `items` untouched, and
-/// [`DropPlacement::On`] inserts the batch contiguously immediately before `over`.
-pub fn apply_multi_reorder_by<T, K>(
+/// Returns [`ReorderOutcome::CrossGroup`] for a move between groups (use
+/// [`apply_group_reorder`]); missing items leave `items` untouched. Dropped
+/// [`On`](DropPlacement::On) an item, one item swaps with it and a batch lands
+/// just before it.
+pub fn apply_reorder<K: Eq + Hash>(items: &mut Vec<K>, event: &ReorderEvent<K>) -> ReorderOutcome {
+    if event.from_group != event.to_group {
+        return ReorderOutcome::CrossGroup;
+    }
+    let plan = plan_same_group_order(items, &event.active, &event.selected, &event.target);
+    apply_same_group_plan(items, plan)
+}
+
+/// [`apply_reorder`] for a list of values `T` identified by `key`.
+pub fn apply_reorder_by<T, K>(
     items: &mut Vec<T>,
     event: &ReorderEvent<K>,
     key: impl Fn(&T) -> K,
@@ -677,24 +615,22 @@ pub fn apply_multi_reorder_by<T, K>(
 where
     K: Eq + Hash,
 {
-    let (batch, batch_set) = dedup_keys_hashed(&event.selected);
-    if batch.len() <= 1 {
-        return apply_reorder_with(items, event, |item, target| key(item) == *target);
-    }
     if event.from_group != event.to_group {
         return ReorderOutcome::CrossGroup;
     }
     let keys: Vec<K> = items.iter().map(key).collect();
-    apply_multi_reorder_indexed(items, &keys, &batch, &batch_set, event)
+    let plan = plan_same_group_order(&keys, &event.active, &event.selected, &event.target);
+    apply_same_group_plan(items, plan)
 }
 
-/// Apply a single-item or multi-select batch [`ReorderEvent`] to a group map of keys `K`.
+/// Apply a same-group or cross-group [`ReorderEvent`] to a map of groups of
+/// keys `K`, moving `active` or the multi-select batch in `event.selected`
+/// (gathered from any group, in batch order).
 ///
-/// Delegates to [`apply_group_reorder`] when `event.selected.len() <= 1`. For multi-item
-/// batches, elements are extracted across groups in batch order, targets inside the batch return
-/// [`ReorderOutcome::NoOp`], missing targets leave `groups` untouched, and
-/// [`DropPlacement::On`] inserts the batch contiguously immediately before `over`.
-pub fn apply_multi_group_reorder<K, S>(
+/// Missing items leave `groups` untouched. Dropped [`On`](DropPlacement::On)
+/// an item, one item swaps with it (across groups too) and a batch lands just
+/// before it.
+pub fn apply_group_reorder<K, S>(
     groups: &mut HashMap<SortableGroupId, Vec<K>, S>,
     event: &ReorderEvent<K>,
 ) -> ReorderOutcome
@@ -702,32 +638,21 @@ where
     K: Eq + Hash,
     S: BuildHasher,
 {
-    let (batch, batch_set) = dedup_keys_hashed(&event.selected);
-    if batch.len() <= 1 {
-        return apply_group_reorder_with(groups, event, |item, key| item == key);
-    }
-    let search_order = group_search_order(groups, event.from_group, event.to_group);
     let plan = {
-        let group_slices: Vec<(SortableGroupId, &[K])> = search_order
-            .iter()
-            .filter_map(|&gid| groups.get(&gid).map(|items| (gid, items.as_slice())))
+        let group_slices: Vec<(SortableGroupId, &[K])> = groups_to_plan(groups, event)
+            .into_iter()
+            .filter_map(|gid| groups.get(&gid).map(|items| (gid, items.as_slice())))
             .collect();
-        plan_multi_group_batch(&group_slices, &batch, &batch_set, event)
+        plan_group_reorder(&group_slices, event)
     };
     match plan {
-        Ok(plan) => apply_multi_group_extraction(groups, event.to_group, plan),
+        Ok(plan) => apply_group_plan(groups, event, plan),
         Err(outcome) => outcome,
     }
 }
 
-/// Apply a single-item or multi-select batch [`ReorderEvent`] to a group map of values `T`
-/// identified by `key`.
-///
-/// Delegates to [`apply_group_reorder_by`] when `event.selected.len() <= 1`. For multi-item
-/// batches, elements are extracted across groups in batch order, targets inside the batch return
-/// [`ReorderOutcome::NoOp`], missing targets leave `groups` untouched, and
-/// [`DropPlacement::On`] inserts the batch contiguously immediately before `over`.
-pub fn apply_multi_group_reorder_by<T, K, S>(
+/// [`apply_group_reorder`] for groups of values `T` identified by `key`.
+pub fn apply_group_reorder_by<T, K, S>(
     groups: &mut HashMap<SortableGroupId, Vec<T>, S>,
     event: &ReorderEvent<K>,
     key: impl Fn(&T) -> K,
@@ -736,28 +661,23 @@ where
     K: Eq + Hash,
     S: BuildHasher,
 {
-    let (batch, batch_set) = dedup_keys_hashed(&event.selected);
-    if batch.len() <= 1 {
-        return apply_group_reorder_with(groups, event, |item, target| key(item) == *target);
-    }
-    let search_order = group_search_order(groups, event.from_group, event.to_group);
-    let extracted_keys: Vec<(SortableGroupId, Vec<K>)> = search_order
-        .iter()
-        .filter_map(|&gid| {
+    let group_keys: Vec<(SortableGroupId, Vec<K>)> = groups_to_plan(groups, event)
+        .into_iter()
+        .filter_map(|gid| {
             groups
                 .get(&gid)
                 .map(|items| (gid, items.iter().map(&key).collect()))
         })
         .collect();
     let plan = {
-        let group_slices: Vec<(SortableGroupId, &[K])> = extracted_keys
+        let group_slices: Vec<(SortableGroupId, &[K])> = group_keys
             .iter()
             .map(|(gid, keys)| (*gid, keys.as_slice()))
             .collect();
-        plan_multi_group_batch(&group_slices, &batch, &batch_set, event)
+        plan_group_reorder(&group_slices, event)
     };
     match plan {
-        Ok(plan) => apply_multi_group_extraction(groups, event.to_group, plan),
+        Ok(plan) => apply_group_plan(groups, event, plan),
         Err(outcome) => outcome,
     }
 }

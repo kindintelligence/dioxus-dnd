@@ -250,7 +250,6 @@ pub fn ExternalDragSource(
 /// [`crate::external::TypedDropZone`] or external apps.
 ///
 /// For same-app multi-window drags, prefer [`crate::core::DndWorld`].
-/// Serialization and `DataTransfer` write errors notify `on_error`.
 #[cfg(feature = "serde")]
 #[component]
 pub fn TypedDragSource<T: serde::Serialize + DndPayload>(
@@ -339,6 +338,7 @@ pub fn TypedDragSource<T: serde::Serialize + DndPayload>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test::harness::TestDom;
 
     #[test]
     fn url_content_covers_all_formats() {
@@ -447,9 +447,9 @@ mod tests {
                 }
             }
         }
-        let mut dom = VirtualDom::new(app);
+        let mut dom = TestDom::new(app);
         dom.rebuild_in_place();
-        let html = dioxus_ssr::render(&dom);
+        let html = dioxus_ssr::render(dom.vdom());
         assert!(
             html.contains(r#"data-disabled="true""#),
             "missing data-disabled: {html}"

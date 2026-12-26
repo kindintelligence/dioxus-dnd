@@ -1,6 +1,7 @@
 # The renderer contract
 
-- Date: 2026-12-13 (module/symbol references against `dioxus 0.8.0-alpha.4`)
+- Date: 2026-12-26 (module/symbol references against `dioxus 0.8.0-alpha.4`; Blitz
+  status read from `dioxus-native-dom` at `v0.8.0-alpha.4` and Blitz `0.3.0-beta.6`)
 - Purpose: enumerate every browser/DOM behavior this crate depends on, so a
   non-webview render target (Blitz / dioxus-native today, anything else
   tomorrow) can be assessed dependency-by-dependency instead of by trial
@@ -8,28 +9,29 @@
 - Companion: `BLITZ-TRACKING-ISSUE.md` (draft issue body mapping each
   module to works-as-is / needs-native-impl / N-A-under-Blitz).
 
-**Honesty rule**: "Blitz status" below records only what has been verified
-or is structurally certain. Everything else is marked **unknown** - do not
-promote an unknown to "works" without running it.
+**Honesty rule**: this crate has never been run under Blitz. **In source** means
+dioxus-native implements the behavior in the version above; **missing** means its
+source lacks it; everything else is **unknown**. Do not promote any of them to
+"works" without running it.
 
 ## Summary table
 
 | # | Behavior | Depended on by | Without it | Blitz status |
 |---|---|---|---|---|
-| 1 | Pointer events (`pointerdown/move/up/cancel`) | the entire pointer path | no pointer drags at all | unknown |
-| 2 | Native pointer capture (`MountedData::{set,release}_pointer_capture`) | capture-solid mouse drags | falls back to capture substitute; already optional | unknown (uses Dioxus `MountedData` directly, no `web-sys` downcast) |
-| 3 | `MountedData::get_client_rect` | every rect measurement | no hit-testing: drags never find zones | unknown |
-| 4 | CSS transitions + `transitionend` | settle glide, FLIP | settle may never complete; FLIP jumps | unknown |
+| 1 | Pointer events (`pointerdown/move/up/cancel`) | the entire pointer path | no pointer drags at all | in source |
+| 2 | Native pointer capture (`MountedData::{set,release}_pointer_capture`) | capture-solid mouse drags | falls back to capture substitute; already optional | in source |
+| 3 | `MountedData::get_client_rect` | every rect measurement | no hit-testing: drags never find zones | in source |
+| 4 | CSS transitions + `transitionend` | settle glide, FLIP | settle may never complete; FLIP jumps | `transitionend` missing |
 | 5 | `prefers-reduced-motion` media query | all motion | motion plays for users who opted out | unknown |
 | 6 | Async timers (`dioxus-timers`: hold, spring-expand, auto-scroll clock) | touch hold-to-drag, tree expand, auto-scroll | none (renderer-independent via `dioxus-timers`) | structurally works (uses Tokio on native) |
-| 7 | `tabindex` / keyboard focus / `keydown` | keyboard drags | no keyboard operation | unknown |
+| 7 | `tabindex` / keyboard focus / `keydown` | keyboard drags | no keyboard operation | in source |
 | 8 | `aria-live` region | screen-reader voice | silent drags for SR users | unknown (AccessKit mapping unverified) |
 | 9 | `data-*` attributes as styling contract | all visual states | unstyled states if attr selectors don't match | unknown, structurally likely (Stylo) |
-| 10 | `onscroll` (`ScrollEvent`) + `onvisible` / IntersectionObserver | `AutoScroll::on_scroll`, virtualized-list recipe | `AutoScroll::on_scroll` silent on manual scrolls; virtualization recipe dead; core unaffected | unknown |
-| 11 | HTML5 `DataTransfer` / `DragEvent` | native boundary modules | file drops, drag-out, typed transport dead | structurally N/A until Blitz has an OS-DnD story |
-| 12 | `touch-action` CSS | touch scroll-vs-drag arbitration | page pans fight drags on touch | unknown |
+| 10 | `onscroll` (`ScrollEvent`) + `onvisible` / IntersectionObserver | `AutoScroll::on_scroll`, virtualized-list recipe | `AutoScroll::on_scroll` silent on manual scrolls; virtualization recipe dead; core unaffected | `onscroll` in source; `onvisible` missing |
+| 11 | HTML5 `DataTransfer` / `DragEvent` | native boundary modules | file drops, drag-out, typed transport dead | drop events in source; drag-out missing |
+| 12 | `touch-action` CSS | touch scroll-vs-drag arbitration | page pans fight drags on touch | in source |
 | 13 | `position: fixed` + `transform` | ghost, capture substitute | ghost mispositioned / substitute dead | unknown |
-| 14 | HTML file input + `document::eval` | `FileDropZone` click-to-choose | picker path dead; OS drops still work if #11 does | structurally N/A without a native file-dialog bridge |
+| 14 | HTML file input + `document::eval` | `FileDropZone` click-to-choose | picker path dead; OS drops still work if #11 does | missing (`eval` does nothing) |
 
 ## 1. Pointer events and their fields
 
@@ -46,9 +48,8 @@ Without it: nothing drags by pointer. Keyboard drags (7) would be the only
 input. This is the load-bearing dependency; everything else degrades,
 this one doesn't.
 
-Blitz status: **unknown** (mouse events presumably exist; whether they are
-delivered as pointer events with `pointer_id`/`pointerType`, and whether
-`pointercancel` ever fires, is unverified).
+Blitz status: **in source**. `pointerdown/move/up/cancel` are delivered with
+`pointer_id`, `is_primary` and a `mouse`/`pen`/`touch` pointer type.
 
 ## 2. Native pointer capture (`MountedData::{set,release}_pointer_capture`)
 
@@ -64,9 +65,8 @@ Without it: nothing new breaks that the substitute doesn't already cover;
 mouse releases outside the app window reconcile by held-button state
 instead of committing.
 
-Blitz status: **unknown** (depends on whether Blitz implements
-`RenderedElementBacking::set_pointer_capture`; when it returns `NotSupported`,
-the substitute path covers it with dependencies (1) and (13)).
+Blitz status: **in source** since alpha.4. Both calls resolve on the first poll,
+as on web.
 
 ## 3. Rect measurement: `MountedData::get_client_rect`
 
@@ -86,9 +86,8 @@ never drop. (This is a documented failure mode already: dioxus-web without
 the `mounted` feature behaves exactly this way - see `Cargo.toml`'s
 dev-dependency comment.)
 
-Blitz status: **unknown**. dioxus-native advertises some `MountedData`
-support; whether `get_client_rect` returns real layout rects is
-unverified.
+Blitz status: **in source**. `get_client_rect` returns the laid-out bounding
+rect; scroll offset, scroll size, `scroll` and `scroll_to` are implemented too.
 
 ## 4. CSS transitions + `transitionend`
 
@@ -106,8 +105,10 @@ but no wall-clock timeout. This is the one dependency whose absence corrupts
 behavior rather than degrading it; if the target renderer lacks `transitionend`,
 settle must be disabled or given a core-side timeout.
 
-Blitz status: **unknown** (Stylo parses transitions; whether Blitz runs
-them and synthesizes `transitionend` is unverified).
+Blitz status: **`transitionend` missing**. Blitz has no transition event, and
+dioxus-native's `convert_transition_data` is `unimplemented!`. A settle glide
+would therefore wedge: leave `settle` off under dioxus-native until core has a
+settle timeout.
 
 ## 5. `prefers-reduced-motion`
 
@@ -142,8 +143,9 @@ Without it: no keyboard operation - which is the crate's compliance story,
 so a renderer without focus/keydown is an accessibility non-starter, not a
 degraded mode.
 
-Blitz status: **unknown** (some focus work exists for form controls;
-`tabindex` on arbitrary elements + `keydown` routing unverified).
+Blitz status: **in source**. Any enabled element with a `tabindex` of 0 or more is focusable, and
+`keydown`, `focus` and `focusout` are delivered. `MountedData::set_focus` moves
+focus but fires no focus event yet.
 
 ## 8. `aria-live` announcements
 
@@ -184,7 +186,8 @@ refreshes stop firing (edge auto-scrolling via `MountedData::scroll` in
 `src/autoscroll.rs` still works to the extent (3) holds); without `onvisible`,
 sentinel-driven virtualization is dead.
 
-Blitz status: **unknown**.
+Blitz status: **`onscroll` in source** (a full `ScrollData`); **`onvisible`
+missing** (`convert_visible_data` is `unimplemented!`).
 
 ## 11. HTML5 `DataTransfer` / `DragEvent` (the native boundary)
 
@@ -200,8 +203,9 @@ Without it: these three modules are inert. In-app drags (the entire core)
 never touch `DataTransfer` by design - the 2.0 "one input model" split
 exists precisely so the pointer path has zero native-DnD dependency.
 
-Blitz status: **structurally N/A** until Blitz/winit exposes an OS
-drag-and-drop story; nothing this crate can shim.
+Blitz status: **drops in source, drag-out missing**. `dragenter/over/leave/drop`
+arrive with a `DataTransfer` and its files, so `files` and `external` have what
+they need; there is no `dragstart` event for `dragout`.
 
 ## 12. `touch-action`
 
@@ -215,8 +219,8 @@ Without it: on a touch-capable renderer, native panning and drag gestures
 fight (the browser starts a pan mid-drag). On a renderer with no native touch
 panning there is nothing to arbitrate and the dependency vanishes.
 
-Blitz status: **unknown** (depends entirely on whether Blitz implements
-its own touch scrolling).
+Blitz status: **in source**. Touch panning honors `touch-action`, including
+`none` and `pan-y`.
 
 ## 13. `position: fixed` + `transform` layout semantics
 
@@ -244,9 +248,8 @@ Without it: clicking the zone cannot open a picker. The OS-drop path remains
 independent and continues to work to the extent (11) holds; `FileFilter`
 itself is pure Rust.
 
-Blitz status: **structurally N/A in the current implementation**. A native
-renderer needs a file-dialog API that can return Dioxus `FileData`; it has no
-browser file input or JavaScript document to evaluate.
+Blitz status: **missing in the current implementation**. dioxus-native's
+`document::eval` does nothing, so our click handler cannot open the picker.
 
 ## What core explicitly does NOT depend on
 

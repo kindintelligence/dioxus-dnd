@@ -18,7 +18,7 @@ publish = false
 
 [dependencies]
 dioxus = { version = "=0.8.0-alpha.4", features = ["desktop"] }
-# Supplies `use_dnd_model`, `DndScope`, `use_dnd_world`, and the correctly
+# Supplies `use_dnd_world_with`, `DndScope`, and the correctly
 # ordered `MultiWindowProvider` used by every showcase window.
 dioxus-dnd = { version = "5.0.0-alpha.1", path = "../..", features = ["desktop"] }
 # Same time-only tokio the library's desktop feature already drives; the

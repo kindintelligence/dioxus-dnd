@@ -1,5 +1,6 @@
 //! Tao window-geometry feed into [`WindowGeometry`].
 
+use crate::core::access::TryAccess;
 use dioxus::prelude::*;
 use dioxus_desktop::tao::event::{Event, WindowEvent};
 use dioxus_desktop::{use_wry_event_handler, window, DesktopContext};
@@ -13,7 +14,11 @@ fn sample_window_geometry(
     desktop: &DesktopContext,
     geometry: WindowGeometry,
 ) {
-    if !capability.try_peek().is_ok_and(|c| c.available()) {
+    if !capability
+        .try_peek()
+        .while_alive()
+        .is_some_and(|c| c.available())
+    {
         geometry.set_eligible(false);
         geometry.clear();
         return;
@@ -56,7 +61,7 @@ pub fn use_window_geometry_feed() -> WindowGeometry {
     let effect_desktop = desktop.clone();
     use_effect(move || match capability() {
         GlobalCapability::Available => {
-            // Only stamp focus if actually focused so a background window cannot beat the foreground on overlap.
+            // Stamp only a focused window, so a background one never wins where they overlap.
             if effect_desktop.is_focused() {
                 geometry.mark_focused();
             }
@@ -68,7 +73,8 @@ pub fn use_window_geometry_feed() -> WindowGeometry {
         }
     });
     // WindowEvents arrive pre-filtered to the registering window.
-    use_wry_event_handler(move |event, _| {
+    use_wry_event_handler(move |event, target| {
+        platform::reconcile_raw_input_sink(target);
         if let Event::WindowEvent { event, .. } = event {
             match event {
                 WindowEvent::Moved(_)
@@ -78,7 +84,11 @@ pub fn use_window_geometry_feed() -> WindowGeometry {
                     sample_window_geometry(capability, &desktop, geometry);
                 }
                 WindowEvent::Focused(true) => {
-                    if capability.try_peek().is_ok_and(|c| c.available()) {
+                    if capability
+                        .try_peek()
+                        .while_alive()
+                        .is_some_and(|c| c.available())
+                    {
                         geometry.mark_focused();
                     }
                     sample_window_geometry(capability, &desktop, geometry);

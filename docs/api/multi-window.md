@@ -8,9 +8,10 @@ Concept guide: [docs/concepts/multi-window.md](../concepts/multi-window.md). Pla
 
 - `desktop` feature (`dioxus_dnd::desktop`, pulls `dioxus-desktop`): `MultiWindowProvider` (also in
   prelude when enabled), `use_window_geometry_feed`, `DragBridge`.
-- Core (always compiled, platform-free, all in prelude): `DndWorld`, `use_dnd_world`, `DndScope`,
-  `use_dnd_model`, `use_joined_window`, `JoinedWindow`, `WindowGeometry`, `WindowKey`, `FocusStamp`,
-  `WindowRecord`, `ZoneLocation`, `GlobalPoint`, `Size`, `ScaleFactor`.
+- Core (always compiled, platform-free): `DndWorld`, `use_dnd_world`, `use_dnd_world_with`,
+  `DndScope`, `WindowKey`, and `Size` are in the prelude; host-level plumbing (`GlobalDrop`,
+  `use_joined_window`, `JoinedWindow`, `WindowGeometry`, `FocusStamp`, `WindowRecord`,
+  `ZoneLocation`, `GlobalPoint`, `ScaleFactor`) is imported from `dioxus_dnd::core`.
 
 ```rust,no_run
 use dioxus::prelude::*;
@@ -27,8 +28,7 @@ impl Model {
 }
 
 fn board_window() -> Element {
-    let _world = use_dnd_world::<Card>();
-    let _model = use_dnd_model(Model::new);
+    let (_world, _model) = use_dnd_world_with::<Card, _>(Model::new);
     let mut show_popup = use_signal(|| false);
     rsx! {
         MultiWindowProvider::<Card> {
@@ -113,12 +113,13 @@ Zero-DOM host bridge rendered inside `DndProvider<T>` (no-op if unjoined). Prop:
   logical points and polls safe `objc2-app-kit` `NSEvent::pressedMouseButtons` and
   `NSEvent::modifierFlags_class` for foreign-window/dead-space releases and live modifiers.
   Windows/WebView2 uses a `WM_INPUT` raw-input leg (pointer, buttons, modifiers) that sets
-  `DeviceEventFilter::Never` process-globally on first use, plus a tripwire that warns once per
-  drag without acting if tao delivers `CursorMoved`/`MouseInput`.
+  `DeviceEventFilter::Never` process-globally only while a bridged drag is in flight (it also
+  delivers background input) and restores tao's default when the drag ends, plus a tripwire that
+  warns once per drag without acting if tao delivers `CursorMoved`/`MouseInput`.
 - **Shared tao events.** `ModifiersChanged` updates live world modifiers; `Resized` and
   `ScaleFactorChanged` refresh that window's zone rects (via `refresh_window_rects(joined.key)`).
 - **Diagnostics.** `tracing` at `debug` logs `"bridge leg engaged"` with `leg` set to
-  `cursor-poller`, `release`, `x11-deadspace`, or `raw-input`.
+  `macos-nsevent`, `x11-deadspace`, `release`, or `raw-input`.
 
 ## `DndWorld`
 
@@ -128,19 +129,26 @@ operates in global desktop coordinates (`GlobalPoint`: physical px on Windows/X1
 points on macOS) using each window's `WindowGeometry`. Without geometry (e.g. Wayland), drags
 degrade to single-window.
 
-State is process-lived so any window close order is safe: closing a window prunes it, aborts any
-drag originating there, and clears hover if it was hovered. Declarative `dioxus::desktop::Window`
-children inherit `DndWorld<T>` automatically and join as distinct OS windows; nested same-type
-providers within the same OS window shadow normally.
+A world lives while the component that created it (`use_dnd_world`) is mounted, or while any
+window is joined to it or was built with `vdom`, so any window close order is safe: closing a
+window prunes it, aborts any drag originating there, and clears hover if it was hovered. When the
+last of those goes, the world's state is freed. Declarative `dioxus::desktop::Window` children
+inherit `DndWorld<T>` and join as distinct OS windows; nested same-type providers within one OS
+window shadow normally.
+
+The world keeps no drag phase of its own: whether its drag is dragging or settling is read from
+its `DndContext`, joined with the window the drag started from. A drag ended through the context
+alone is over for the world too.
 
 Construction, lookup, and geometry:
 
 | Method | Behavior |
 |---|---|
-| `new()` / `Default` | Creates a process-lived world (inside a Dioxus app). Prefer `use_dnd_world`. |
-| `vdom(root: fn() -> Element) -> VirtualDom` | Creates a separate `VirtualDom` with this world in root context (for custom hosts or headless tests; declarative `Window` children inherit `DndWorld` automatically); chain `with_root_context(model)` after. |
+| `new()` / `Default` | Creates a world (inside a Dioxus app) that lives while the owner current at the call (normally the calling component) does, or any joined/`vdom` window. Prefer `use_dnd_world`. |
+| `vdom(root: fn() -> Element) -> VirtualDom` | Creates a separate `VirtualDom` with this world in root context (for custom hosts or headless tests; declarative `Window` children inherit the world), keeping the world alive until that VDOM drops; chain `with_root_context(model)` after. |
 | `context() -> DndContext<T>` | Shared context re-provided by every joined provider. |
 | `record(key) -> Option<WindowRecord<T>>` | Non-subscribing lookup of a joined window. |
+| `joined(key) -> Option<JoinedWindow<T>>` | Non-subscribing lookup returning the `JoinedWindow` handle for a joined window. |
 | `windows() -> Vec<WindowRecord<T>>` | All joined windows in join order (subscribing read). |
 | `window_under(global: GlobalPoint) -> Option<WindowRecord<T>>` | Eligible window containing `global` (global desktop coordinates), most recently focused first. |
 | `resolve_global(global: GlobalPoint) -> Option<(WindowRecord<T>, Point)>` | Resolves `GlobalPoint` to `(window, client CSS px)`. |
@@ -152,13 +160,13 @@ callbacks are preserved):
 
 | Method | Behavior |
 |---|---|
-| `begin_from(key)` | Records origin window and clears stale presentation state (called by `Draggable`; call from custom sources). |
+| `start_from(key, start)` | Starts a custom source's drag (`DragStart<T>`) from window `key`; `Draggable` does the same at pickup. |
 | `track_global(global: GlobalPoint)` | Converts `GlobalPoint` to origin client px, updates shared pointer, and updates cross-window hover. No-op when idle or origin unknown. |
-| `drop_at_global(global: GlobalPoint) -> Option<ZoneLocation>` | Completes drop (`T: PartialEq`) using the receiving window's release policy, returning the receiving window-qualified `ZoneLocation`, or cancels and returns `None` (idempotent when idle). |
+| `drop_at_global(global: GlobalPoint) -> GlobalDrop` | Completes drop (`T: PartialEq`) in the window under `global`, choosing the target exactly as the `Draggable` gesture does (re-measure that window's zones, exact hit, then its `recovery_radius`). Returns `GlobalDrop::Delivered(ZoneLocation)`, `Measuring` (rects read asynchronously, as on desktop: the drop lands or cancels when they arrive; until then further releases also return `Measuring` and `track_global` stands down), `Missed` (nothing took it; the drag was cancelled, or a callback replaced it), or `Ignored` (no bridged pointer drag in flight). `.location()` gives `Option<ZoneLocation>`. |
 | `cancel_drag()` | Aborts active drag from host; stays live even when bridging is disabled. |
 | `modifiers()` / `update_modifiers(m)` | Reads or updates live host modifiers (late events after completion ignored). |
 | `origin_window()` / `active_record()` | Origin window's key or record for the in-flight drag. |
-| `global_pointer() -> Option<GlobalPoint>` | Active pointer in global desktop coordinates, or `None` when unresolved/idle. |
+| `global_pointer() -> Option<GlobalPoint>` | Active pointer in global desktop coordinates, or `None` when unresolved or once the world's drag is over (however it ended). |
 
 Drag metadata, settle routing, and bridging kill switch:
 
@@ -166,22 +174,24 @@ Drag metadata, settle routing, and bridging kill switch:
 |---|---|
 | `source_location()` / `over_location()` | Window-qualified `Option<ZoneLocation>` for active drag source or hover. |
 | `rejected_locations() -> Vec<ZoneLocation>` | Window-qualified drop zones under the pointer currently rejecting the active drag. |
-| `drag_session() -> Option<DragSessionId>` | Current tracked pointer-drag session owned by this world. |
+| `drag_session() -> Option<DragSessionId>` | Tracked pointer-drag session this world anchored, while the context still owns it (through delivery, until the source is notified). |
 | `claim_settle(key)` | Elects `key` to present the next settle glide (automatic for built-ins; required before custom `take_settling`; survives origin window close). |
 | `finish_settle_from(key) -> bool` | Finishes settle from its elected window and clears world metadata. |
 | `settling_in() -> Option<WindowKey>` | Elected window for the active settle glide. |
 | `set_bridging(enabled)` / `bridging_enabled()` | Runtime toggle for host-side bridging; when off, degrades to per-window drags (local drags/settle/delivery/`cancel_drag` stay live). Initialized once from `DIOXUS_DND_NO_BRIDGE` (any non-empty value except `"0"` disables). |
 
-## `use_dnd_world`, `use_dnd_model`, and `DndScope`
+## `use_dnd_world`, `use_dnd_world_with`, and `DndScope`
 
-- `use_dnd_world<T: Clone + 'static>() -> DndWorld<T>`: creates a process-lived world and provides
-  it in context. Call once in the root window; declarative `dioxus::desktop::Window` children
-  inherit it automatically (`world.vdom(root)` remains available for separate `VirtualDom`s).
-- `use_dnd_model<M: Clone + 'static>(init: impl FnOnce() -> M) -> M`: runs `init` once under
-  process-lived `UnsyncStorage` (signals) and `SyncStorage` (`Store` subscriptions) owners,
-  provides `M` in context, and returns it. Declarative `Window` children inherit `M` from context
-  (or seed `M` into separate `VirtualDom`s after `world.vdom(root)`). Allocate owner-backed values
-  synchronously inside `init`.
+- `use_dnd_world<T: Clone + 'static>() -> DndWorld<T>`: creates a world and provides it in
+  context. Call once in the root window; declarative `dioxus::desktop::Window` children inherit it
+  (`world.vdom(root)` remains for separate `VirtualDom`s). It lives while the calling component is
+  mounted or any joined/`vdom` window is open, then is freed; a remount creates a fresh world.
+- `use_dnd_world_with<T, M: Clone + 'static>(init: impl FnOnce() -> M) -> (DndWorld<T>, M)`:
+  creates a world as `use_dnd_world` does and runs `init` once inside its storage, providing both
+  in context. The model (its `Signal`s and `Store`s, and signals copied out of it) lives exactly as
+  long as the world, so any close order is safe. Declarative `Window` children inherit `M`; seed it
+  into separate `VirtualDom`s after `world.vdom(root)`. Allocate owner-backed values synchronously
+  inside `init`. State for one component needs no world: use Dioxus's `use_context_provider`.
 - `DndScope`: cloneable `Rc`-shared reclaimable owner pair (`DndScope::new()` / `Default`,
   `scope.with(|| ...)` inside a Dioxus runtime) for dynamic per-window state. Remove shared handles
   from the app model and ensure all read/write guards have dropped before dropping the last clone
@@ -193,8 +203,9 @@ Drag metadata, settle routing, and bridging kill switch:
 `fn use_joined_window<T: Clone + 'static>() -> Option<JoinedWindow<T>>`
 
 Returns the enclosing `DndProvider`'s membership (`None` if isolated; shadows with nested
-providers). `JoinedWindow<T>` (`Copy`) exposes fields `world: DndWorld<T>`, `key: WindowKey`, and
-`geometry: WindowGeometry`:
+providers). For another joined window, call `world.joined(key) -> Option<JoinedWindow<T>>`.
+`JoinedWindow<T>` (`Copy`, `#[non_exhaustive]`) exposes fields `world: DndWorld<T>`,
+`key: WindowKey`, and `geometry: WindowGeometry`:
 
 | Method | Behavior |
 |---|---|

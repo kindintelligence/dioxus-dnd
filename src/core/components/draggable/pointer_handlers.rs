@@ -1,3 +1,4 @@
+use crate::core::access::TryAccess;
 use std::rc::Rc;
 
 use dioxus::html::MountedData;
@@ -6,25 +7,22 @@ use futures_util::StreamExt;
 
 use crate::core::activation::{ActivationConstraint, DelayTolerance};
 use crate::core::monitor::CancelReason;
-use crate::core::platform::TryAccess;
+use crate::core::platform::WindowSignal;
 use crate::core::registry::UnmountedWarnContext;
 use crate::core::session::DragCompletion;
 use crate::core::state::{DndContext, DragStart};
 use crate::core::types::{
-    effective_effect, DndPayload, DragSessionId, DropEffect, Point, PointerId, PointerKind, Rect,
-    TouchSense,
+    effective_effect, DndPayload, DragSessionId, Point, PointerId, PointerKind, Rect, TouchSense,
 };
-use crate::core::world::{JoinedWindow, WindowRecord};
+use crate::core::world::JoinedWindow;
 use crate::core::{
     platform, transition_with, GestureEffect, GestureEvent, GesturePhase, Promotion,
 };
 
-use super::super::delivery::{
-    deliver_drop, drop_query, resolve_drag_target, update_drag_hover, DropCompletion, DropDelivery,
-    SettleRoute, RELEASE_RECOVERY_MOVES,
-};
+use super::super::delivery::{update_drag_hover, RELEASE_RECOVERY_MOVES};
 use super::super::handle::PendingActivation;
 use super::super::pointer::{pointer_client, primary_press_for};
+use super::super::release::{release_pointer, ReceivingWindow};
 use super::options::{HoldTrigger, MeasureGeneration};
 use super::DraggableRuntime;
 
@@ -65,7 +63,7 @@ pub(super) fn finish_pointer_source<T: Clone + 'static>(
 pub(super) struct PointerLifecycle {
     pub(super) source_completion: Callback<DragCompletion>,
     pub(super) abort_pointer: Callback<CancelReason>,
-    pub(super) cancels: Coroutine<CancelReason>,
+    pub(super) window_signals: Coroutine<WindowSignal>,
 }
 
 pub(super) struct PointerHandlers {
@@ -129,7 +127,7 @@ fn handle_source_completion<T: DndPayload>(mut rt: DraggableRuntime<T>, result: 
     } else {
         rt.captured.clear();
     }
-    if let Some(mut w) = rt.cancel_watch.try_write().while_alive() {
+    if let Some(mut w) = rt.window_watch.try_write().while_alive() {
         *w = None;
     }
     if rt
@@ -172,18 +170,22 @@ pub(super) fn use_pointer_lifecycle<T: DndPayload>(rt: DraggableRuntime<T>) -> P
     let source_completion =
         use_callback(move |result: DragCompletion| handle_source_completion(rt, result));
     let abort_pointer = use_callback(move |reason: CancelReason| handle_abort_pointer(rt, reason));
-    // Window listeners run outside the Dioxus runtime and forward reasons here.
-    let cancels = use_coroutine(
-        move |mut reasons: UnboundedReceiver<CancelReason>| async move {
-            while let Some(reason) = reasons.next().await {
-                abort_pointer.call(reason);
+    let window_scrolled = use_callback(move |()| handle_window_scroll(rt));
+    // Window listeners run outside the Dioxus runtime and forward signals here.
+    let window_signals = use_coroutine(
+        move |mut signals: UnboundedReceiver<WindowSignal>| async move {
+            while let Some(signal) = signals.next().await {
+                match signal {
+                    WindowSignal::Cancel(reason) => abort_pointer.call(reason),
+                    WindowSignal::Scrolled => window_scrolled.call(()),
+                }
             }
         },
     );
     PointerLifecycle {
         source_completion,
         abort_pointer,
-        cancels,
+        window_signals,
     }
 }
 
@@ -192,7 +194,7 @@ fn handle_begin_drag<T: DndPayload>(
     at: Point,
     pointer_payload: &Rc<T>,
     source_completion: Callback<DragCompletion>,
-    cancels: Coroutine<CancelReason>,
+    window_signals: Coroutine<WindowSignal>,
 ) {
     let press_snapshot = *rt.press.read();
     let active_payload = rt
@@ -237,8 +239,8 @@ fn handle_begin_drag<T: DndPayload>(
             || {},
         );
     }
-    rt.cancel_watch
-        .set(Some(platform::watch_for_cancel(cancels.tx())));
+    rt.window_watch
+        .set(Some(platform::watch_window(window_signals.tx())));
     if press_snapshot.rect.is_none() {
         let mounted = rt.node.read().clone();
         if let Some(m) = mounted {
@@ -267,79 +269,6 @@ fn handle_begin_drag<T: DndPayload>(
     }
 }
 
-fn finish_foreign_window_drop<T: DndPayload>(
-    mut rt: DraggableRuntime<T>,
-    joined: JoinedWindow<T>,
-    rec: WindowRecord<T>,
-    local: Point,
-    id: DragSessionId,
-    effect: DropEffect,
-) {
-    spawn(async move {
-        if !rt.dnd.is_session(id) || !joined.world.is_drag_session(id) {
-            return;
-        }
-        let query = rt
-            .dnd
-            .payload_peek()
-            .map(|payload| drop_query(&rt.dnd, payload, effect));
-        let mut target = query.as_ref().and_then(|query| {
-            rec.registry
-                .resolve(query, local, joined.world.active_rect_in(rec, local), 0.0)
-                .map(|(zone, _)| zone)
-        });
-        if target.is_none() {
-            rec.registry.measure_all().await;
-            if !rt.dnd.is_session(id) || !joined.world.is_drag_session(id) {
-                return;
-            }
-            let query = rt
-                .dnd
-                .payload_peek()
-                .map(|payload| drop_query(&rt.dnd, payload, effect));
-            target = query.as_ref().and_then(|query| {
-                rec.registry
-                    .resolve(
-                        query,
-                        local,
-                        joined.world.active_rect_in(rec, local),
-                        rec.registry.release_policy().recovery_radius,
-                    )
-                    .map(|(zone, _)| zone)
-            });
-        }
-        if !rt.dnd.is_session(id) || !joined.world.is_drag_session(id) {
-            return;
-        }
-        let delivery = target
-            .map(|t| {
-                deliver_drop(
-                    rec.registry,
-                    &mut rt.dnd,
-                    SettleRoute::world(Some(rec.settle), &joined.world, rec.key),
-                    DropCompletion::World {
-                        world: &joined.world,
-                        session: Some(id),
-                    },
-                    t,
-                    local,
-                    effect,
-                )
-            })
-            .unwrap_or(DropDelivery::Rejected);
-        if delivery == DropDelivery::Rejected {
-            rec.registry
-                .warn_if_unmounted(UnmountedWarnContext::DroppedWithoutTarget);
-            finish_pointer_source(
-                Some(joined),
-                &mut rt.dnd,
-                id,
-                DragCompletion::Cancelled(CancelReason::NoTarget),
-            );
-        }
-    });
-}
-
 fn finish_drop<T: DndPayload>(mut rt: DraggableRuntime<T>, point: Point) {
     let Some(id) = *rt.session.read() else {
         return;
@@ -358,49 +287,9 @@ fn finish_drop<T: DndPayload>(mut rt: DraggableRuntime<T>, point: Point) {
     }
     let effect = effective_effect(rt.effect, current_mods);
     rt.dnd.set_proposed_effect(effect);
-    if let Some(joined) = rt.membership {
-        if let Some((rec, local)) = joined.foreign_window_under(point) {
-            finish_foreign_window_drop(rt, joined, rec, local, id, effect);
-            return;
-        }
-    }
-    let cached_target = resolve_drag_target(rt.registry, &rt.dnd, point, effect, 0.0);
-    if let Some(target) = cached_target {
-        if rt.deliver_to(target, point, effect) != DropDelivery::Rejected {
-            return;
-        }
-    }
-    spawn(async move {
-        rt.registry.measure_all().await;
-        if !rt.dnd.is_session(id)
-            || rt
-                .membership
-                .is_some_and(|joined| !joined.world.is_drag_session(id))
-        {
-            return;
-        }
-        let target = resolve_drag_target(
-            rt.registry,
-            &rt.dnd,
-            point,
-            effect,
-            rt.registry.release_policy().recovery_radius,
-        );
-        let delivery = match target {
-            Some(t) => rt.deliver_to(t, point, effect),
-            None => DropDelivery::Rejected,
-        };
-        if delivery == DropDelivery::Rejected {
-            rt.registry
-                .warn_if_unmounted(UnmountedWarnContext::DroppedWithoutTarget);
-            finish_pointer_source(
-                rt.membership,
-                &mut rt.dnd,
-                id,
-                DragCompletion::Cancelled(CancelReason::NoTarget),
-            );
-        }
-    });
+    let own = ReceivingWindow::own(rt.registry, rt.settle_flag, rt.membership);
+    // The source and zone already got the outcome; the gesture has no use for it.
+    let _ = release_pointer(rt.dnd, own, rt.membership, Some(id), point, effect);
 }
 
 fn start_source_measurement<T: DndPayload>(
@@ -426,20 +315,21 @@ fn start_source_measurement<T: DndPayload>(
                     if !rt
                         .press
                         .try_read()
-                        .is_ok_and(|p| p.measure_generation == measurement_generation)
+                        .while_alive()
+                        .is_some_and(|p| p.measure_generation == measurement_generation)
                     {
                         return;
                     }
                     let rect = Rect::from(r);
                     let grab = grab_offset_from_rect(client_at, rect, fallback_offset);
                     {
-                        let Ok(mut p) = rt.press.try_write() else {
+                        let Some(mut p) = rt.press.try_write().while_alive() else {
                             return;
                         };
                         p.rect = Some(rect);
                         p.offset = grab;
                     }
-                    let active_id = rt.session.try_read().ok().and_then(|s| *s);
+                    let active_id = rt.session.try_read().while_alive().and_then(|s| *s);
                     if let Some(active_id) = active_id {
                         if rt.dnd.alive() && rt.dnd.is_session(active_id) {
                             rt.dnd.set_source_rect(Some(rect));
@@ -492,8 +382,8 @@ fn handle_pointer_down<T: DndPayload>(
     // Retire any prior session still awaiting async release measurement,
     // without letting a second primary device steal a live `Dragging` session.
     if !matches!(*rt.phase.peek(), GesturePhase::Dragging { .. }) {
-        // Bind outside `if let` (edition 2021 keeps scrutinee temporaries alive);
-        // `finish_pointer_source` synchronously runs `source_completion` -> `session.set(None)` (AlreadyBorrowed).
+        // Bind first: edition 2021 holds an `if let` scrutinee's read guard, and
+        // `finish_pointer_source` writes `session` synchronously.
         let stale = *rt.session.read();
         if let Some(id) = stale {
             finish_pointer_source(
@@ -603,6 +493,28 @@ fn track_pointer_move<T: DndPayload>(
     }
 }
 
+/// The page scrolled under a still pointer: re-measure the zones and re-run
+/// the move at the same client point so hover and the drop target follow.
+fn handle_window_scroll<T: DndPayload>(mut rt: DraggableRuntime<T>) {
+    if !matches!(*rt.phase.peek(), GesturePhase::Dragging { .. }) {
+        return;
+    }
+    let Some(id) = *rt.session.read() else {
+        return;
+    };
+    if !rt.dnd.is_session(id) {
+        return;
+    }
+    match rt.membership {
+        Some(joined) => joined.world.refresh_all_rects(),
+        None => rt.registry.refresh_rects(),
+    }
+    let at = rt.dnd.pointer_peek();
+    let current_mods = rt.press.read().mods;
+    rt.dnd.renotify_pointer();
+    track_pointer_move(&mut rt, at, current_mods);
+}
+
 fn handle_pointer_move<T: DndPayload>(
     mut rt: DraggableRuntime<T>,
     evt: PointerEvent,
@@ -632,7 +544,7 @@ fn handle_pointer_move<T: DndPayload>(
         if let Some(constraint) = activation_constraint {
             if constraint.delay_tolerance_status(max_travel) == DelayTolerance::Exceeded {
                 rt.hold_pid.set(None);
-                if constraint.distance().is_none() {
+                if constraint.min_distance().is_none() {
                     let _ = step_gesture(&mut rt, GestureEvent::Cancel);
                     return;
                 }
@@ -756,11 +668,11 @@ pub(super) fn use_pointer_handlers<T: DndPayload>(
     let PointerLifecycle {
         source_completion,
         abort_pointer,
-        cancels,
+        window_signals,
     } = lifecycle;
 
     let begin_drag = use_callback(move |at: Point| {
-        handle_begin_drag(rt, at, &pointer_payload, source_completion, cancels);
+        handle_begin_drag(rt, at, &pointer_payload, source_completion, window_signals);
     });
 
     let on_pointer_down = use_callback(move |evt: PointerEvent| {

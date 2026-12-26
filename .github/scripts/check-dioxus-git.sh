@@ -39,7 +39,7 @@ use dioxus_dnd::prelude::*;
 
 #[component]
 pub fn Consumer() -> Element {
-    let model = use_dnd_model(|| Signal::new(vec![1_u32]));
+    let model = use_context_provider(|| Signal::new(vec![1_u32]));
     rsx! {
         DndProvider::<u32> {
             Draggable::<u32> { payload: model.read()[0], "Drag" }

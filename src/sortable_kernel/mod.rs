@@ -1,8 +1,11 @@
 //! Stable-ID sortable primitives built on the shared drag-and-drop core.
 
 mod components;
+pub(crate) mod keys;
 mod ops;
+pub(crate) use ops::{plan_single_move, SingleMove};
 mod preview;
+pub(crate) mod slots;
 mod types;
 
 #[cfg(test)]
@@ -15,11 +18,9 @@ pub use components::{
     SortableLiveRegion, SortableOverlay, SortableProvider,
 };
 pub use ops::{
-    apply_group_reorder, apply_group_reorder_by, apply_multi_group_reorder,
-    apply_multi_group_reorder_by, apply_multi_reorder, apply_multi_reorder_by, apply_reorder,
-    apply_reorder_by, project_layout,
+    apply_group_reorder, apply_group_reorder_by, apply_reorder, apply_reorder_by, project_layout,
 };
 pub use types::{
     DropPlacement, ItemTransform, Placement, ReorderEvent, ReorderOutcome, SortStrategy,
-    SortableGroupId, SortableKey, SortablePayload,
+    SortTargeting, SortableGroupId, SortableKey, SortablePayload, SourcePreview,
 };

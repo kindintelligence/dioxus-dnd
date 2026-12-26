@@ -1,433 +1,44 @@
-//! Deterministic hot-path performance and allocation regression tests.
-//!
-//! Assertions track callback counts, clone/comparison counts, render counts,
-//! and structural invariants rather than wall-clock timings so CI stays fast
-//! and flake-free.
+//! Work stays bounded: geometric pre-filtering, subscription isolation,
+//! clone counts and re-render counts at scale.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use dioxus::core::{ElementId, NoOpMutations};
 use dioxus::prelude::*;
+use dioxus_dnd::core::{GlobalPoint, ScaleFactor};
 use dioxus_dnd::prelude::*;
-use dioxus_dnd::test::{drag_sim, rerender, DragSimProbe};
+use dioxus_dnd::test::{drag_sim, DragSimProbe};
 
-// --- Minimal headless DOM / pointer harness ------------------------------
-
-type TrackedNode = (Option<ElementId>, Option<String>, Vec<String>, Vec<usize>);
-
-#[derive(Default)]
-struct ElementIdTracker {
-    by_id: HashMap<String, ElementId>,
-    listeners: Vec<(String, ElementId)>,
-    nodes: Vec<TrackedNode>,
-    stack: Vec<usize>,
-    by_element_id: HashMap<ElementId, usize>,
-}
-
-impl ElementIdTracker {
-    fn ensure_root(&mut self) {
-        if self.nodes.is_empty() {
-            self.nodes
-                .push((Some(ElementId::ROOT), None, Vec::new(), Vec::new()));
-            self.by_element_id.insert(ElementId::ROOT, 0);
-        }
-    }
-}
-
-impl dioxus::core::WriteMutations for ElementIdTracker {
-    fn can_cache_template_roots(&mut self) -> bool {
-        false
-    }
-    fn push_id(&mut self, id: ElementId) {
-        self.ensure_root();
-        let k = self.by_element_id[&id];
-        self.stack.push(k);
-    }
-    fn child(&mut self, index: usize) {
-        let top = self.stack.pop().unwrap();
-        let c = self.nodes[top].3[index];
-        self.stack.push(c);
-    }
-    fn pop(&mut self) {
-        self.stack.pop();
-    }
-    fn create_element(&mut self, _tag: &str, _ns: Option<&str>) {
-        self.ensure_root();
-        let k = self.nodes.len();
-        self.nodes.push((None, None, Vec::new(), Vec::new()));
-        self.stack.push(k);
-    }
-    fn create_text(&mut self, _value: &str) {
-        self.ensure_root();
-        let k = self.nodes.len();
-        self.nodes.push((None, None, Vec::new(), Vec::new()));
-        self.stack.push(k);
-    }
-    fn clone(&mut self) {
-        let top = *self.stack.last().unwrap();
-        let id_attr = self.nodes[top].1.clone();
-        let k = self.nodes.len();
-        self.nodes.push((None, id_attr, Vec::new(), Vec::new()));
-        *self.stack.last_mut().unwrap() = k;
-    }
-    fn append_children(&mut self, m: usize) {
-        let split = self.stack.len() - m;
-        let children = self.stack.split_off(split);
-        let parent = *self.stack.last().unwrap();
-        self.nodes[parent].3.extend(children);
-    }
-    fn replace_with(&mut self, m: usize) {
-        let split = self.stack.len() - m;
-        self.stack.truncate(split);
-        self.stack.pop();
-    }
-    fn insert_after(&mut self, m: usize) {
-        let split = self.stack.len() - m;
-        self.stack.truncate(split);
-    }
-    fn insert_before(&mut self, m: usize) {
-        let split = self.stack.len() - m;
-        self.stack.truncate(split);
-    }
-    fn set_attribute(
-        &mut self,
-        name: &str,
-        _ns: Option<&str>,
-        value: dioxus::core::BorrowedAttributeValue<'_>,
-    ) {
-        if name == "id" {
-            if let dioxus::core::BorrowedAttributeValue::Text(text) = value {
-                let top = *self.stack.last().unwrap();
-                self.nodes[top].1 = Some(text.to_string());
-                if let Some(id) = self.nodes[top].0 {
-                    self.by_id.insert(text.to_string(), id);
-                }
-            }
-        }
-    }
-    fn set_text(&mut self, _value: &str) {}
-    fn add_event_listener(&mut self, name: &str) {
-        let top = *self.stack.last().unwrap();
-        if let Some(id) = self.nodes[top].0 {
-            self.listeners.push((name.to_string(), id));
-        } else {
-            self.nodes[top].2.push(name.to_string());
-        }
-    }
-    fn remove_event_listener(&mut self, _name: &str) {}
-    fn remove(&mut self) {
-        self.stack.pop();
-    }
-    fn set_id(&mut self, id: ElementId) {
-        let top = *self.stack.last().unwrap();
-        self.nodes[top].0 = Some(id);
-        self.by_element_id.insert(id, top);
-        if let Some(ref text) = self.nodes[top].1 {
-            self.by_id.insert(text.clone(), id);
-        }
-        let pending = std::mem::take(&mut self.nodes[top].2);
-        for name in pending {
-            self.listeners.push((name, id));
-        }
-    }
-}
-
-#[derive(Clone)]
-struct TestMounted {
-    rect: Rc<Cell<Rect>>,
-    reads: Rc<Cell<usize>>,
-}
-
-impl TestMounted {
-    fn new(rect: Rect, reads: Rc<Cell<usize>>) -> Self {
-        Self {
-            rect: Rc::new(Cell::new(rect)),
-            reads,
-        }
-    }
-}
-
-impl dioxus::html::RenderedElementBacking for TestMounted {
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn get_client_rect(
-        &self,
-    ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<
-                Output = dioxus::html::MountedResult<dioxus::html::geometry::PixelsRect>,
-            >,
-        >,
-    > {
-        let rect = self.rect.get();
-        self.reads.set(self.reads.get() + 1);
-        Box::pin(async move {
-            Ok(dioxus::html::geometry::PixelsRect::new(
-                dioxus::html::geometry::euclid::Point2D::new(rect.x, rect.y),
-                dioxus::html::geometry::PixelsSize::new(rect.width, rect.height),
-            ))
-        })
-    }
-}
-
-#[derive(Clone)]
-struct TestPointer {
-    pointer_id: i32,
-    client: Point,
-    modifiers: Modifiers,
-    held: dioxus::html::input_data::MouseButtonSet,
-    trigger: Option<dioxus::html::input_data::MouseButton>,
-}
-
-impl dioxus::html::InteractionLocation for TestPointer {
-    fn client_coordinates(&self) -> dioxus::html::geometry::ClientPoint {
-        dioxus::html::geometry::ClientPoint::new(self.client.x, self.client.y)
-    }
-    fn screen_coordinates(&self) -> dioxus::html::geometry::ScreenPoint {
-        dioxus::html::geometry::ScreenPoint::new(self.client.x, self.client.y)
-    }
-    fn page_coordinates(&self) -> dioxus::html::geometry::PagePoint {
-        dioxus::html::geometry::PagePoint::new(self.client.x, self.client.y)
-    }
-}
-
-impl dioxus::html::InteractionElementOffset for TestPointer {
-    fn element_coordinates(&self) -> dioxus::html::geometry::ElementPoint {
-        dioxus::html::geometry::ElementPoint::new(0.0, 0.0)
-    }
-}
-
-impl dioxus::html::ModifiersInteraction for TestPointer {
-    fn modifiers(&self) -> Modifiers {
-        self.modifiers
-    }
-}
-
-impl dioxus::html::PointerInteraction for TestPointer {
-    fn held_buttons(&self) -> dioxus::html::input_data::MouseButtonSet {
-        self.held
-    }
-    fn trigger_button(&self) -> Option<dioxus::html::input_data::MouseButton> {
-        self.trigger
-    }
-}
-
-impl dioxus::html::HasPointerData for TestPointer {
-    fn pointer_id(&self) -> i32 {
-        self.pointer_id
-    }
-    fn width(&self) -> f64 {
-        1.0
-    }
-    fn height(&self) -> f64 {
-        1.0
-    }
-    fn pressure(&self) -> f32 {
-        0.5
-    }
-    fn tangential_pressure(&self) -> f32 {
-        0.0
-    }
-    fn tilt_x(&self) -> i32 {
-        0
-    }
-    fn tilt_y(&self) -> i32 {
-        0
-    }
-    fn twist(&self) -> i32 {
-        0
-    }
-    fn pointer_type(&self) -> String {
-        "mouse".to_string()
-    }
-    fn is_primary(&self) -> bool {
-        true
-    }
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-}
-
-struct PerfEventConverter;
-
-impl dioxus::html::HtmlEventConverter for PerfEventConverter {
-    fn convert_animation_data(
-        &self,
-        _: &dioxus::html::PlatformEventData,
-    ) -> dioxus::html::AnimationData {
-        unimplemented!()
-    }
-    fn convert_before_input_data(
-        &self,
-        _: &dioxus::html::PlatformEventData,
-    ) -> dioxus::html::BeforeInputData {
-        unimplemented!()
-    }
-    fn convert_cancel_data(&self, _: &dioxus::html::PlatformEventData) -> dioxus::html::CancelData {
-        unimplemented!()
-    }
-    fn convert_clipboard_data(
-        &self,
-        _: &dioxus::html::PlatformEventData,
-    ) -> dioxus::html::ClipboardData {
-        unimplemented!()
-    }
-    fn convert_composition_data(
-        &self,
-        _: &dioxus::html::PlatformEventData,
-    ) -> dioxus::html::CompositionData {
-        unimplemented!()
-    }
-    fn convert_drag_data(&self, _: &dioxus::html::PlatformEventData) -> dioxus::html::DragData {
-        unimplemented!()
-    }
-    fn convert_focus_data(&self, _: &dioxus::html::PlatformEventData) -> dioxus::html::FocusData {
-        unimplemented!()
-    }
-    fn convert_form_data(&self, _: &dioxus::html::PlatformEventData) -> dioxus::html::FormData {
-        unimplemented!()
-    }
-    fn convert_image_data(&self, _: &dioxus::html::PlatformEventData) -> dioxus::html::ImageData {
-        unimplemented!()
-    }
-    fn convert_keyboard_data(
-        &self,
-        _: &dioxus::html::PlatformEventData,
-    ) -> dioxus::html::KeyboardData {
-        unimplemented!()
-    }
-    fn convert_media_data(&self, _: &dioxus::html::PlatformEventData) -> dioxus::html::MediaData {
-        unimplemented!()
-    }
-    fn convert_mounted_data(
-        &self,
-        event: &dioxus::html::PlatformEventData,
-    ) -> dioxus::html::MountedData {
-        let data = event
-            .downcast::<TestMounted>()
-            .expect("TestMounted payload")
-            .clone();
-        dioxus::html::MountedData::new(data)
-    }
-    fn convert_mouse_data(&self, _: &dioxus::html::PlatformEventData) -> dioxus::html::MouseData {
-        unimplemented!()
-    }
-    fn convert_pointer_data(
-        &self,
-        event: &dioxus::html::PlatformEventData,
-    ) -> dioxus::html::PointerData {
-        let data = event
-            .downcast::<TestPointer>()
-            .expect("TestPointer payload")
-            .clone();
-        dioxus::html::PointerData::new(data)
-    }
-    fn convert_resize_data(&self, _: &dioxus::html::PlatformEventData) -> dioxus::html::ResizeData {
-        unimplemented!()
-    }
-    fn convert_scroll_data(&self, _: &dioxus::html::PlatformEventData) -> dioxus::html::ScrollData {
-        unimplemented!()
-    }
-    fn convert_selection_data(
-        &self,
-        _: &dioxus::html::PlatformEventData,
-    ) -> dioxus::html::SelectionData {
-        unimplemented!()
-    }
-    fn convert_toggle_data(&self, _: &dioxus::html::PlatformEventData) -> dioxus::html::ToggleData {
-        unimplemented!()
-    }
-    fn convert_touch_data(&self, _: &dioxus::html::PlatformEventData) -> dioxus::html::TouchData {
-        unimplemented!()
-    }
-    fn convert_transition_data(
-        &self,
-        _: &dioxus::html::PlatformEventData,
-    ) -> dioxus::html::TransitionData {
-        unimplemented!()
-    }
-    fn convert_visible_data(
-        &self,
-        _: &dioxus::html::PlatformEventData,
-    ) -> dioxus::html::VisibleData {
-        unimplemented!()
-    }
-    fn convert_wheel_data(&self, _: &dioxus::html::PlatformEventData) -> dioxus::html::WheelData {
-        unimplemented!()
-    }
-}
-
-fn init_event_converter() {
-    static INIT: std::sync::Once = std::sync::Once::new();
-    INIT.call_once(|| {
-        dioxus::html::set_event_converter(Box::new(PerfEventConverter));
-    });
-}
-
-fn dispatch_mounted(dom: &mut VirtualDom, target: ElementId, data: TestMounted) {
-    init_event_converter();
-    let payload: Rc<dyn std::any::Any> =
-        Rc::new(dioxus::html::PlatformEventData::new(Box::new(data)));
-    let event = Event::new(payload, false);
-    dom.runtime().handle_event("mounted", event, target);
-    dom.process_events();
-}
-
-fn dispatch_pointer(dom: &mut VirtualDom, target: ElementId, name: &str, data: TestPointer) {
-    init_event_converter();
-    let payload: Rc<dyn std::any::Any> =
-        Rc::new(dioxus::html::PlatformEventData::new(Box::new(data)));
-    let event = Event::new(payload, true);
-    dom.runtime().handle_event(name, event, target);
-    dom.process_events();
-}
-
-fn flush_dom(dom: &mut VirtualDom, ids: &mut ElementIdTracker) {
-    for _ in 0..4 {
-        dom.process_events();
-        dom.render_immediate(ids);
-    }
-}
-
-// --- 1. Geometric pre-filtering over 200 zones ---------------------------
+use super::harness::*;
 
 #[test]
 fn zone_registry_resolve_hover_skips_distant_callbacks_over_200_zones() {
     #[derive(Clone, Props)]
     struct GridProps {
         accepts_calls: Rc<Cell<usize>>,
-        query_calls: Rc<Cell<usize>>,
     }
     impl PartialEq for GridProps {
         fn eq(&self, other: &Self) -> bool {
             Rc::ptr_eq(&self.accepts_calls, &other.accepts_calls)
-                && Rc::ptr_eq(&self.query_calls, &other.query_calls)
         }
     }
 
     fn app(props: GridProps) -> Element {
         let accepts_calls = props.accepts_calls.clone();
-        let query_calls = props.query_calls.clone();
         rsx! {
             DndProvider::<u32> {
                 for idx in 0..200u32 {
                     {
                         let accepts_calls = accepts_calls.clone();
-                        let query_calls = query_calls.clone();
                         rsx! {
                             DropZone::<u32> {
                                 key: "{idx}",
                                 id: ZoneId::new(idx + 1),
-                                accepts: move |_payload: u32| {
+                                accepts: move |_query: DropQuery<u32>| {
                                     accepts_calls.set(accepts_calls.get() + 1);
-                                    true
-                                },
-                                accepts_query: move |_query: DropQuery<u32>| {
-                                    query_calls.set(query_calls.get() + 1);
                                     true
                                 },
                                 on_drop: move |_| {},
@@ -442,12 +53,10 @@ fn zone_registry_resolve_hover_skips_distant_callbacks_over_200_zones() {
     }
 
     let accepts_calls = Rc::new(Cell::new(0usize));
-    let query_calls = Rc::new(Cell::new(0usize));
-    let mut dom = VirtualDom::new_with_props(
+    let mut dom = TestDom::new_with_props(
         app,
         GridProps {
             accepts_calls: accepts_calls.clone(),
-            query_calls: query_calls.clone(),
         },
     );
     dom.rebuild_in_place();
@@ -457,18 +66,17 @@ fn zone_registry_resolve_hover_skips_distant_callbacks_over_200_zones() {
         for col in 0..20usize {
             let id = ZoneId::new((row * 20 + col + 1) as u32);
             sim.place(
-                &dom,
+                dom.vdom(),
                 id,
                 Rect::new(col as f64 * 50.0, row as f64 * 50.0, 40.0, 40.0),
             );
         }
     }
 
-    sim.pick_up(&dom, 7);
-    rerender(&mut dom);
-    // Count only resolve_hover invocations during the pointer sweep.
+    sim.pick_up(dom.vdom(), 7);
+    dom.rerender();
+    // Count only the accepts calls the sweep makes.
     accepts_calls.set(0);
-    query_calls.set(0);
 
     let mut hits = 0usize;
     let mut misses = 0usize;
@@ -478,15 +86,15 @@ fn zone_registry_resolve_hover_skips_distant_callbacks_over_200_zones() {
         if step % 3 == 0 {
             // 10px gap between columns (x in [col*50 + 40, col*50 + 50)).
             let point = Point::new(col as f64 * 50.0 + 45.0, row as f64 * 50.0 + 20.0);
-            sim.move_to(&dom, point);
-            assert_eq!(sim.over(&dom), None, "gap at step {step} should miss");
+            sim.move_to(dom.vdom(), point);
+            assert_eq!(sim.over(dom.vdom()), None, "gap at step {step} should miss");
             misses += 1;
         } else {
             let expected = ZoneId::new((row * 20 + col + 1) as u32);
             let point = Point::new(col as f64 * 50.0 + 20.0, row as f64 * 50.0 + 20.0);
-            sim.move_to(&dom, point);
+            sim.move_to(dom.vdom(), point);
             assert_eq!(
-                sim.over(&dom),
+                sim.over(dom.vdom()),
                 Some(expected),
                 "step {step} should hit zone {expected}"
             );
@@ -494,43 +102,32 @@ fn zone_registry_resolve_hover_skips_distant_callbacks_over_200_zones() {
         }
     }
 
-    let total_calls = accepts_calls.get() + query_calls.get();
+    let total_calls = accepts_calls.get();
     assert_eq!(hits + misses, 50);
     assert_eq!(
-        accepts_calls.get(),
-        hits,
+        total_calls, hits,
         "accepts should run once per geometric hit, never on distant zones"
     );
-    assert_eq!(
-        query_calls.get(),
-        hits,
-        "accepts_query should run once per geometric hit, never on distant zones"
-    );
     assert!(
-        total_calls <= 100,
-        "expected <= 100 total callbacks across 50 moves over 200 zones, got {total_calls}"
+        total_calls <= 50,
+        "expected <= 50 total callbacks across 50 moves over 200 zones, got {total_calls}"
     );
 }
-
-// --- 2. Sticky retention skips callbacks beyond recovery_radius ----------
 
 #[test]
 fn zone_registry_sticky_retention_skips_callbacks_beyond_recovery_radius() {
     #[derive(Clone, Props)]
     struct StickyProps {
         accepts_calls: Rc<Cell<usize>>,
-        query_calls: Rc<Cell<usize>>,
     }
     impl PartialEq for StickyProps {
         fn eq(&self, other: &Self) -> bool {
             Rc::ptr_eq(&self.accepts_calls, &other.accepts_calls)
-                && Rc::ptr_eq(&self.query_calls, &other.query_calls)
         }
     }
 
     fn app(props: StickyProps) -> Element {
         let accepts_calls = props.accepts_calls.clone();
-        let query_calls = props.query_calls.clone();
         let policy = ReleasePolicy::default()
             .with_retention(HoverRetention::Sticky)
             .with_recovery_radius(48.0);
@@ -539,12 +136,8 @@ fn zone_registry_sticky_retention_skips_callbacks_beyond_recovery_radius() {
                 release: policy,
                 DropZone::<u32> {
                     id: ZoneId::new(1),
-                    accepts: move |_payload: u32| {
+                    accepts: move |_query: DropQuery<u32>| {
                         accepts_calls.set(accepts_calls.get() + 1);
-                        true
-                    },
-                    accepts_query: move |_query: DropQuery<u32>| {
-                        query_calls.set(query_calls.get() + 1);
                         true
                     },
                     on_drop: move |_| {},
@@ -556,36 +149,37 @@ fn zone_registry_sticky_retention_skips_callbacks_beyond_recovery_radius() {
     }
 
     let accepts_calls = Rc::new(Cell::new(0usize));
-    let query_calls = Rc::new(Cell::new(0usize));
-    let mut dom = VirtualDom::new_with_props(
+    let mut dom = TestDom::new_with_props(
         app,
         StickyProps {
             accepts_calls: accepts_calls.clone(),
-            query_calls: query_calls.clone(),
         },
     );
     dom.rebuild_in_place();
 
     let mut sim = drag_sim::<u32>();
-    sim.place(&dom, ZoneId::new(1), Rect::new(0.0, 0.0, 100.0, 100.0));
-    sim.pick_up(&dom, 99);
+    sim.place(
+        dom.vdom(),
+        ZoneId::new(1),
+        Rect::new(0.0, 0.0, 100.0, 100.0),
+    );
+    sim.pick_up(dom.vdom(), 99);
 
     // Enter zone directly, then drift 20px outside (within 48px recovery_radius).
-    sim.move_to(&dom, Point::new(50.0, 50.0));
-    assert_eq!(sim.over(&dom), Some(ZoneId::new(1)));
-    sim.move_to(&dom, Point::new(120.0, 50.0));
+    sim.move_to(dom.vdom(), Point::new(50.0, 50.0));
+    assert_eq!(sim.over(dom.vdom()), Some(ZoneId::new(1)));
+    sim.move_to(dom.vdom(), Point::new(120.0, 50.0));
     assert_eq!(
-        sim.over(&dom),
+        sim.over(dom.vdom()),
         Some(ZoneId::new(1)),
         "sticky retention should hold hover inside recovery_radius"
     );
 
-    // Move 200px beyond the right edge; distance check must short-circuit before callbacks.
+    // 200px past the right edge, far beyond recovery_radius.
     accepts_calls.set(0);
-    query_calls.set(0);
-    sim.move_to(&dom, Point::new(300.0, 50.0));
+    sim.move_to(dom.vdom(), Point::new(300.0, 50.0));
     assert_eq!(
-        sim.over(&dom),
+        sim.over(dom.vdom()),
         None,
         "hover must clear outside recovery_radius"
     );
@@ -594,14 +188,7 @@ fn zone_registry_sticky_retention_skips_callbacks_beyond_recovery_radius() {
         0,
         "accepts must not be called on a far miss beyond recovery_radius"
     );
-    assert_eq!(
-        query_calls.get(),
-        0,
-        "accepts_query must not be called on a far miss beyond recovery_radius"
-    );
 }
-
-// --- 3. SelectionOrder O(1) clone and pointer-identity equality ----------
 
 #[test]
 fn selection_order_clone_and_equality_do_not_clone_elements_over_10k_items() {
@@ -676,8 +263,6 @@ fn selection_order_clone_and_equality_do_not_clone_elements_over_10k_items() {
     assert!(order != unequal_distinct);
     assert_eq!(comparisons.get(), 10_000);
 }
-
-// --- 4. DndMonitor single- and multi-listener FIFO burst -----------------
 
 #[test]
 fn dnd_monitor_single_and_multi_listener_burst_preserves_fifo_order() {
@@ -768,7 +353,7 @@ fn dnd_monitor_single_and_multi_listener_burst_preserves_fifo_order() {
     for listener_count in [1usize, 5usize] {
         let per_listener = Rc::new(RefCell::new(vec![Vec::new(); listener_count]));
         let global_order = Rc::new(RefCell::new(Vec::new()));
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             burst_app,
             BurstProps {
                 listener_count,
@@ -779,13 +364,17 @@ fn dnd_monitor_single_and_multi_listener_burst_preserves_fifo_order() {
         dom.rebuild_in_place();
 
         let mut sim = drag_sim::<u32>();
-        sim.place(&dom, ZoneId::new(1), Rect::new(0.0, 0.0, 300.0, 100.0));
-        sim.pick_up(&dom, 1);
+        sim.place(
+            dom.vdom(),
+            ZoneId::new(1),
+            Rect::new(0.0, 0.0, 300.0, 100.0),
+        );
+        sim.pick_up(dom.vdom(), 1);
 
         for step in 1..=200i32 {
-            sim.move_to(&dom, Point::new(f64::from(step), 50.0));
+            sim.move_to(dom.vdom(), Point::new(f64::from(step), 50.0));
         }
-        assert_eq!(sim.release(&dom), Some(ZoneId::new(1)));
+        assert_eq!(sim.release(dom.vdom()), Some(ZoneId::new(1)));
 
         let mut expected = Vec::with_capacity(203);
         expected.push(EventTag::Started);
@@ -804,7 +393,6 @@ fn dnd_monitor_single_and_multi_listener_burst_preserves_fifo_order() {
             );
         }
 
-        // Each event must fan out to listeners 0..listener_count in FIFO order.
         let global = global_order.borrow();
         assert_eq!(global.len(), expected.len() * listener_count);
         for (ev_ix, ev_tag) in expected.iter().enumerate() {
@@ -817,8 +405,6 @@ fn dnd_monitor_single_and_multi_listener_burst_preserves_fifo_order() {
         }
     }
 }
-
-// --- 5. Proposed effect toggles do not re-render dragging-only readers ---
 
 #[test]
 fn proposed_effect_updates_do_not_rerender_dragging_only_subscribers() {
@@ -870,7 +456,7 @@ fn proposed_effect_updates_do_not_rerender_dragging_only_subscribers() {
                 // render (via data-active evaluation) but not to pointer coordinates.
                 DropZone::<u32> {
                     id: ZoneId::new(1),
-                    accepts_query: move |query: DropQuery<u32>| {
+                    accepts: move |query: DropQuery<u32>| {
                         effect_evals.set(effect_evals.get() + 1);
                         seen_effects.borrow_mut().push(query.proposed_effect);
                         query.proposed_effect == DropEffect::Copy
@@ -885,7 +471,7 @@ fn proposed_effect_updates_do_not_rerender_dragging_only_subscribers() {
     let dragging_renders = Rc::new(Cell::new(0usize));
     let effect_evals = Rc::new(Cell::new(0usize));
     let seen_effects = Rc::new(RefCell::new(Vec::new()));
-    let mut dom = VirtualDom::new_with_props(
+    let mut dom = TestDom::new_with_props(
         app,
         EffectAppProps {
             dragging_renders: dragging_renders.clone(),
@@ -912,6 +498,8 @@ fn proposed_effect_updates_do_not_rerender_dragging_only_subscribers() {
             modifiers: Modifiers::empty(),
             held: primary_held,
             trigger: Some(dioxus::html::input_data::MouseButton::Primary),
+            pointer_type: "mouse",
+            is_primary: true,
         },
     );
     dispatch_pointer(
@@ -924,6 +512,8 @@ fn proposed_effect_updates_do_not_rerender_dragging_only_subscribers() {
             modifiers: Modifiers::empty(),
             held: primary_held,
             trigger: None,
+            pointer_type: "mouse",
+            is_primary: true,
         },
     );
     flush_dom(&mut dom, &mut ids);
@@ -954,6 +544,8 @@ fn proposed_effect_updates_do_not_rerender_dragging_only_subscribers() {
                 modifiers,
                 held: primary_held,
                 trigger: None,
+                pointer_type: "mouse",
+                is_primary: true,
             },
         );
         dom.render_immediate(&mut NoOpMutations);
@@ -981,10 +573,8 @@ fn proposed_effect_updates_do_not_rerender_dragging_only_subscribers() {
     );
 }
 
-// --- 6. TreeNodeTarget without accepts registers no accepts_query --------
-
 #[test]
-fn tree_node_target_100_nodes_without_accepts_registers_no_accepts_query() {
+fn tree_node_target_100_nodes_without_accepts_registers_no_filter() {
     #[derive(Clone, Props)]
     struct TreeProps {
         registry: Rc<Cell<Option<ZoneRegistry<u32>>>>,
@@ -1028,7 +618,7 @@ fn tree_node_target_100_nodes_without_accepts_registers_no_accepts_query() {
 
     let registry_slot = Rc::new(Cell::new(None));
     let drops = Rc::new(RefCell::new(Vec::new()));
-    let mut dom = VirtualDom::new_with_props(
+    let mut dom = TestDom::new_with_props(
         app,
         TreeProps {
             registry: registry_slot.clone(),
@@ -1048,19 +638,22 @@ fn tree_node_target_100_nodes_without_accepts_registers_no_accepts_query() {
     let mut sim = drag_sim::<u32>();
     for (idx, record) in records.iter().enumerate() {
         sim.place(
-            &dom,
+            dom.vdom(),
             record.id,
             Rect::new(0.0, idx as f64 * 32.0, 240.0, 28.0),
         );
     }
 
-    sim.pick_up(&dom, 42);
+    sim.pick_up(dom.vdom(), 42);
     for step in 0..25usize {
         let target_row = step * 4;
         let expected_zone = records[target_row].id;
-        sim.move_to(&dom, Point::new(120.0, target_row as f64 * 32.0 + 14.0));
+        sim.move_to(
+            dom.vdom(),
+            Point::new(120.0, target_row as f64 * 32.0 + 14.0),
+        );
         assert_eq!(
-            sim.over(&dom),
+            sim.over(dom.vdom()),
             Some(expected_zone),
             "step {step} should hover row {target_row}"
         );
@@ -1068,14 +661,12 @@ fn tree_node_target_100_nodes_without_accepts_registers_no_accepts_query() {
 
     // Drop on the last visited row (row 96, NodeId(97)) at its vertical center.
     let expected_last_zone = records[96].id;
-    assert_eq!(sim.release(&dom), Some(expected_last_zone));
+    assert_eq!(sim.release(dom.vdom()), Some(expected_last_zone));
     assert_eq!(
         *drops.borrow(),
         vec![TreeDropEvent::new(42, NodeId(97), DropIntent::Into)]
     );
 }
-
-// --- 7. SortableList 64 items: deterministic boundaries & reversal -------
 
 fn active_drop_target_index(html: &str) -> Option<usize> {
     let marker = r#"data-drop-target="true""#;
@@ -1111,14 +702,14 @@ fn sortable_list_64_items_deterministic_boundaries_and_direction_reversal() {
             SortableList {
                 id: "perf-sort-list",
                 len: ITEM_COUNT,
-                render: move |ix| rsx! { span { "item-{ix}" } },
+                render: move |ix: usize| rsx! { span { "item-{ix}" } },
                 on_sort: move |ev| sorts.borrow_mut().push(ev),
             }
         }
     }
 
     let sorts = Rc::new(RefCell::new(Vec::<SortEvent>::new()));
-    let mut dom = VirtualDom::new_with_props(
+    let mut dom = TestDom::new_with_props(
         app,
         SortProps {
             sorts: sorts.clone(),
@@ -1161,7 +752,6 @@ fn sortable_list_64_items_deterministic_boundaries_and_direction_reversal() {
         dioxus::html::input_data::MouseButton::Primary,
     );
 
-    // Press row 0 at its center.
     dispatch_pointer(
         &mut dom,
         row_ids[0],
@@ -1172,31 +762,42 @@ fn sortable_list_64_items_deterministic_boundaries_and_direction_reversal() {
             modifiers: Modifiers::empty(),
             held: primary_held,
             trigger: Some(dioxus::html::input_data::MouseButton::Primary),
+            pointer_type: "mouse",
+            is_primary: true,
         },
     );
     flush_dom(&mut dom, &mut ids);
-    let reads_after_down = total_reads.get();
+    // Cross the drag threshold inside row 0: the drag picks up and measures
+    // every row once, before anything moves.
+    dispatch_pointer(
+        &mut dom,
+        row_ids[0],
+        "pointermove",
+        TestPointer {
+            pointer_id: 1,
+            client: Point::new(100.0, 30.0),
+            modifiers: Modifiers::empty(),
+            held: primary_held,
+            trigger: None,
+            pointer_type: "mouse",
+            is_primary: true,
+        },
+    );
+    flush_dom(&mut dom, &mut ids);
+    let reads_after_pickup = total_reads.get();
 
-    // Sweep downward across exact shared boundaries, midpoint hysteresis,
-    // bottom edge, and then reverse direction upward.
+    // Rows are 40px: row n spans [40n, 40n + 40] with its midpoint at 40n + 20.
     let trajectory: &[(f64, Option<usize>, &str)] = &[
-        // Exact boundary between row 29 [1160, 1200] and row 30 [1200, 1240] -> lower index 29.
         (1200.0, Some(29), "exact downward boundary 29|30"),
-        // Upper half of row 30 (before midpoint 1220) holds at 29.
         (1210.0, Some(29), "downward midpoint hysteresis on row 30"),
-        // Lower half of row 30 crosses midpoint -> 30.
         (1230.0, Some(30), "cross row 30 midpoint"),
-        // Exact boundary between row 62 [2480, 2520] and row 63 [2520, 2560] -> lower index 62.
         (2520.0, Some(62), "exact downward boundary 62|63"),
-        // Lower half of final row 63 -> 63.
         (2545.0, Some(63), "final row 63"),
         // Upward reversal jump: lower half of row 10 [400, 440] settles at adjacent slot 11 until midpoint 420.
         (430.0, Some(11), "upward midpoint hysteresis on row 10"),
-        // Upper half of row 10 crosses midpoint -> 10.
         (410.0, Some(10), "upward cross row 10 midpoint"),
         // Exact boundary 9|10 (y=400): row 9 owns boundary with pos=40 (not < 20), holds 10.
         (400.0, Some(10), "exact upward boundary 9|10 holds 10"),
-        // Upper half of row 9 -> 9.
         (370.0, Some(9), "upward cross row 9 midpoint"),
     ];
 
@@ -1210,9 +811,10 @@ fn sortable_list_64_items_deterministic_boundaries_and_direction_reversal() {
             "pointer_target mismatch at {label} (y={y})"
         );
 
+        // Pointer capture routes the drag's moves to the pressed row.
         dispatch_pointer(
             &mut dom,
-            container_id,
+            row_ids[0],
             "pointermove",
             TestPointer {
                 pointer_id: 1,
@@ -1220,10 +822,12 @@ fn sortable_list_64_items_deterministic_boundaries_and_direction_reversal() {
                 modifiers: Modifiers::empty(),
                 held: primary_held,
                 trigger: None,
+                pointer_type: "mouse",
+                is_primary: true,
             },
         );
         flush_dom(&mut dom, &mut ids);
-        let html = dioxus_ssr::render(&dom);
+        let html = dioxus_ssr::render(dom.vdom());
         assert_eq!(
             active_drop_target_index(&html),
             expected_over,
@@ -1233,13 +837,13 @@ fn sortable_list_64_items_deterministic_boundaries_and_direction_reversal() {
 
     assert_eq!(
         total_reads.get(),
-        reads_after_down,
+        reads_after_pickup,
         "pointermove sweep across 64 rows must not re-measure DOM rects"
     );
 
     dispatch_pointer(
         &mut dom,
-        container_id,
+        row_ids[0],
         "pointerup",
         TestPointer {
             pointer_id: 1,
@@ -1247,6 +851,8 @@ fn sortable_list_64_items_deterministic_boundaries_and_direction_reversal() {
             modifiers: Modifiers::empty(),
             held: dioxus::html::input_data::MouseButtonSet::empty(),
             trigger: Some(dioxus::html::input_data::MouseButton::Primary),
+            pointer_type: "mouse",
+            is_primary: true,
         },
     );
     flush_dom(&mut dom, &mut ids);
@@ -1254,20 +860,10 @@ fn sortable_list_64_items_deterministic_boundaries_and_direction_reversal() {
     assert_eq!(*sorts.borrow(), vec![SortEvent::new(0, 9)]);
 }
 
-fn has_pending_work(dom: &mut VirtualDom) -> bool {
-    use std::future::Future;
-    use std::pin::Pin;
-    use std::task::{Context, Waker};
-
-    let mut cx = Context::from_waker(Waker::noop());
-    let mut fut = std::pin::pin!(dom.wait_for_work());
-    Pin::as_mut(&mut fut).poll(&mut cx).is_ready()
-}
-
-fn flush_until_settled(dom: &mut VirtualDom, max_passes: usize) -> usize {
+fn flush_until_settled(dom: &mut TestDom, max_passes: usize) -> usize {
     let mut passes = 0;
-    while passes < max_passes && has_pending_work(dom) {
-        rerender(dom);
+    while passes < max_passes && dom.has_pending_work() {
+        dom.rerender();
         passes += 1;
     }
     passes
@@ -1374,8 +970,6 @@ impl dioxus::core::WriteMutations for CountingMutations {
     fn set_id(&mut self, _id: ElementId) {}
 }
 
-// --- 8. Multi-window DragOverlay skips non-presenting windows ------------
-
 #[test]
 fn drag_overlay_non_presenting_world_windows_do_not_rerender_on_pointer_moves() {
     #[derive(Clone)]
@@ -1431,7 +1025,7 @@ fn drag_overlay_non_presenting_world_windows_do_not_rerender_on_pointer_moves() 
     let render_b = Rc::new(Cell::new(0usize));
     let render_c = Rc::new(Cell::new(0usize));
 
-    let mut dom_a = VirtualDom::new_with_props(
+    let mut dom_a = TestDom::new_with_props(
         origin_window,
         OriginWinProps {
             world_slot: world_slot.clone(),
@@ -1441,13 +1035,11 @@ fn drag_overlay_non_presenting_world_windows_do_not_rerender_on_pointer_moves() 
     dom_a.rebuild_in_place();
     let world = world_slot.get().expect("origin window published world");
 
-    let mut dom_b = world
-        .vdom(sibling_window)
+    let mut dom_b = TestDom::from(world.vdom(sibling_window))
         .with_root_context(RenderCounter(render_b.clone()));
     dom_b.rebuild_in_place();
 
-    let mut dom_c = world
-        .vdom(sibling_window)
+    let mut dom_c = TestDom::from(world.vdom(sibling_window))
         .with_root_context(RenderCounter(render_c.clone()));
     dom_c.rebuild_in_place();
 
@@ -1473,17 +1065,12 @@ fn drag_overlay_non_presenting_world_windows_do_not_rerender_on_pointer_moves() 
     });
 
     dom_a.in_runtime(|| {
-        let mut ctx = world.context();
-        ctx.start(
-            7u32,
-            None,
-            Point::new(50.0, 50.0),
-            Point::new(10.0, 10.0),
-            DropEffect::Move,
-            DragMode::Pointer(PointerKind::Mouse),
+        world.start_from(
+            key_a,
+            DragStart::new(7u32, Point::new(50.0, 50.0))
+                .with_grab(Point::new(10.0, 10.0))
+                .with_source_rect(Some(Rect::new(40.0, 40.0, 80.0, 32.0))),
         );
-        ctx.set_source_rect(Some(Rect::new(40.0, 40.0, 80.0, 32.0)));
-        world.begin_from(key_a);
         world.track_global(GlobalPoint::new(50.0, 50.0));
     });
 
@@ -1506,14 +1093,14 @@ fn drag_overlay_non_presenting_world_windows_do_not_rerender_on_pointer_moves() 
             world.track_global(GlobalPoint::new(f64::from(x), 50.0));
         });
         assert!(
-            !has_pending_work(&mut dom_b),
+            !dom_b.has_pending_work(),
             "non-presenting Window B woke on Window A move x={x}"
         );
         assert!(
-            !has_pending_work(&mut dom_c),
+            !dom_c.has_pending_work(),
             "non-presenting Window C woke on Window A move x={x}"
         );
-        rerender(&mut dom_a);
+        dom_a.rerender();
     }
     assert_eq!(render_a.get(), 30);
     assert_eq!(render_b.get(), 0);
@@ -1540,14 +1127,14 @@ fn drag_overlay_non_presenting_world_windows_do_not_rerender_on_pointer_moves() 
             world.track_global(GlobalPoint::new(f64::from(x), 50.0));
         });
         assert!(
-            !has_pending_work(&mut dom_a),
+            !dom_a.has_pending_work(),
             "non-presenting Window A woke on Window B move x={x}"
         );
         assert!(
-            !has_pending_work(&mut dom_c),
+            !dom_c.has_pending_work(),
             "non-presenting Window C woke on Window B move x={x}"
         );
-        rerender(&mut dom_b);
+        dom_b.rerender();
     }
     assert_eq!(render_b.get(), 10);
     assert_eq!(render_a.get(), 0);
@@ -1555,8 +1142,6 @@ fn drag_overlay_non_presenting_world_windows_do_not_rerender_on_pointer_moves() 
 
     dom_a.in_runtime(|| world.cancel_drag());
 }
-
-// --- 9. SortableGroup live_preview intra-slot & slot-crossing work -------
 
 #[test]
 fn sortable_group_live_preview_intra_slot_and_slot_crossing_minimize_work() {
@@ -1605,31 +1190,31 @@ fn sortable_group_live_preview_intra_slot_and_slot_crossing_minimize_work() {
             .collect::<Vec<_>>(),
     );
 
-    let mut dom = VirtualDom::new_with_props(app, LivePreviewProps { keys: keys.clone() });
+    let mut dom = TestDom::new_with_props(app, LivePreviewProps { keys: keys.clone() });
     dom.rebuild_in_place();
 
     let mut sim = drag_sim::<SortablePayload<PerfKey>>();
     sim.place_by_label(
-        &dom,
+        dom.vdom(),
         "live-group",
         Rect::new(0.0, 0.0, 200.0, ITEM_COUNT as f64 * ROW_H),
     );
     let mut item_zones = Vec::with_capacity(ITEM_COUNT);
     for ix in 0..ITEM_COUNT {
         let zid = sim.place_by_label(
-            &dom,
+            dom.vdom(),
             &format!("item-{ix}"),
             Rect::new(0.0, ix as f64 * ROW_H, 200.0, ROW_H),
         );
         item_zones.push(zid);
     }
 
-    sim.pick_up(&dom, SortablePayload::new(GROUP, keys[0].clone(), 0));
-    rerender(&mut dom);
-    sim.move_to(&dom, Point::new(100.0, 20.0 * ROW_H + 5.0));
+    sim.pick_up(dom.vdom(), SortablePayload::new(GROUP, keys[0].clone(), 0));
+    dom.rerender();
+    sim.move_to(dom.vdom(), Point::new(100.0, 20.0 * ROW_H + 5.0));
     flush_until_settled(&mut dom, 6);
-    assert_eq!(sim.over(&dom), Some(item_zones[20]));
-    assert!(!has_pending_work(&mut dom));
+    assert_eq!(sim.over(dom.vdom()), Some(item_zones[20]));
+    assert!(!dom.has_pending_work());
 
     key_clones.set(0);
     let mut intra_muts = CountingMutations::default();
@@ -1639,7 +1224,7 @@ fn sortable_group_live_preview_intra_slot_and_slot_crossing_minimize_work() {
         .collect();
     assert_eq!(intra_ys.len(), 20);
     for y in intra_ys {
-        sim.move_to(&dom, Point::new(100.0, y));
+        sim.move_to(dom.vdom(), Point::new(100.0, y));
         dom.process_events();
         dom.render_immediate(&mut intra_muts);
     }
@@ -1658,7 +1243,7 @@ fn sortable_group_live_preview_intra_slot_and_slot_crossing_minimize_work() {
     );
 
     let mut cross_muts = CountingMutations::default();
-    sim.move_to(&dom, Point::new(100.0, 20.0 * ROW_H + 35.0));
+    sim.move_to(dom.vdom(), Point::new(100.0, 20.0 * ROW_H + 35.0));
     dom.process_events();
     dom.render_immediate(&mut cross_muts);
     assert!(
@@ -1667,10 +1252,8 @@ fn sortable_group_live_preview_intra_slot_and_slot_crossing_minimize_work() {
         cross_muts.style_sets
     );
 
-    sim.cancel(&dom);
+    sim.cancel(dom.vdom());
 }
-
-// --- 10. SortableItem GridSwap skips pointer subscription & data-edge ----
 
 #[test]
 fn sortable_item_grid_swap_does_not_subscribe_to_pointer_moves_or_emit_data_edge() {
@@ -1701,31 +1284,31 @@ fn sortable_item_grid_swap_does_not_subscribe_to_pointer_moves_or_emit_data_edge
         }
     }
 
-    let mut dom = VirtualDom::new(app);
+    let mut dom = TestDom::new(app);
     dom.rebuild_in_place();
 
     let mut sim = drag_sim::<SortablePayload<u32>>();
-    sim.place_by_label(&dom, "grid-group", Rect::new(0.0, 0.0, 320.0, 320.0));
+    sim.place_by_label(dom.vdom(), "grid-group", Rect::new(0.0, 0.0, 320.0, 320.0));
     let mut tile_zones = Vec::with_capacity(TILE_COUNT as usize);
     for i in 0..TILE_COUNT as usize {
         let col = i % 4;
         let row = i / 4;
         let zid = sim.place_by_label(
-            &dom,
+            dom.vdom(),
             &format!("tile-{i}"),
             Rect::new(col as f64 * 80.0, row as f64 * 80.0, 80.0, 80.0),
         );
         tile_zones.push(zid);
     }
 
-    sim.pick_up(&dom, SortablePayload::new(GROUP, 0u32, 0));
-    rerender(&mut dom);
-    sim.move_to(&dom, Point::new(120.0, 120.0));
+    sim.pick_up(dom.vdom(), SortablePayload::new(GROUP, 0u32, 0));
+    dom.rerender();
+    sim.move_to(dom.vdom(), Point::new(120.0, 120.0));
     flush_until_settled(&mut dom, 6);
-    assert_eq!(sim.over(&dom), Some(tile_zones[5]));
-    assert!(!has_pending_work(&mut dom));
+    assert_eq!(sim.over(dom.vdom()), Some(tile_zones[5]));
+    assert!(!dom.has_pending_work());
 
-    let html = dioxus_ssr::render(&dom);
+    let html = dioxus_ssr::render(dom.vdom());
     let tile_marker = r#"data-tile="5""#;
     let marker_pos = html
         .find(tile_marker)
@@ -1743,17 +1326,15 @@ fn sortable_item_grid_swap_does_not_subscribe_to_pointer_moves_or_emit_data_edge
     );
 
     for dx in 1..=20 {
-        sim.move_to(&dom, Point::new(110.0 + f64::from(dx), 120.0));
+        sim.move_to(dom.vdom(), Point::new(110.0 + f64::from(dx), 120.0));
         assert!(
-            !has_pending_work(&mut dom),
+            !dom.has_pending_work(),
             "GridSwap tile 5 must not subscribe to pointer moves (woke on step {dx})"
         );
     }
 
-    sim.cancel(&dom);
+    sim.cancel(dom.vdom());
 }
-
-// --- 11. Sortable multi-select avoids cubic batch recomputation ----------
 
 #[test]
 fn sortable_select_all_and_unselected_sibling_mutation_avoid_cubic_batch_recomputation() {
@@ -1805,7 +1386,7 @@ fn sortable_select_all_and_unselected_sibling_mutation_avoid_cubic_batch_recompu
         );
         let sel_slot = Rc::new(Cell::new(None));
 
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             app,
             SelectAllProps {
                 keys: keys.clone(),
@@ -1929,7 +1510,7 @@ fn sortable_select_all_and_unselected_sibling_mutation_avoid_cubic_batch_recompu
         let sel_slot = Rc::new(Cell::new(None));
         let show_slot = Rc::new(Cell::new(None));
 
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             app,
             SiblingProps {
                 keys: keys.clone(),
@@ -1948,7 +1529,7 @@ fn sortable_select_all_and_unselected_sibling_mutation_avoid_cubic_batch_recompu
             sel.toggle(keys[2].clone());
         });
         flush_until_settled(&mut dom, 6);
-        assert!(!has_pending_work(&mut dom));
+        assert!(!dom.has_pending_work());
 
         per_key[1].set(0);
         per_key[2].set(0);
@@ -1981,8 +1562,6 @@ fn sortable_select_all_and_unselected_sibling_mutation_avoid_cubic_batch_recompu
         );
     }
 }
-
-// --- 12. apply_tree_drop scales linearly over 1000-node deep tree --------
 
 #[test]
 fn apply_tree_drop_scales_linearly_over_1000_node_deep_tree() {
@@ -2018,10 +1597,9 @@ fn apply_tree_drop_scales_linearly_over_1000_node_deep_tree() {
         ids
     }
 
-    // Build a 1,000-node forest in DFS pre-order:
-    // - Depth-200 chain: NodeId(1)..=NodeId(200) (NodeId(1) is depth 0, NodeId(200) is depth 199)
-    // - 300 branching descendants attached at depths 20, 50, and 200
-    // - 500-node second root subtree rooted at NodeId(501) containing 10-node branches to move
+    // 1,000 nodes in DFS pre-order: a 200-node chain NodeId(1..=200), ten
+    // 10-node branches under each of 20, 50 and 200, and a 500-node second
+    // root NodeId(501) holding the movable 10-node branches.
     let mut nodes: Vec<Node> = Vec::with_capacity(1_000);
     let mut next_branch_id = 201u64;
     for id in 1..=200u64 {
@@ -2155,10 +1733,8 @@ fn apply_tree_drop_scales_linearly_over_1000_node_deep_tree() {
     );
 }
 
-// --- 13. apply_multi_reorder & apply_multi_group_reorder_by scaling ------
-
 #[test]
-fn apply_multi_reorder_and_multi_group_reorder_scale_without_cubic_scans() {
+fn batch_apply_reorder_and_group_reorder_scale_without_cubic_scans() {
     {
         const GROUP: SortableGroupId = SortableGroupId::new(40);
         const N: u32 = 1_000;
@@ -2181,7 +1757,7 @@ fn apply_multi_reorder_and_multi_group_reorder_scale_without_cubic_scans() {
         .with_selected(selected);
 
         comparisons.set(0);
-        let outcome = apply_multi_reorder(&mut items, &event);
+        let outcome = apply_reorder(&mut items, &event);
         assert_eq!(outcome, ReorderOutcome::Applied);
 
         let actual: Vec<u32> = items.iter().map(|k| k.id).collect();
@@ -2193,7 +1769,7 @@ fn apply_multi_reorder_and_multi_group_reorder_scale_without_cubic_scans() {
 
         assert!(
             comparisons.get() <= 25_000,
-            "apply_multi_reorder(N={N}, S={}) performed {} key comparisons (expected <= 25_000)",
+            "apply_reorder(N={N}, S={}) performed {} key comparisons (expected <= 25_000)",
             S_END - S_START,
             comparisons.get()
         );
@@ -2246,7 +1822,7 @@ fn apply_multi_reorder_and_multi_group_reorder_scale_without_cubic_scans() {
 
         let key_calls = Rc::new(Cell::new(0usize));
         comparisons.set(0);
-        let outcome = apply_multi_group_reorder_by(&mut groups, &event, |r| {
+        let outcome = apply_group_reorder_by(&mut groups, &event, |r| {
             key_calls.set(key_calls.get() + 1);
             r.key.clone()
         });
@@ -2268,18 +1844,16 @@ fn apply_multi_reorder_and_multi_group_reorder_scale_without_cubic_scans() {
 
         assert!(
             key_calls.get() <= 2_500,
-            "apply_multi_group_reorder_by invoked key() {} times across 1,000 records (expected <= 2_500)",
+            "apply_group_reorder_by invoked key() {} times across 1,000 records (expected <= 2_500)",
             key_calls.get()
         );
         assert!(
             comparisons.get() <= 25_000,
-            "apply_multi_group_reorder_by performed {} key comparisons (expected <= 25_000)",
+            "apply_group_reorder_by performed {} key comparisons (expected <= 25_000)",
             comparisons.get()
         );
     }
 }
-
-// --- 14. DropZone, BridgeDropZone & TreeNodeTarget subscription isolation -
 
 #[test]
 fn rejecting_and_accepting_zones_isolate_over_and_rejected_over_subscriptions() {
@@ -2312,7 +1886,7 @@ fn rejecting_and_accepting_zones_isolate_over_and_rejected_over_subscriptions() 
                                     DropZone::<u32> {
                                         key: "ok-{idx}",
                                         id: ZoneId::new(idx + 1),
-                                        accepts: move |_p: u32| {
+                                        accepts: move |_q: DropQuery<u32>| {
                                             accepts_ok.set(accepts_ok.get() + 1);
                                             true
                                         },
@@ -2329,7 +1903,7 @@ fn rejecting_and_accepting_zones_isolate_over_and_rejected_over_subscriptions() 
                                     DropZone::<u32> {
                                         key: "rej-{idx}",
                                         id: ZoneId::new(100 + idx + 1),
-                                        accepts: move |_p: u32| {
+                                        accepts: move |_q: DropQuery<u32>| {
                                             accepts_rej.set(accepts_rej.get() + 1);
                                             false
                                         },
@@ -2346,7 +1920,7 @@ fn rejecting_and_accepting_zones_isolate_over_and_rejected_over_subscriptions() 
                                     BridgeDropZone::<u32, String> {
                                         key: "br-{idx}",
                                         id: ZoneId::new(200 + idx + 1),
-                                        accepts_a: move |_p: u32| {
+                                        accepts_a: move |_q: DropQuery<u32>| {
                                             bridge_ok.set(bridge_ok.get() + 1);
                                             true
                                         },
@@ -2366,7 +1940,7 @@ fn rejecting_and_accepting_zones_isolate_over_and_rejected_over_subscriptions() 
         let accepts_ok = Rc::new(Cell::new(0usize));
         let accepts_rej = Rc::new(Cell::new(0usize));
         let bridge_ok = Rc::new(Cell::new(0usize));
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             app,
             ZoneIsoProps {
                 accepts_ok: accepts_ok.clone(),
@@ -2379,33 +1953,33 @@ fn rejecting_and_accepting_zones_isolate_over_and_rejected_over_subscriptions() 
         let mut sim = drag_sim::<u32>();
         for idx in 0..20u32 {
             sim.place(
-                &dom,
+                dom.vdom(),
                 ZoneId::new(idx + 1),
                 Rect::new(f64::from(idx) * 50.0, 0.0, 40.0, 40.0),
             );
             sim.place(
-                &dom,
+                dom.vdom(),
                 ZoneId::new(100 + idx + 1),
                 Rect::new(f64::from(idx) * 50.0, 100.0, 40.0, 40.0),
             );
         }
         for idx in 0..10u32 {
             sim.place(
-                &dom,
+                dom.vdom(),
                 ZoneId::new(200 + idx + 1),
                 Rect::new(f64::from(idx) * 50.0, 200.0, 40.0, 40.0),
             );
         }
 
-        sim.pick_up(&dom, 1u32);
+        sim.pick_up(dom.vdom(), 1u32);
         flush_until_settled(&mut dom, 6);
         accepts_ok.set(0);
         accepts_rej.set(0);
         bridge_ok.set(0);
 
         for idx in 0..10u32 {
-            sim.move_to(&dom, Point::new(f64::from(idx) * 50.0 + 20.0, 120.0));
-            rerender(&mut dom);
+            sim.move_to(dom.vdom(), Point::new(f64::from(idx) * 50.0 + 20.0, 120.0));
+            dom.rerender();
         }
         assert_eq!(
             accepts_ok.get(),
@@ -2418,15 +1992,15 @@ fn rejecting_and_accepting_zones_isolate_over_and_rejected_over_subscriptions() 
             "accepting BridgeDropZones must never wake on rejected_over changes"
         );
 
-        sim.move_to(&dom, Point::new(5000.0, 5000.0));
-        rerender(&mut dom);
+        sim.move_to(dom.vdom(), Point::new(5000.0, 5000.0));
+        dom.rerender();
         accepts_ok.set(0);
         accepts_rej.set(0);
         bridge_ok.set(0);
 
         for idx in 0..10u32 {
-            sim.move_to(&dom, Point::new(f64::from(idx) * 50.0 + 20.0, 20.0));
-            rerender(&mut dom);
+            sim.move_to(dom.vdom(), Point::new(f64::from(idx) * 50.0 + 20.0, 20.0));
+            dom.rerender();
         }
         assert_eq!(
             accepts_rej.get(),
@@ -2434,7 +2008,7 @@ fn rejecting_and_accepting_zones_isolate_over_and_rejected_over_subscriptions() 
             "rejecting DropZones must never subscribe to `over` (got {} accepts calls)",
             accepts_rej.get()
         );
-        sim.cancel(&dom);
+        sim.cancel(dom.vdom());
     }
 
     {
@@ -2464,9 +2038,9 @@ fn rejecting_and_accepting_zones_isolate_over_and_rejected_over_subscriptions() 
                                     node: NodeId(idx as u64),
                                     row_height: ROW_H,
                                     label: format!("node-{idx}"),
-                                    accepts: move |(payload, _intent): (u32, DropIntent)| {
+                                    accepts: move |(query, _intent): (DropQuery<u32>, DropIntent)| {
                                         count.set(count.get() + 1);
-                                        payload != node_id
+                                        query.payload != node_id
                                     },
                                     on_drop: move |_| {},
                                     "node-{idx}"
@@ -2484,7 +2058,7 @@ fn rejecting_and_accepting_zones_isolate_over_and_rejected_over_subscriptions() 
                 .map(|_| Rc::new(Cell::new(0usize)))
                 .collect::<Vec<_>>(),
         );
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             app,
             TreeIsoProps {
                 counts: counts.clone(),
@@ -2496,23 +2070,23 @@ fn rejecting_and_accepting_zones_isolate_over_and_rejected_over_subscriptions() 
         let mut zones = Vec::with_capacity(NODES);
         for idx in 1..=NODES {
             let zid = sim.place_by_label(
-                &dom,
+                dom.vdom(),
                 &format!("node-{idx}"),
                 Rect::new(0.0, (idx - 1) as f64 * ROW_H, 200.0, ROW_H),
             );
             zones.push(zid);
         }
 
-        sim.pick_up(&dom, 1u32);
+        sim.pick_up(dom.vdom(), 1u32);
         flush_until_settled(&mut dom, 6);
         for c in counts.iter() {
             c.set(0);
         }
 
-        sim.move_to(&dom, Point::new(100.0, 20.0));
-        rerender(&mut dom);
-        sim.move_to(&dom, Point::new(5000.0, 5000.0));
-        rerender(&mut dom);
+        sim.move_to(dom.vdom(), Point::new(100.0, 20.0));
+        dom.rerender();
+        sim.move_to(dom.vdom(), Point::new(5000.0, 5000.0));
+        dom.rerender();
 
         let non_hovered_calls: usize = counts[1..].iter().map(|c| c.get()).sum();
         assert_eq!(
@@ -2520,19 +2094,22 @@ fn rejecting_and_accepting_zones_isolate_over_and_rejected_over_subscriptions() 
             "accepting TreeNodeTarget nodes 2..=40 must not run accepts when node 1 toggles rejected_over"
         );
 
-        sim.move_to(&dom, Point::new(50.0, 9.0 * ROW_H + 20.0));
+        sim.move_to(dom.vdom(), Point::new(50.0, 9.0 * ROW_H + 20.0));
         flush_until_settled(&mut dom, 6);
-        assert_eq!(sim.over(&dom), Some(zones[9]));
-        assert!(!has_pending_work(&mut dom));
+        assert_eq!(sim.over(dom.vdom()), Some(zones[9]));
+        assert!(!dom.has_pending_work());
 
         for dx in 1..=15 {
-            sim.move_to(&dom, Point::new(50.0 + f64::from(dx), 9.0 * ROW_H + 20.0));
+            sim.move_to(
+                dom.vdom(),
+                Point::new(50.0 + f64::from(dx), 9.0 * ROW_H + 20.0),
+            );
             assert!(
-                !has_pending_work(&mut dom),
+                !dom.has_pending_work(),
                 "TreeNodeTarget without indent_width must not wake on horizontal intra-band move dx={dx}"
             );
         }
-        sim.cancel(&dom);
+        sim.cancel(dom.vdom());
     }
 
     {
@@ -2555,7 +2132,7 @@ fn rejecting_and_accepting_zones_isolate_over_and_rejected_over_subscriptions() 
                         node: NodeId(1),
                         row_height: 40.0,
                         label: "rej-node".to_string(),
-                        accepts: move |(payload, _intent): (u32, DropIntent)| payload != 1,
+                        accepts: move |(query, _intent): (DropQuery<u32>, DropIntent)| query.payload != 1,
                         on_drop: move |_| {},
                         "rej-node"
                     }
@@ -2571,7 +2148,7 @@ fn rejecting_and_accepting_zones_isolate_over_and_rejected_over_subscriptions() 
                             key: "{idx}",
                             node: NodeId(idx),
                             row_height: 40.0,
-                            accepts: move |(payload, _intent): (u32, DropIntent)| payload != idx as u32,
+                            accepts: move |(query, _intent): (DropQuery<u32>, DropIntent)| query.payload != idx as u32,
                             on_drop: move |_| {},
                             "acc-{idx}"
                         }
@@ -2581,10 +2158,10 @@ fn rejecting_and_accepting_zones_isolate_over_and_rejected_over_subscriptions() 
         }
 
         let slot = Rc::new(Cell::new(None));
-        let mut dom_a = VirtualDom::new_with_props(win_a, WorldSlotProps { slot: slot.clone() });
+        let mut dom_a = TestDom::new_with_props(win_a, WorldSlotProps { slot: slot.clone() });
         dom_a.rebuild_in_place();
         let world = slot.get().expect("world published");
-        let mut dom_b = world.vdom(win_b);
+        let mut dom_b = TestDom::from(world.vdom(win_b));
         dom_b.rebuild_in_place();
 
         let key_a = dom_a.in_runtime(|| {
@@ -2606,34 +2183,23 @@ fn rejecting_and_accepting_zones_isolate_over_and_rejected_over_subscriptions() 
         });
 
         dom_a.in_runtime(|| {
-            let mut ctx = world.context();
-            ctx.start(
-                1u32,
-                None,
-                Point::new(250.0, 250.0),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::Pointer(PointerKind::Mouse),
-            );
-            world.begin_from(key_a);
+            world.start_from(key_a, DragStart::new(1u32, Point::new(250.0, 250.0)));
             world.track_global(GlobalPoint::new(250.0, 250.0));
         });
         flush_until_settled(&mut dom_a, 6);
         flush_until_settled(&mut dom_b, 6);
-        assert!(!has_pending_work(&mut dom_b));
+        assert!(!dom_b.has_pending_work());
 
         dom_a.in_runtime(|| {
             world.track_global(GlobalPoint::new(100.0, 20.0));
         });
         assert!(
-            !has_pending_work(&mut dom_b),
+            !dom_b.has_pending_work(),
             "accepting TreeNodeTargets in sibling window must not subscribe to rejected_over"
         );
         dom_a.in_runtime(|| world.cancel_drag());
     }
 }
-
-// --- 15. TreeNodeTarget spring expand avoids double re-render ------------
 
 #[test]
 fn tree_node_target_spring_expand_does_not_double_rerender_expanding_node() {
@@ -2675,7 +2241,7 @@ fn tree_node_target_spring_expand_does_not_double_rerender_expanding_node() {
                                 label: format!("row-{idx}"),
                                 expand_after,
                                 on_expand,
-                                accepts: move |(_payload, _intent): (u32, DropIntent)| {
+                                accepts: move |(_query, _intent): (DropQuery<u32>, DropIntent)| {
                                     count.set(count.get() + 1);
                                     true
                                 },
@@ -2696,7 +2262,7 @@ fn tree_node_target_spring_expand_does_not_double_rerender_expanding_node() {
             .collect::<Vec<_>>(),
     );
     let expanded = Rc::new(RefCell::new(Vec::<NodeId>::new()));
-    let mut dom = VirtualDom::new_with_props(
+    let mut dom = TestDom::new_with_props(
         app,
         ExpandProps {
             counts: counts.clone(),
@@ -2708,30 +2274,30 @@ fn tree_node_target_spring_expand_does_not_double_rerender_expanding_node() {
     let mut sim = drag_sim::<u32>();
     for idx in 0..NODES {
         sim.place_by_label(
-            &dom,
+            dom.vdom(),
             &format!("row-{idx}"),
             Rect::new(0.0, idx as f64 * ROW_H, 200.0, ROW_H),
         );
     }
 
-    sim.pick_up(&dom, 99u32);
+    sim.pick_up(dom.vdom(), 99u32);
     flush_until_settled(&mut dom, 6);
 
     for c in counts.iter() {
         c.set(0);
     }
-    sim.move_to(&dom, Point::new(100.0, 10.0 * ROW_H + 20.0));
+    sim.move_to(dom.vdom(), Point::new(100.0, 10.0 * ROW_H + 20.0));
     flush_until_settled(&mut dom, 10);
     let control_calls = counts[10].get();
 
-    sim.move_to(&dom, Point::new(5000.0, 5000.0));
+    sim.move_to(dom.vdom(), Point::new(5000.0, 5000.0));
     flush_until_settled(&mut dom, 6);
     for c in counts.iter() {
         c.set(0);
     }
     expanded.borrow_mut().clear();
 
-    sim.move_to(&dom, Point::new(100.0, 5.0 * ROW_H + 20.0));
+    sim.move_to(dom.vdom(), Point::new(100.0, 5.0 * ROW_H + 20.0));
     dom.render_immediate(&mut NoOpMutations);
     dom.process_events();
     assert_eq!(
@@ -2776,10 +2342,8 @@ fn tree_node_target_spring_expand_does_not_double_rerender_expanding_node() {
         control_calls + 1
     );
 
-    sim.cancel(&dom);
+    sim.cancel(dom.vdom());
 }
-
-// --- 16. SelectableDraggable & SelectionCount isolation / zero-clone -----
 
 #[test]
 fn selectable_draggable_and_selection_count_avoid_broadcast_rerenders_and_clones() {
@@ -2832,7 +2396,7 @@ fn selectable_draggable_and_selection_count_avoid_broadcast_rerenders_and_clones
         );
         let sel_slot = Rc::new(Cell::new(None));
 
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             app,
             SelAppProps {
                 keys: keys.clone(),
@@ -2845,11 +2409,11 @@ fn selectable_draggable_and_selection_count_avoid_broadcast_rerenders_and_clones
         let mut sel = sel_slot.get().expect("selection captured");
         dom.in_runtime(|| sel.select_only(keys[0].clone()));
         flush_until_settled(&mut dom, 6);
-        assert!(!has_pending_work(&mut dom));
+        assert!(!dom.has_pending_work());
 
         dom.in_runtime(|| sel.select_only(keys[0].clone()));
         assert!(
-            !has_pending_work(&mut dom),
+            !dom.has_pending_work(),
             "no-op select_only(k0) must not dirty any SelectableDraggable scopes"
         );
         flush_until_settled(&mut dom, 6);
@@ -2909,7 +2473,7 @@ fn selectable_draggable_and_selection_count_avoid_broadcast_rerenders_and_clones
         let comparisons = Rc::new(Cell::new(0usize));
         let dnd_slot = Rc::new(Cell::new(None));
         let show_slot = Rc::new(Cell::new(None));
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             app,
             CountProps {
                 dnd_slot: dnd_slot.clone(),
@@ -2924,14 +2488,7 @@ fn selectable_draggable_and_selection_count_avoid_broadcast_rerenders_and_clones
             .map(|id| PerfKey::new(id, clones.clone(), comparisons.clone()))
             .collect();
         dom.in_runtime(|| {
-            dnd.start(
-                batch,
-                None,
-                Point::default(),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::default(),
-            );
+            dnd.start(DragStart::new(batch, Point::default()).with_mode(DragMode::default()));
         });
         flush_until_settled(&mut dom, 6);
 
@@ -2939,7 +2496,7 @@ fn selectable_draggable_and_selection_count_avoid_broadcast_rerenders_and_clones
         dom.in_runtime(|| show.set(true));
         flush_until_settled(&mut dom, 6);
 
-        let html = dioxus_ssr::render(&dom);
+        let html = dioxus_ssr::render(dom.vdom());
         let expected_text = (DndStrings::default().selection_count)(200);
         assert!(
             html.contains(&expected_text),
@@ -2954,8 +2511,6 @@ fn selectable_draggable_and_selection_count_avoid_broadcast_rerenders_and_clones
         dom.in_runtime(|| dnd.cancel());
     }
 }
-
-// --- 17. Multi-window settle retarget skips sibling SortableItems --------
 
 #[test]
 fn multiwindow_settle_retarget_does_not_rerender_sibling_sortable_items() {
@@ -3028,7 +2583,7 @@ fn multiwindow_settle_retarget_does_not_rerender_sibling_sortable_items() {
     );
     let world_slot = Rc::new(Cell::new(None));
 
-    let mut dom_a = VirtualDom::new_with_props(
+    let mut dom_a = TestDom::new_with_props(
         win_a,
         WinAProps {
             keys: keys.clone(),
@@ -3038,7 +2593,7 @@ fn multiwindow_settle_retarget_does_not_rerender_sibling_sortable_items() {
     dom_a.rebuild_in_place();
     let world = world_slot.get().expect("world published");
 
-    let mut dom_b = world.vdom(win_b);
+    let mut dom_b = TestDom::from(world.vdom(win_b));
     dom_b.rebuild_in_place();
 
     let key_a = dom_a.in_runtime(|| {
@@ -3059,15 +2614,14 @@ fn multiwindow_settle_retarget_does_not_rerender_sibling_sortable_items() {
 
     dom_a.in_runtime(|| {
         let mut ctx = world.context();
-        ctx.start(
-            SortablePayload::new(GROUP, keys[0].clone(), 0),
-            None,
-            Point::new(50.0, 20.0),
-            Point::new(10.0, 10.0),
-            DropEffect::Move,
-            DragMode::Pointer(PointerKind::Mouse),
+        world.start_from(
+            key_a,
+            DragStart::new(
+                SortablePayload::new(GROUP, keys[0].clone(), 0),
+                Point::new(50.0, 20.0),
+            )
+            .with_grab(Point::new(10.0, 10.0)),
         );
-        world.begin_from(key_a);
         world.claim_settle(key_a);
         assert!(ctx
             .take_settling(Rect::new(10.0, 20.0, 100.0, 40.0))
@@ -3077,7 +2631,7 @@ fn multiwindow_settle_retarget_does_not_rerender_sibling_sortable_items() {
     flush_until_settled(&mut dom_a, 8);
     flush_until_settled(&mut dom_b, 8);
     assert_eq!(dom_a.in_runtime(|| world.settling_in()), Some(key_a));
-    assert!(!has_pending_work(&mut dom_b));
+    assert!(!dom_b.has_pending_work());
 
     for counter in &per_key[1..] {
         counter.set(0);
@@ -3089,7 +2643,7 @@ fn multiwindow_settle_retarget_does_not_rerender_sibling_sortable_items() {
             ctx.retarget_settle(Rect::new(10.0, 20.0 + step as f64, 100.0, 40.0));
         });
         assert!(
-            !has_pending_work(&mut dom_b),
+            !dom_b.has_pending_work(),
             "non-presenting Window B overlay woke on settle retarget step {step}"
         );
         flush_until_settled(&mut dom_a, 6);
@@ -3105,21 +2659,17 @@ fn multiwindow_settle_retarget_does_not_rerender_sibling_sortable_items() {
     assert!(dom_a.in_runtime(|| world.finish_settle_from(key_a)));
 }
 
-// --- 18. FirstMatch collision dedup, SortableProvider monitor, 0-clone ---
-
 #[test]
 fn first_match_collision_dedups_rejects_and_skips_distant_callbacks_over_200_zones() {
     {
         #[derive(Clone, Props)]
         struct GridProps {
             accepts_calls: Rc<Cell<usize>>,
-            query_calls: Rc<Cell<usize>>,
             dnd_slot: Rc<Cell<Option<DndContext<u32>>>>,
         }
         impl PartialEq for GridProps {
             fn eq(&self, other: &Self) -> bool {
                 Rc::ptr_eq(&self.accepts_calls, &other.accepts_calls)
-                    && Rc::ptr_eq(&self.query_calls, &other.query_calls)
                     && Rc::ptr_eq(&self.dnd_slot, &other.dnd_slot)
             }
         }
@@ -3143,18 +2693,13 @@ fn first_match_collision_dedups_rejects_and_skips_distant_callbacks_over_200_zon
                     for idx in 0..200u32 {
                         {
                             let accepts_calls = props.accepts_calls.clone();
-                            let query_calls = props.query_calls.clone();
                             let accept = idx % 2 == 0;
                             rsx! {
                                 DropZone::<u32> {
                                     key: "{idx}",
                                     id: ZoneId::new(idx + 1),
-                                    accepts: move |_p: u32| {
+                                    accepts: move |_q: DropQuery<u32>| {
                                         accepts_calls.set(accepts_calls.get() + 1);
-                                        accept
-                                    },
-                                    accepts_query: move |_q: DropQuery<u32>| {
-                                        query_calls.set(query_calls.get() + 1);
                                         accept
                                     },
                                     on_drop: move |_| {},
@@ -3170,13 +2715,11 @@ fn first_match_collision_dedups_rejects_and_skips_distant_callbacks_over_200_zon
         }
 
         let accepts_calls = Rc::new(Cell::new(0usize));
-        let query_calls = Rc::new(Cell::new(0usize));
         let dnd_slot = Rc::new(Cell::new(None));
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             app,
             GridProps {
                 accepts_calls: accepts_calls.clone(),
-                query_calls: query_calls.clone(),
                 dnd_slot: dnd_slot.clone(),
             },
         );
@@ -3187,7 +2730,7 @@ fn first_match_collision_dedups_rejects_and_skips_distant_callbacks_over_200_zon
             for col in 0..20usize {
                 let id = ZoneId::new((row * 20 + col + 1) as u32);
                 sim.place(
-                    &dom,
+                    dom.vdom(),
                     id,
                     Rect::new(col as f64 * 50.0, row as f64 * 50.0, 40.0, 40.0),
                 );
@@ -3196,38 +2739,32 @@ fn first_match_collision_dedups_rejects_and_skips_distant_callbacks_over_200_zon
 
         // 10x10 source rect with grab (0, 0) extends active_rect +10px right and down.
         let mut dnd = dnd_slot.get().expect("dnd captured");
-        sim.pick_up(&dom, 7u32);
+        sim.pick_up(dom.vdom(), 7u32);
         dom.in_runtime(|| {
             dnd.set_source_rect(Some(Rect::new(0.0, 0.0, 10.0, 10.0)));
         });
-        rerender(&mut dom);
+        dom.rerender();
 
         accepts_calls.set(0);
-        query_calls.set(0);
-        sim.move_to(&dom, Point::new(20.0, 20.0));
-        assert_eq!(sim.over(&dom), Some(ZoneId::new(1)));
+        sim.move_to(dom.vdom(), Point::new(20.0, 20.0));
+        assert_eq!(sim.over(dom.vdom()), Some(ZoneId::new(1)));
         assert_eq!(accepts_calls.get(), 1);
-        assert_eq!(query_calls.get(), 1);
 
         // Gap at x=97 misses PointerWithin; active_rect [97..107, 20..30] overlaps zone 3 [100..140].
         accepts_calls.set(0);
-        query_calls.set(0);
-        sim.move_to(&dom, Point::new(97.0, 20.0));
-        assert_eq!(sim.over(&dom), Some(ZoneId::new(3)));
+        sim.move_to(dom.vdom(), Point::new(97.0, 20.0));
+        assert_eq!(sim.over(dom.vdom()), Some(ZoneId::new(3)));
         assert_eq!(accepts_calls.get(), 1);
-        assert_eq!(query_calls.get(), 1);
 
         accepts_calls.set(0);
-        query_calls.set(0);
-        sim.move_to(&dom, Point::new(70.0, 20.0));
-        assert_eq!(sim.over(&dom), None);
+        sim.move_to(dom.vdom(), Point::new(70.0, 20.0));
+        assert_eq!(sim.over(dom.vdom()), None);
         assert_eq!(
             accepts_calls.get(),
             1,
             "rejecting zone must be evaluated at most once across FirstMatch strategies & rejected_under"
         );
-        assert_eq!(query_calls.get(), 0);
-        sim.cancel(&dom);
+        sim.cancel(dom.vdom());
     }
 
     {
@@ -3263,7 +2800,7 @@ fn first_match_collision_dedups_rejects_and_skips_distant_callbacks_over_200_zon
         let clones = Rc::new(Cell::new(0usize));
         let comparisons = Rc::new(Cell::new(0usize));
         let dnd_slot = Rc::new(Cell::new(None));
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             app,
             MonitorZeroProps {
                 dnd_slot: dnd_slot.clone(),
@@ -3279,14 +2816,7 @@ fn first_match_collision_dedups_rejects_and_skips_distant_callbacks_over_200_zon
             0,
         );
         dom.in_runtime(|| {
-            dnd.start(
-                payload,
-                None,
-                Point::new(0.0, 0.0),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::default(),
-            );
+            dnd.start(DragStart::new(payload, Point::new(0.0, 0.0)).with_mode(DragMode::default()));
         });
         clones.set(0);
         dom.in_runtime(|| {
@@ -3322,7 +2852,7 @@ fn first_match_collision_dedups_rejects_and_skips_distant_callbacks_over_200_zon
 
         let clones = Rc::new(Cell::new(0usize));
         let comparisons = Rc::new(Cell::new(0usize));
-        let mut dom = VirtualDom::new(app);
+        let mut dom = TestDom::new(app);
         dom.rebuild_in_place();
 
         let mut sim = drag_sim::<PerfKey>();
@@ -3330,14 +2860,14 @@ fn first_match_collision_dedups_rejects_and_skips_distant_callbacks_over_200_zon
             for col in 0..20usize {
                 let id = ZoneId::new((row * 20 + col + 1) as u32);
                 sim.place(
-                    &dom,
+                    dom.vdom(),
                     id,
                     Rect::new(col as f64 * 50.0, row as f64 * 50.0, 40.0, 40.0),
                 );
             }
         }
 
-        sim.pick_up(&dom, PerfKey::new(42, clones.clone(), comparisons));
+        sim.pick_up(dom.vdom(), PerfKey::new(42, clones.clone(), comparisons));
         flush_until_settled(&mut dom, 6);
         clones.set(0);
 
@@ -3346,11 +2876,11 @@ fn first_match_collision_dedups_rejects_and_skips_distant_callbacks_over_200_zon
             let row = (step * 3) % 10;
             let expected = ZoneId::new((row * 20 + col + 1) as u32);
             sim.move_to(
-                &dom,
+                dom.vdom(),
                 Point::new(col as f64 * 50.0 + 20.0, row as f64 * 50.0 + 20.0),
             );
-            assert_eq!(sim.over(&dom), Some(expected));
-            rerender(&mut dom);
+            assert_eq!(sim.over(dom.vdom()), Some(expected));
+            dom.rerender();
         }
 
         assert_eq!(
@@ -3359,11 +2889,9 @@ fn first_match_collision_dedups_rejects_and_skips_distant_callbacks_over_200_zon
             "30 pointer sweeps over 200 unconditional DropZones cloned payload {} times (expected 0)",
             clones.get()
         );
-        sim.cancel(&dom);
+        sim.cancel(dom.vdom());
     }
 }
-
-// --- 19. SortableList intra-slot moves do not re-render all rows ---------
 
 #[test]
 fn sortable_list_intra_slot_pointer_moves_do_not_rerender_all_rows() {
@@ -3398,7 +2926,7 @@ fn sortable_list_intra_slot_pointer_moves_do_not_rerender_all_rows() {
     }
 
     let render_calls = Rc::new(Cell::new(0usize));
-    let mut dom = VirtualDom::new_with_props(
+    let mut dom = TestDom::new_with_props(
         app,
         ListProps {
             render_calls: render_calls.clone(),
@@ -3451,11 +2979,13 @@ fn sortable_list_intra_slot_pointer_moves_do_not_rerender_all_rows() {
             modifiers: Modifiers::empty(),
             held: primary_held,
             trigger: Some(dioxus::html::input_data::MouseButton::Primary),
+            pointer_type: "mouse",
+            is_primary: true,
         },
     );
     dispatch_pointer(
         &mut dom,
-        container_id,
+        row_ids[0],
         "pointermove",
         TestPointer {
             pointer_id: 1,
@@ -3463,10 +2993,12 @@ fn sortable_list_intra_slot_pointer_moves_do_not_rerender_all_rows() {
             modifiers: Modifiers::empty(),
             held: primary_held,
             trigger: None,
+            pointer_type: "mouse",
+            is_primary: true,
         },
     );
     flush_dom(&mut dom, &mut ids);
-    let html = dioxus_ssr::render(&dom);
+    let html = dioxus_ssr::render(dom.vdom());
     assert!(
         html.contains("ghost-0"),
         "overlay ghost must be active: {html}"
@@ -3494,7 +3026,7 @@ fn sortable_list_intra_slot_pointer_moves_do_not_rerender_all_rows() {
     for y in ys {
         dispatch_pointer(
             &mut dom,
-            container_id,
+            row_ids[0],
             "pointermove",
             TestPointer {
                 pointer_id: 1,
@@ -3502,6 +3034,8 @@ fn sortable_list_intra_slot_pointer_moves_do_not_rerender_all_rows() {
                 modifiers: Modifiers::empty(),
                 held: primary_held,
                 trigger: None,
+                pointer_type: "mouse",
+                is_primary: true,
             },
         );
         dom.render_immediate(&mut NoOpMutations);
@@ -3512,5 +3046,355 @@ fn sortable_list_intra_slot_pointer_moves_do_not_rerender_all_rows() {
         0,
         "20 intra-slot pointermove events in SortableList must not re-render rows (got {} row renders)",
         render_calls.get()
+    );
+}
+
+/// A key that counts its clones (and nothing else).
+struct CloneCountedKey {
+    id: u32,
+    clones: Rc<Cell<usize>>,
+}
+
+impl CloneCountedKey {
+    fn new(id: u32, clones: Rc<Cell<usize>>) -> Self {
+        Self { id, clones }
+    }
+}
+
+impl Clone for CloneCountedKey {
+    fn clone(&self) -> Self {
+        self.clones.set(self.clones.get() + 1);
+        Self {
+            id: self.id,
+            clones: self.clones.clone(),
+        }
+    }
+}
+
+impl PartialEq for CloneCountedKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Eq for CloneCountedKey {}
+
+impl Hash for CloneCountedKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.id.hash(state);
+    }
+}
+
+#[test]
+fn drop_zone_stable_accepts_selectable_lazy_payload_refocus_guard_overlay_clones_and_modifier_neg_size(
+) {
+    let mut failures = Vec::new();
+
+    {
+        #[derive(Clone)]
+        struct CounterHandle(Rc<Cell<usize>>);
+        impl PartialEq for CounterHandle {
+            fn eq(&self, other: &Self) -> bool {
+                Rc::ptr_eq(&self.0, &other.0)
+            }
+        }
+
+        #[derive(Clone, Props)]
+        struct StableProps {
+            tick_out: Rc<Cell<Option<Signal<u32>>>>,
+            watcher_renders: CounterHandle,
+        }
+        impl PartialEq for StableProps {
+            fn eq(&self, other: &Self) -> bool {
+                Rc::ptr_eq(&self.tick_out, &other.tick_out)
+                    && self.watcher_renders == other.watcher_renders
+            }
+        }
+
+        #[component]
+        fn RecordsWatcher(renders: CounterHandle) -> Element {
+            let registry = use_zone_registry::<u32>();
+            let count = registry.records().len();
+            renders.0.set(renders.0.get() + 1);
+            rsx! { span { "{count}" } }
+        }
+
+        #[component]
+        fn HookDropZone(tick: u32) -> Element {
+            let zone = use_drop_zone_attrs(
+                DropZoneOptions::new(EventHandler::new(move |_| {}))
+                    .with_id(ZoneId::new(2))
+                    .with_accepts(Callback::new(move |q: DropQuery<u32>| q.payload > 0)),
+            );
+            rsx! {
+                div {
+                    ..zone.attrs(),
+                    "hook-tick-{tick}"
+                }
+            }
+        }
+
+        fn app(props: StableProps) -> Element {
+            let tick = use_signal(|| 0u32);
+            props.tick_out.set(Some(tick));
+            let current_tick = tick();
+            rsx! {
+                DndProvider::<u32> {
+                    DropZone::<u32> {
+                        id: ZoneId::new(1),
+                        accepts: move |q: DropQuery<u32>| q.payload > 0,
+                        on_drop: move |_| {},
+                        span { "tick-{current_tick}" }
+                    }
+                    HookDropZone { tick: current_tick }
+                    RecordsWatcher { renders: props.watcher_renders }
+                }
+            }
+        }
+
+        let tick_out = Rc::new(Cell::new(None::<Signal<u32>>));
+        let watcher_renders = CounterHandle(Rc::new(Cell::new(0usize)));
+        let mut dom = TestDom::new_with_props(
+            app,
+            StableProps {
+                tick_out: tick_out.clone(),
+                watcher_renders: watcher_renders.clone(),
+            },
+        );
+        dom.rebuild_in_place();
+        flush(&mut dom);
+
+        watcher_renders.0.set(0);
+        let mut tick = tick_out.get().expect("tick signal captured");
+        for step in 1..=8u32 {
+            dom.in_runtime(|| tick.set(step));
+            flush(&mut dom);
+        }
+
+        if watcher_renders.0.get() != 0 {
+            failures.push(format!(
+                "Subtest A (DropZone inline accepts stability): expected 0 RecordsWatcher re-renders across 8 parent ticks, got {}",
+                watcher_renders.0.get()
+            ));
+        }
+    }
+
+    {
+        #[derive(Clone, Props)]
+        struct SelAllProps {
+            clones: Rc<Cell<usize>>,
+            sel_out: Rc<Cell<Option<Selection<CloneCountedKey>>>>,
+        }
+        impl PartialEq for SelAllProps {
+            fn eq(&self, other: &Self) -> bool {
+                Rc::ptr_eq(&self.clones, &other.clones) && Rc::ptr_eq(&self.sel_out, &other.sel_out)
+            }
+        }
+
+        fn app(props: SelAllProps) -> Element {
+            let selection = use_selection::<CloneCountedKey>();
+            props.sel_out.set(Some(selection));
+            let clones = props.clones.clone();
+            let items = use_hook(move || {
+                (0..64u32)
+                    .map(|id| CloneCountedKey::new(id, clones.clone()))
+                    .collect::<Vec<_>>()
+            });
+            rsx! {
+                DndProvider::<Vec<CloneCountedKey>> {
+                    for item in items.iter() {
+                        SelectableDraggable::<CloneCountedKey> {
+                            key: "{item.id}",
+                            item: item.clone(),
+                            selection,
+                            "row-{item.id}"
+                        }
+                    }
+                }
+            }
+        }
+
+        let clones = Rc::new(Cell::new(0usize));
+        let sel_out = Rc::new(Cell::new(None::<Selection<CloneCountedKey>>));
+        let mut dom = TestDom::new_with_props(
+            app,
+            SelAllProps {
+                clones: clones.clone(),
+                sel_out: sel_out.clone(),
+            },
+        );
+        dom.rebuild_in_place();
+        flush(&mut dom);
+
+        let all: Vec<CloneCountedKey> = (0..64u32)
+            .map(|id| CloneCountedKey::new(id, clones.clone()))
+            .collect();
+        let mut sel = sel_out.get().expect("Selection captured");
+
+        clones.set(0);
+        dom.in_runtime(|| {
+            sel.select_only(all[0].clone());
+            let outcome = sel.select_range(&all, &all[63], RangeMode::Replace);
+            assert!(outcome.is_updated());
+        });
+        flush(&mut dom);
+
+        let select_all_clones = clones.get();
+        if select_all_clones > 1_500 {
+            failures.push(format!(
+                "Subtest B (SelectableDraggable Select All): expected <= 1_500 key clones for 64 selected rows, got {select_all_clones}"
+            ));
+        }
+    }
+
+    {
+        const G: SortableGroupId = SortableGroupId::new(30);
+
+        #[derive(Clone, Props)]
+        struct MountProps {
+            clones: Rc<Cell<usize>>,
+        }
+        impl PartialEq for MountProps {
+            fn eq(&self, other: &Self) -> bool {
+                Rc::ptr_eq(&self.clones, &other.clones)
+            }
+        }
+
+        fn app(props: MountProps) -> Element {
+            let clones_for_items = props.clones.clone();
+            let items = use_hook(move || {
+                (0..32u32)
+                    .map(|id| CloneCountedKey::new(id, clones_for_items.clone()))
+                    .collect::<Vec<_>>()
+            });
+            let clones_for_sel = props.clones.clone();
+            let sel_sig = use_signal(move || {
+                (0..32u32)
+                    .map(|id| CloneCountedKey::new(id, clones_for_sel.clone()))
+                    .collect::<Vec<_>>()
+            });
+            let selection = use_selection_from_signal(sel_sig);
+            rsx! {
+                SortableProvider::<CloneCountedKey> {
+                    SortableGroup::<CloneCountedKey> {
+                        id: G,
+                        selection,
+                        on_reorder: move |_| {},
+                        for (pos, item) in items.iter().enumerate() {
+                            SortableItem::<CloneCountedKey> {
+                                key: "{item.id}",
+                                id: item.clone(),
+                                position: pos,
+                                "data-test-id": "mount-item-{pos}",
+                                "item-{pos}"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let clones = Rc::new(Cell::new(0usize));
+        let mut dom = TestDom::new_with_props(
+            app,
+            MountProps {
+                clones: clones.clone(),
+            },
+        );
+        let mut ids = ElementIdTracker::default();
+        dom.rebuild(&mut ids);
+        flush_dom(&mut dom, &mut ids);
+
+        clones.set(0);
+        let reads = Rc::new(Cell::new(0usize));
+        for idx in 0..32usize {
+            let el = ids.id(&format!("mount-item-{idx}"));
+            dispatch_mounted(
+                &mut dom,
+                el,
+                TestMounted::new(
+                    Rect::new(0.0, idx as f64 * 32.0, 200.0, 32.0),
+                    reads.clone(),
+                ),
+            );
+        }
+        flush_dom(&mut dom, &mut ids);
+
+        let mount_clones = clones.get();
+        if mount_clones > 64 {
+            failures.push(format!(
+                "Subtest C (on_mounted_cb refocus guard): expected <= 64 clones when mounting 32 selected items with no pending refocus, got {mount_clones}"
+            ));
+        }
+    }
+
+    {
+        fn app() -> Element {
+            rsx! {
+                DndProvider::<CloneCountedKey> {
+                    DragSimProbe::<CloneCountedKey> {}
+                    DragOverlay::<CloneCountedKey> {
+                        settle: SettleConfig::default(),
+                        render_snapshot: move |snap: DragSnapshot<CloneCountedKey>| rsx! {
+                            span { "{snap.payload.id}" }
+                        },
+                    }
+                }
+            }
+        }
+
+        let clones = Rc::new(Cell::new(0usize));
+        let mut dom = TestDom::new(app);
+        dom.rebuild_in_place();
+        flush(&mut dom);
+
+        let mut sim = drag_sim::<CloneCountedKey>();
+        sim.pick_up(dom.vdom(), CloneCountedKey::new(7, clones.clone()));
+        flush(&mut dom);
+
+        clones.set(0);
+        for step in 1..=20usize {
+            sim.move_to(dom.vdom(), Point::new(step as f64 * 10.0, 25.0));
+            dom.rerender();
+        }
+        let move_clones = clones.get();
+        sim.cancel(dom.vdom());
+
+        if move_clones > 25 {
+            failures.push(format!(
+                "Subtest D (DragOverlay snapshot clones): expected <= 25 clones across 20 pointer moves, got {move_clones}"
+            ));
+        }
+    }
+
+    {
+        let keep_inside_ctx = ModifierCtx::new()
+            .with_container(Rect::new(0.0, 0.0, 100.0, 100.0))
+            .with_element(Rect::new(0.0, 0.0, -50.0, -50.0));
+        let clamped_inside =
+            DragModifier::KeepInside.apply(Point::new(120.0, 120.0), &keep_inside_ctx);
+        if clamped_inside != Point::new(100.0, 100.0) {
+            failures.push(format!(
+                "Subtest E (KeepInside negative element dims): expected (100.0, 100.0), got {clamped_inside:?}"
+            ));
+        }
+
+        let keep_window_ctx = ModifierCtx::new()
+            .with_viewport(Size::new(100.0, 100.0))
+            .with_element(Rect::new(0.0, 0.0, -50.0, -50.0));
+        let clamped_window =
+            DragModifier::KeepInsideWindow.apply(Point::new(120.0, 120.0), &keep_window_ctx);
+        if clamped_window != Point::new(100.0, 100.0) {
+            failures.push(format!(
+                "Subtest E (KeepInsideWindow negative element dims): expected (100.0, 100.0), got {clamped_window:?}"
+            ));
+        }
+    }
+
+    assert!(
+        failures.is_empty(),
+        "Wave 7 reactivity/perf/modifier failures ({}):\n{}",
+        failures.len(),
+        failures.join("\n")
     );
 }

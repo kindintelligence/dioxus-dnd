@@ -37,15 +37,14 @@ async function centerOf(page, selector) {
 // element make :nth-child unreliable).
 async function tsRowCenter(page, n) {
   const box = await page
-    .locator("#ts-scroll [data-dnd-motion]")
+    .locator("#ts-scroll [data-sortable-item]")
     .nth(n)
     .boundingBox();
   return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
 }
 
-// Spike pin: a synchronous ontouchmove handler calling prevent_default()
-// must cancel the native pan (dioxus-web's delegated listener on #main is
-// non-passive), while an identical lane without the handler scrolls freely.
+// dioxus-web's delegated listener on #main is non-passive, so a synchronous
+// prevent_default() in ontouchmove can cancel the native pan.
 test("ontouchmove prevent_default blocks native scroll; without it, scroll flows", async ({
   page,
 }) => {
@@ -63,7 +62,6 @@ test("ontouchmove prevent_default blocks native scroll; without it, scroll flows
   await page.waitForTimeout(200);
   expect(await scrollTop()).toBe(0);
 
-  // Control lane: prove the identical gesture scrolls without the handler.
   const free = await centerOf(page, "#tp-free");
   await swipe(page, free.x, free.y, 0, -80);
   await expect.poll(scrollTop).toBeGreaterThan(0);
@@ -116,7 +114,7 @@ test("the arming hold timer injects no visible text", async ({ page }) => {
     type: "touchStart",
     touchPoints: [{ x: row.x, y: row.y }],
   });
-  // Mid-hold the timer runs via dioxus-timers and injects no <style> or sentinel DOM.
+  // The hold timer must add no <style>: dioxus-web renders a bare one visibly.
   await page.waitForTimeout(120);
   const display = await page.evaluate(() => {
     const sheet = [...document.querySelectorAll("style")].find((s) =>

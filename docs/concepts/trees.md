@@ -13,7 +13,7 @@ Flatten your tree into display order, wrap each row in `TreeNodeTarget<T>`, and 
 inside. Use the node id as the payload so tree structure lives solely in your model:
 
 - `NodeId` is a `u64` key (`NodeId::new(u64)`, `as_u64()`); `DropIntent` (`Before`, `After`,
-  `Into`) is computed by `intent_from_offset(y, row_height)`.
+  `Into`) is computed by `dioxus_dnd::tree::intent_from_offset(y, row_height)`.
 - `TreeDropEvent<T>` delivers `payload`, `target`, `intent`, and optional `target_depth` (when
   `depth` and `indent_width` are provided) to `on_drop`. Apply drops to flat parent-linked vectors
   with `apply_tree_drop` (returns `TreeDropOutcome`).
@@ -34,13 +34,13 @@ rsx! {
                 depth, indent_width: 16.0,
                 accepts: {
                     let (target, folder) = (n.id, n.folder);
-                    move |(dragged, intent): (u64, DropIntent)| {
+                    move |(q, intent): (DropQuery<u64>, DropIntent)| {
                         if intent == DropIntent::Into && !folder { return false; }
                         let ns = nodes.read();
                         !would_create_cycle(
                             |id: NodeId| ns.iter().find(|x| x.id == id.as_u64())
                                 .and_then(|x| x.parent).map(NodeId::new),
-                            NodeId::new(dragged), NodeId::new(target),
+                            NodeId::new(q.payload), NodeId::new(target),
                         )
                     }
                 },
@@ -70,7 +70,8 @@ rsx! {
   `in-data-[intent=into]:rotate-90`.
 - **Spring-loaded folders:** Pass `expand_after: Duration::from_millis(500)` and `on_expand` to
   auto-expand collapsed folders when hovering `Into`, automatically pinging `RectRefresh`.
-- **Combined `accepts`:** Receives `(payload, intent)`. Measured pointer drags check exact band
+- **Combined `accepts`:** Receives `(DropQuery<T>, DropIntent)`: the drag's payload, source zone,
+  proposed effect, input mode, and drag id, plus the band. Measured pointer drags check exact band
   intent on hover and delivery, falling back from a rejected `Into` to the nearer accepted sibling
   (`Before`/`After`).
 - **Cycle guard:** `would_create_cycle(parent_of, dragged, target)` walks ancestry with bounded

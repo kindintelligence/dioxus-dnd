@@ -1,7 +1,6 @@
-//! Platform shims (`web` and `desktop` features): synchronous web rect/FLIP
-//! reads, cross-renderer pointer capture (`MountedData::{set,release}_pointer_capture`),
-//! viewport size lookup, and window Escape/blur cancel hooks. Feature-gated
-//! helpers are no-ops or return `None` when disabled or outside a live window.
+//! Renderer shims for `web` and `desktop`: rect reads, pointer capture, viewport size,
+//! window listeners and window identity. Without its feature or a live window, a gated
+//! shim is a no-op or `None`.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -10,50 +9,10 @@ use std::task::{Context, Poll, Waker};
 
 use dioxus::core::Task;
 use dioxus::prelude::*;
-use dioxus::signals::{BorrowError, BorrowMutError};
 
+use super::access::TryAccess;
 use super::monitor::CancelReason;
 use super::types::{PointerId, Rect, Size};
-
-/// Distinguish teardown (`Dropped`, quiet `None`) from re-entrancy
-/// (`AlreadyBorrowed*`, warn + `debug_assert!`) on `Signal`/`CopyValue` tries.
-pub(crate) trait TryAccess<T> {
-    fn while_alive(self) -> Option<T>;
-}
-
-impl<T> TryAccess<T> for Result<T, BorrowError> {
-    #[track_caller]
-    fn while_alive(self) -> Option<T> {
-        match self {
-            Ok(value) => Some(value),
-            Err(BorrowError::Dropped(_)) => None,
-            Err(err @ BorrowError::AlreadyBorrowedMut(_)) => {
-                let at = std::panic::Location::caller();
-                tracing::warn!(target: "dioxus_dnd::signal", %at, "unexpected concurrent signal read: {err}");
-                debug_assert!(false, "unexpected concurrent signal read: {err}");
-                None
-            }
-        }
-    }
-}
-
-impl<T> TryAccess<T> for Result<T, BorrowMutError> {
-    #[track_caller]
-    fn while_alive(self) -> Option<T> {
-        match self {
-            Ok(value) => Some(value),
-            Err(BorrowMutError::Dropped(_)) => None,
-            Err(
-                err @ (BorrowMutError::AlreadyBorrowed(_) | BorrowMutError::AlreadyBorrowedMut(_)),
-            ) => {
-                let at = std::panic::Location::caller();
-                tracing::warn!(target: "dioxus_dnd::signal", %at, "unexpected concurrent signal write: {err}");
-                debug_assert!(false, "unexpected concurrent signal write: {err}");
-                None
-            }
-        }
-    }
-}
 
 #[cfg(feature = "web")]
 fn element_client_rect(el: &web_sys::Element) -> Rect {
@@ -381,25 +340,41 @@ pub(crate) fn current_host_window_token() -> Option<HostWindowToken> {
     }
 }
 
-/// Listen on `window` for Escape (`User`) and blur (`PointerCancelled`) while
-/// the returned guard lives. Wasm+`web` only (`web_sys::window` panics off
-/// wasm); listeners only send on `cancel` because they run outside Dioxus.
-pub(crate) fn watch_for_cancel(cancel: UnboundedSender<CancelReason>) -> CancelWatch {
+/// What the window tells an in-flight pointer drag (wasm `web` only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(all(feature = "web", target_arch = "wasm32")),
+    expect(
+        dead_code,
+        reason = "only the wasm `web` window listeners construct these"
+    )
+)]
+pub(crate) enum WindowSignal {
+    /// End the drag: Escape (`User`) or window blur (`PointerCancelled`).
+    Cancel(CancelReason),
+    /// The page or a scroll container scrolled, so measured zone rects are stale.
+    Scrolled,
+}
+
+/// Listen on `window` for Escape, blur and any scroll while the returned
+/// guard lives. Wasm+`web` only (`web_sys::window` panics off wasm);
+/// listeners only send on `signals` because they run outside Dioxus.
+pub(crate) fn watch_window(signals: UnboundedSender<WindowSignal>) -> WindowWatch {
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
     {
-        CancelWatch {
-            _listeners: web::Listeners::add(cancel),
+        WindowWatch {
+            _listeners: web::Listeners::add(signals),
         }
     }
     #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
     {
-        let _ = cancel;
-        CancelWatch {}
+        let _ = signals;
+        WindowWatch {}
     }
 }
 
-/// The window listeners [`watch_for_cancel`] added; dropping it removes them.
-pub(crate) struct CancelWatch {
+/// The window listeners [`watch_window`] added; dropping it removes them.
+pub(crate) struct WindowWatch {
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
     _listeners: Option<web::Listeners>,
 }
@@ -410,41 +385,56 @@ mod web {
     use wasm_bindgen::closure::Closure;
     use wasm_bindgen::JsCast;
 
+    use super::WindowSignal;
     use crate::core::monitor::CancelReason;
 
     pub(super) struct Listeners {
         window: web_sys::Window,
         keydown: Closure<dyn FnMut(web_sys::KeyboardEvent)>,
         blur: Closure<dyn FnMut(web_sys::Event)>,
+        scroll: Closure<dyn FnMut(web_sys::Event)>,
     }
 
     impl Listeners {
-        pub(super) fn add(cancel: UnboundedSender<CancelReason>) -> Option<Self> {
+        pub(super) fn add(signals: UnboundedSender<WindowSignal>) -> Option<Self> {
             let window = web_sys::window()?;
-            let on_key = cancel.clone();
-            // Capture phase so drag Escape runs before enclosing dialogs.
+            let on_key = signals.clone();
             let keydown = Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(
                 move |event: web_sys::KeyboardEvent| {
                     if event.key() == "Escape" && !event.is_composing() {
                         event.prevent_default();
                         event.stop_propagation();
-                        let _ = on_key.unbounded_send(CancelReason::User);
+                        let _ = on_key.unbounded_send(WindowSignal::Cancel(CancelReason::User));
                     }
                 },
             );
+            let on_blur = signals.clone();
             let blur = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
-                let _ = cancel.unbounded_send(CancelReason::PointerCancelled);
+                let _ =
+                    on_blur.unbounded_send(WindowSignal::Cancel(CancelReason::PointerCancelled));
             });
+            let scroll = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+                let _ = signals.unbounded_send(WindowSignal::Scrolled);
+            });
+            // Capture phase so drag Escape runs before enclosing dialogs.
             let _ = window.add_event_listener_with_callback_and_bool(
                 "keydown",
                 keydown.as_ref().unchecked_ref(),
                 true,
             );
             let _ = window.add_event_listener_with_callback("blur", blur.as_ref().unchecked_ref());
+            // `scroll` does not bubble; a capture listener on `window` also
+            // hears every scroll container, not just the page.
+            let _ = window.add_event_listener_with_callback_and_bool(
+                "scroll",
+                scroll.as_ref().unchecked_ref(),
+                true,
+            );
             Some(Self {
                 window,
                 keydown,
                 blur,
+                scroll,
             })
         }
     }
@@ -459,6 +449,11 @@ mod web {
             let _ = self
                 .window
                 .remove_event_listener_with_callback("blur", self.blur.as_ref().unchecked_ref());
+            let _ = self.window.remove_event_listener_with_callback_and_bool(
+                "scroll",
+                self.scroll.as_ref().unchecked_ref(),
+                true,
+            );
         }
     }
 }
@@ -466,6 +461,7 @@ mod web {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test::harness::TestDom;
 
     #[test]
     fn logical_viewport_size_scales_and_rejects_invalid_inputs() {
@@ -488,7 +484,7 @@ mod tests {
     #[test]
     fn viewport_size_is_none_and_never_panics_outside_window_runtime() {
         assert_eq!(viewport_size(), None);
-        let mut dom = VirtualDom::new(|| {
+        let mut dom = TestDom::new(|| {
             assert_eq!(viewport_size(), None);
             rsx! {}
         });

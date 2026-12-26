@@ -32,7 +32,7 @@ pub fn ProjectFilesPage() -> Element {
                     ("indent_width", "Option<f64>", "Indentation width per level in px for data-target-depth and target_depth."),
                     ("expand_after", "Option<Duration>", "Hover duration on DropIntent::Into before firing on_expand."),
                     ("on_expand", "Option<EventHandler<NodeId>>", "Fired once per Into hover after expand_after elapses."),
-                    ("accepts", "Option<Callback<(T, DropIntent), bool>>", "Per-intent filter for cycle guards and leaf rules."),
+                    ("accepts", "Option<Callback<(DropQuery<T>, DropIntent), bool>>", "Per-intent filter for cycle guards and leaf rules."),
                     ("on_drop", "EventHandler<TreeDropEvent<T>>", "Delivers payload, target NodeId, DropIntent, and target_depth."),
                     ("as_tag", "ElementTag = Div", "Semantic HTML tag (e.g. ElementTag::Li) without wrapper divs."),
                     ("data-intent / data-rejected", "attributes", "Live hover band (\"before\" | \"into\" | \"after\") or \"true\" when cycle/leaf rules reject."),
@@ -55,9 +55,9 @@ const SNIPPET: &str = r#"DndProvider::<u64> {
             indent_width: Some(16.0),
             expand_after: Some(Duration::from_millis(500)),
             on_expand: move |id: NodeId| { collapsed.write().remove(&id.as_u64()); },
-            accepts: move |(dragged, intent): (u64, DropIntent)| {
+            accepts: move |(q, intent): (DropQuery<u64>, DropIntent)| {
                 if intent == DropIntent::Into && !n.folder { return false; }
-                !would_create_cycle(parent_of, NodeId::new(dragged), NodeId::new(n.id))
+                !would_create_cycle(parent_of, NodeId::new(q.payload), NodeId::new(n.id))
             },
             on_drop: move |ev: TreeDropEvent<u64>| {
                 apply_tree_drop(
@@ -330,7 +330,7 @@ fn FilesTreeDemo() -> Element {
                                         accepts: {
                                             let target = n.id;
                                             let folder = n.folder;
-                                            move |(dragged, intent): (u64, DropIntent)| {
+                                            move |(query, intent): (DropQuery<u64>, DropIntent)| {
                                                 if intent == DropIntent::Into && !folder {
                                                     return false;
                                                 }
@@ -342,7 +342,7 @@ fn FilesTreeDemo() -> Element {
                                                             .and_then(|x| x.parent)
                                                             .map(NodeId::new)
                                                     },
-                                                    NodeId::new(dragged),
+                                                    NodeId::new(query.payload),
                                                     NodeId::new(target),
                                                 )
                                             }

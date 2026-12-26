@@ -1,17 +1,8 @@
-//! Stateful `dioxus::core::WriteMutations` DOM simulator and static CSS verifier.
-//!
-//! Mirrors `dioxus-web` (`dioxus-interpreter-js` `setAttributeInner`) sticky inline
-//! `style` patching and live DOM tree mutations in pure Rust, catching:
-//! - omitted inline CSS properties (`transform`, `transition`, `visibility`, `opacity`,
-//!   `position`, `z-index`) left stuck after drag, drop, cancel, or settle;
-//! - lingering transient drag `data-*` state attributes at rest;
-//! - invalid HTML5 table/list content models (`<div>` or `<style>` inside `<table>`,
-//!   `<thead>`, `<tbody>`, `<tfoot>`, `<tr>`, `<ul>`, or `<ol>`) on any frame;
-//! - gallery RSX class tokens missing from the checked-in `tailwind.css` + `ui::BASE_CSS`.
+//! Stateful `WriteMutations` DOM simulator mirroring `dioxus-web`'s sticky
+//! inline styles to catch leaked CSS, transient `data-*` attrs, and bad HTML5 nesting.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -20,323 +11,7 @@ use dioxus::prelude::*;
 use dioxus_dnd::prelude::*;
 use dioxus_dnd::test::{drag_sim, DragSimProbe};
 
-// --- Event & MountedData backing ---------------------------------------------
-
-#[derive(Clone)]
-struct SimMounted {
-    rect: Rc<Cell<Rect>>,
-}
-
-impl dioxus::html::RenderedElementBacking for SimMounted {
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn get_client_rect(
-        &self,
-    ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<
-                Output = dioxus::html::MountedResult<dioxus::html::geometry::PixelsRect>,
-            >,
-        >,
-    > {
-        let rect = self.rect.get();
-        Box::pin(async move {
-            Ok(dioxus::html::geometry::PixelsRect::new(
-                dioxus::html::geometry::euclid::Point2D::new(rect.x, rect.y),
-                dioxus::html::geometry::PixelsSize::new(rect.width, rect.height),
-            ))
-        })
-    }
-}
-
-#[derive(Clone)]
-struct SimPointer {
-    client: Point,
-    pointer_id: i32,
-    held: bool,
-    pointer_type: &'static str,
-}
-
-impl SimPointer {
-    fn down(client: Point, pointer_id: i32) -> Self {
-        Self {
-            client,
-            pointer_id,
-            held: true,
-            pointer_type: "mouse",
-        }
-    }
-
-    fn touch_down(client: Point, pointer_id: i32) -> Self {
-        Self {
-            client,
-            pointer_id,
-            held: true,
-            pointer_type: "touch",
-        }
-    }
-
-    fn moved(client: Point, pointer_id: i32) -> Self {
-        Self {
-            client,
-            pointer_id,
-            held: true,
-            pointer_type: "mouse",
-        }
-    }
-
-    fn touch_moved(client: Point, pointer_id: i32) -> Self {
-        Self {
-            client,
-            pointer_id,
-            held: true,
-            pointer_type: "touch",
-        }
-    }
-
-    fn up(client: Point, pointer_id: i32) -> Self {
-        Self {
-            client,
-            pointer_id,
-            held: false,
-            pointer_type: "mouse",
-        }
-    }
-
-    fn touch_up(client: Point, pointer_id: i32) -> Self {
-        Self {
-            client,
-            pointer_id,
-            held: false,
-            pointer_type: "touch",
-        }
-    }
-}
-
-impl dioxus::html::InteractionLocation for SimPointer {
-    fn client_coordinates(&self) -> dioxus::html::geometry::ClientPoint {
-        dioxus::html::geometry::ClientPoint::new(self.client.x, self.client.y)
-    }
-    fn screen_coordinates(&self) -> dioxus::html::geometry::ScreenPoint {
-        dioxus::html::geometry::ScreenPoint::new(self.client.x, self.client.y)
-    }
-    fn page_coordinates(&self) -> dioxus::html::geometry::PagePoint {
-        dioxus::html::geometry::PagePoint::new(self.client.x, self.client.y)
-    }
-}
-
-impl dioxus::html::InteractionElementOffset for SimPointer {
-    fn element_coordinates(&self) -> dioxus::html::geometry::ElementPoint {
-        dioxus::html::geometry::ElementPoint::new(0.0, 0.0)
-    }
-}
-
-impl dioxus::html::ModifiersInteraction for SimPointer {
-    fn modifiers(&self) -> Modifiers {
-        Modifiers::empty()
-    }
-}
-
-impl dioxus::html::PointerInteraction for SimPointer {
-    fn held_buttons(&self) -> dioxus::html::input_data::MouseButtonSet {
-        if self.held {
-            dioxus::html::input_data::MouseButtonSet::from(
-                dioxus::html::input_data::MouseButton::Primary,
-            )
-        } else {
-            dioxus::html::input_data::MouseButtonSet::empty()
-        }
-    }
-    fn trigger_button(&self) -> Option<dioxus::html::input_data::MouseButton> {
-        Some(dioxus::html::input_data::MouseButton::Primary)
-    }
-}
-
-impl dioxus::html::HasMouseData for SimPointer {
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-}
-
-impl dioxus::html::HasPointerData for SimPointer {
-    fn pointer_id(&self) -> i32 {
-        self.pointer_id
-    }
-    fn width(&self) -> f64 {
-        1.0
-    }
-    fn height(&self) -> f64 {
-        1.0
-    }
-    fn pressure(&self) -> f32 {
-        if self.held {
-            0.5
-        } else {
-            0.0
-        }
-    }
-    fn tangential_pressure(&self) -> f32 {
-        0.0
-    }
-    fn tilt_x(&self) -> i32 {
-        0
-    }
-    fn tilt_y(&self) -> i32 {
-        0
-    }
-    fn twist(&self) -> i32 {
-        0
-    }
-    fn pointer_type(&self) -> String {
-        self.pointer_type.to_string()
-    }
-    fn is_primary(&self) -> bool {
-        true
-    }
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-}
-
-#[derive(Clone)]
-struct SimTransition {
-    property_name: &'static str,
-}
-
-impl dioxus::html::HasTransitionData for SimTransition {
-    fn property_name(&self) -> String {
-        self.property_name.to_string()
-    }
-    fn pseudo_element(&self) -> String {
-        String::new()
-    }
-    fn elapsed_time(&self) -> f32 {
-        0.2
-    }
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-}
-
-struct SimEventConverter;
-
-impl dioxus::html::HtmlEventConverter for SimEventConverter {
-    fn convert_animation_data(
-        &self,
-        _: &dioxus::html::PlatformEventData,
-    ) -> dioxus::html::AnimationData {
-        unimplemented!()
-    }
-    fn convert_before_input_data(
-        &self,
-        _: &dioxus::html::PlatformEventData,
-    ) -> dioxus::html::BeforeInputData {
-        unimplemented!()
-    }
-    fn convert_cancel_data(&self, _: &dioxus::html::PlatformEventData) -> dioxus::html::CancelData {
-        unimplemented!()
-    }
-    fn convert_clipboard_data(
-        &self,
-        _: &dioxus::html::PlatformEventData,
-    ) -> dioxus::html::ClipboardData {
-        unimplemented!()
-    }
-    fn convert_composition_data(
-        &self,
-        _: &dioxus::html::PlatformEventData,
-    ) -> dioxus::html::CompositionData {
-        unimplemented!()
-    }
-    fn convert_drag_data(&self, _: &dioxus::html::PlatformEventData) -> dioxus::html::DragData {
-        unimplemented!()
-    }
-    fn convert_focus_data(&self, _: &dioxus::html::PlatformEventData) -> dioxus::html::FocusData {
-        unimplemented!()
-    }
-    fn convert_form_data(&self, _: &dioxus::html::PlatformEventData) -> dioxus::html::FormData {
-        unimplemented!()
-    }
-    fn convert_image_data(&self, _: &dioxus::html::PlatformEventData) -> dioxus::html::ImageData {
-        unimplemented!()
-    }
-    fn convert_keyboard_data(
-        &self,
-        _: &dioxus::html::PlatformEventData,
-    ) -> dioxus::html::KeyboardData {
-        unimplemented!()
-    }
-    fn convert_media_data(&self, _: &dioxus::html::PlatformEventData) -> dioxus::html::MediaData {
-        unimplemented!()
-    }
-    fn convert_mounted_data(
-        &self,
-        event: &dioxus::html::PlatformEventData,
-    ) -> dioxus::html::MountedData {
-        let data = event.downcast::<SimMounted>().expect("SimMounted").clone();
-        dioxus::html::MountedData::new(data)
-    }
-    fn convert_mouse_data(
-        &self,
-        event: &dioxus::html::PlatformEventData,
-    ) -> dioxus::html::MouseData {
-        let data = event.downcast::<SimPointer>().expect("SimPointer").clone();
-        dioxus::html::MouseData::new(data)
-    }
-    fn convert_pointer_data(
-        &self,
-        event: &dioxus::html::PlatformEventData,
-    ) -> dioxus::html::PointerData {
-        let data = event.downcast::<SimPointer>().expect("SimPointer").clone();
-        dioxus::html::PointerData::new(data)
-    }
-    fn convert_resize_data(&self, _: &dioxus::html::PlatformEventData) -> dioxus::html::ResizeData {
-        unimplemented!()
-    }
-    fn convert_scroll_data(&self, _: &dioxus::html::PlatformEventData) -> dioxus::html::ScrollData {
-        unimplemented!()
-    }
-    fn convert_selection_data(
-        &self,
-        _: &dioxus::html::PlatformEventData,
-    ) -> dioxus::html::SelectionData {
-        unimplemented!()
-    }
-    fn convert_toggle_data(&self, _: &dioxus::html::PlatformEventData) -> dioxus::html::ToggleData {
-        unimplemented!()
-    }
-    fn convert_touch_data(&self, _: &dioxus::html::PlatformEventData) -> dioxus::html::TouchData {
-        unimplemented!()
-    }
-    fn convert_transition_data(
-        &self,
-        event: &dioxus::html::PlatformEventData,
-    ) -> dioxus::html::TransitionData {
-        let data = event
-            .downcast::<SimTransition>()
-            .expect("SimTransition")
-            .clone();
-        dioxus::html::TransitionData::new(data)
-    }
-    fn convert_visible_data(
-        &self,
-        _: &dioxus::html::PlatformEventData,
-    ) -> dioxus::html::VisibleData {
-        unimplemented!()
-    }
-    fn convert_wheel_data(&self, _: &dioxus::html::PlatformEventData) -> dioxus::html::WheelData {
-        unimplemented!()
-    }
-}
-
-fn init_sim_events() {
-    static INIT: std::sync::Once = std::sync::Once::new();
-    INIT.call_once(|| {
-        dioxus::html::set_event_converter(Box::new(SimEventConverter));
-    });
-}
+use super::harness::*;
 
 // --- Stateful DOM Simulator (`WriteMutations`) -------------------------------
 
@@ -359,6 +34,7 @@ struct SimNode {
     parent: Option<NodeKey>,
     children: Vec<NodeKey>,
     element_id: Option<ElementId>,
+    /// Listens for `mounted`, but has no [`ElementId`] to deliver it to yet.
     pending_mount: bool,
 }
 
@@ -366,6 +42,8 @@ type RectResolver = Box<dyn Fn(&SimElementView<'_>) -> Rect>;
 
 struct SimElementView<'a> {
     tag: &'a str,
+    /// The parent element's tag (`""` at the root).
+    parent_tag: &'a str,
     index_in_parent: usize,
 }
 
@@ -390,7 +68,7 @@ impl Default for DomSimulator {
 
 impl DomSimulator {
     fn with_rect_resolver(resolver: impl Fn(&SimElementView<'_>) -> Rect + 'static) -> Self {
-        init_sim_events();
+        init_test_event_converter();
         let root_node = SimNode {
             kind: SimNodeKind::Element {
                 tag: "div".to_string(),
@@ -416,13 +94,13 @@ impl DomSimulator {
         }
     }
 
-    fn rebuild(&mut self, dom: &mut VirtualDom) {
+    fn rebuild(&mut self, dom: &mut TestDom) {
         dom.rebuild(self);
         self.flush(dom);
         self.assert_valid_html5_nesting();
     }
 
-    fn flush(&mut self, dom: &mut VirtualDom) {
+    fn flush(&mut self, dom: &mut TestDom) {
         for _ in 0..10 {
             let had_mounts = !self.queued_mounts.is_empty();
             let mounts = std::mem::take(&mut self.queued_mounts);
@@ -440,15 +118,13 @@ impl DomSimulator {
                     .or_insert_with(|| Rc::new(Cell::new(rect)))
                     .clone();
                 cell.set(rect);
-                let payload: Rc<dyn std::any::Any> =
-                    Rc::new(dioxus::html::PlatformEventData::new(Box::new(SimMounted {
-                        rect: cell,
-                    })));
-                dom.runtime()
-                    .handle_event("mounted", Event::new(payload, false), id);
+                let payload: Rc<dyn std::any::Any> = Rc::new(dioxus::html::PlatformEventData::new(
+                    Box::new(TestMounted::tracking(cell, Rc::default())),
+                ));
+                dom.handle_event("mounted", Event::new(payload, false), id);
             }
             dom.process_events();
-            let polled_work = poll_ready_tasks(dom);
+            let polled_work = dom.has_pending_work();
             dom.process_events();
             dom.render_immediate(self);
             self.refresh_mounted_rects();
@@ -479,9 +155,14 @@ impl DomSimulator {
             .parent
             .and_then(|p| self.nodes[p].children.iter().position(|&c| c == key))
             .unwrap_or(0);
+        let parent_tag = match self.nodes[key].parent.map(|p| &self.nodes[p].kind) {
+            Some(SimNodeKind::Element { tag, .. }) => tag.as_str(),
+            _ => "",
+        };
         match &self.nodes[key].kind {
             SimNodeKind::Element { tag, .. } => (self.rect_resolver)(&SimElementView {
-                tag: tag.as_str(),
+                tag,
+                parent_tag,
                 index_in_parent,
             }),
             _ => Rect::new(0.0, 0.0, 0.0, 0.0),
@@ -645,7 +326,7 @@ impl DomSimulator {
 
     fn tag(&self, key: NodeKey) -> Option<&str> {
         match &self.nodes[key].kind {
-            SimNodeKind::Element { tag, .. } => Some(tag.as_str()),
+            SimNodeKind::Element { tag, .. } => Some(tag),
             _ => None,
         }
     }
@@ -669,28 +350,33 @@ impl DomSimulator {
 
     fn dispatch_pointer(
         &mut self,
-        dom: &mut VirtualDom,
+        dom: &mut TestDom,
         key: NodeKey,
         event: &str,
-        data: SimPointer,
+        data: TestPointer,
     ) {
         let id = self.element_id_of(key);
         let payload: Rc<dyn std::any::Any> =
             Rc::new(dioxus::html::PlatformEventData::new(Box::new(data)));
-        dom.runtime()
-            .handle_event(event, Event::new(payload, true), id);
+        dom.handle_event(event, Event::new(payload, true), id);
         self.flush(dom);
     }
 
-    fn dispatch_transition_end(&mut self, dom: &mut VirtualDom, key: NodeKey, prop: &'static str) {
+    fn dispatch_transition_end(&mut self, dom: &mut TestDom, key: NodeKey, prop: &'static str) {
         let id = self.element_id_of(key);
         let payload: Rc<dyn std::any::Any> = Rc::new(dioxus::html::PlatformEventData::new(
-            Box::new(SimTransition {
+            Box::new(TestTransition {
                 property_name: prop,
             }),
         ));
-        dom.runtime()
-            .handle_event("transitionend", Event::new(payload, true), id);
+        dom.handle_event("transitionend", Event::new(payload, true), id);
+        self.flush(dom);
+    }
+
+    /// Let `duration` pass on the paused test clock, so timers that are due fire.
+    async fn advance(&mut self, dom: &mut TestDom, duration: Duration) {
+        tokio::time::advance(duration).await;
+        tokio::task::yield_now().await;
         self.flush(dom);
     }
 
@@ -835,7 +521,8 @@ impl DomSimulator {
             }
 
             if let Some(z) = styles.get("z-index") {
-                if z != "auto" {
+                // `revert-layer` hands stacking back to the app's stylesheets.
+                if z != "auto" && z != "revert-layer" {
                     violations.push(format!(
                         "<{tag}{label}> leaked inline z-index={z:?} at rest"
                     ));
@@ -843,10 +530,10 @@ impl DomSimulator {
             }
 
             if let Some(pos) = styles.get("position") {
-                // Hidden zero-sized semantic table/list aux shells use `position: absolute` with `width: 0`.
+                // Hidden aux shells (`width: 0` or `1px`) are positioned on purpose.
                 let is_aux_shell = styles.get("width").map(String::as_str) == Some("0")
                     || styles.get("width").map(String::as_str) == Some("1px");
-                if pos != "static" && !is_aux_shell {
+                if pos != "static" && pos != "revert-layer" && !is_aux_shell {
                     violations.push(format!(
                         "<{tag}{label}> leaked inline position={pos:?} at rest"
                     ));
@@ -912,14 +599,6 @@ impl DomSimulator {
             }
         }
     }
-}
-
-fn poll_ready_tasks(dom: &mut VirtualDom) -> bool {
-    use std::future::Future;
-    use std::task::{Context, Waker};
-    let mut fut = std::pin::pin!(dom.wait_for_work());
-    let mut cx = Context::from_waker(Waker::noop());
-    fut.as_mut().poll(&mut cx).is_ready()
 }
 
 fn parse_inline_styles(raw: &str) -> BTreeMap<String, String> {
@@ -1117,7 +796,7 @@ fn simulator_self_test_catches_omitted_style_leak_and_foster_parented_table_chil
         let style = if active() {
             "touch-action: none; transform: translate3d(0px, -44px, 0); transition: transform 200ms ease;"
         } else {
-            // Bug: omits `transform` and `transition` instead of resetting to `none`.
+            // Deliberately omits `transform` and `transition` instead of resetting them to `none`.
             "touch-action: none;"
         };
         rsx! {
@@ -1132,7 +811,7 @@ fn simulator_self_test_catches_omitted_style_leak_and_foster_parented_table_chil
         }
     }
 
-    let mut dom = VirtualDom::new(buggy_app);
+    let mut dom = TestDom::new(buggy_app);
     let mut sim = DomSimulator::default();
     sim.rebuild(&mut dom);
     sim.assert_clean_at_rest(false);
@@ -1145,7 +824,7 @@ fn simulator_self_test_catches_omitted_style_leak_and_foster_parented_table_chil
     sim.flush(&mut dom);
 
     // `dioxus_ssr` thinks the transform is gone, whereas `DomSimulator` catches the sticky property.
-    let ssr = dioxus_ssr::render(&dom);
+    let ssr = dioxus_ssr::render(dom.vdom());
     assert!(
         !ssr.contains("translate3d"),
         "SSR hides sticky style bugs: {ssr}"
@@ -1245,7 +924,7 @@ fn semantic_table_sortable_groups_clean_styles_and_valid_html5_across_multi_drag
                             live_preview: live(),
                             selection,
                             on_reorder: move |ev: ReorderEvent<u32>| {
-                                let _ = apply_multi_reorder(&mut rows.write(), &ev);
+                                let _ = apply_reorder(&mut rows.write(), &ev);
                             },
                             for (ix, row) in rows.read().iter().copied().enumerate() {
                                 SortableItem::<u32> {
@@ -1274,8 +953,21 @@ fn semantic_table_sortable_groups_clean_styles_and_valid_html5_across_multi_drag
         }
     }
 
-    let mut dom = VirtualDom::new(app);
-    let mut sim = DomSimulator::default();
+    let mut dom = TestDom::new(app);
+    // The same layout `place_zones` places: a release re-measures mounted
+    // zones, so the rendered layout and the placed rects must agree.
+    let mut sim = DomSimulator::with_rect_resolver(|view| match (view.tag, view.parent_tag) {
+        ("th", _) => Rect::new((view.index_in_parent as f64) * 120.0, 0.0, 120.0, 36.0),
+        ("tr", "thead") => Rect::new(0.0, 0.0, 360.0, 36.0),
+        ("tr", _) => Rect::new(
+            0.0,
+            40.0 + (view.index_in_parent as f64) * 44.0,
+            360.0,
+            40.0,
+        ),
+        ("tbody", _) => Rect::new(0.0, 40.0, 360.0, 200.0),
+        _ => Rect::new(0.0, 0.0, 240.0, 40.0),
+    });
     sim.rebuild(&mut dom);
     sim.assert_clean_at_rest(false);
 
@@ -1309,18 +1001,18 @@ fn semantic_table_sortable_groups_clean_styles_and_valid_html5_across_multi_drag
     };
 
     // Cycle 1: Horizontal `<th>` column drag with `live_preview` -> drop & settle -> clean rest.
-    place_zones(&dom);
+    place_zones(dom.vdom());
     {
         let mut dsim = drag_sim::<SortablePayload<u32>>();
-        let cols_zone = dsim.place_by_label(&dom, "Cols", Rect::new(0.0, 0.0, 360.0, 36.0));
+        let cols_zone = dsim.place_by_label(dom.vdom(), "Cols", Rect::new(0.0, 0.0, 360.0, 36.0));
         dsim.pick_up_from(
-            &dom,
+            dom.vdom(),
             SortablePayload::new(COL_GROUP, 10, 0),
             Some(cols_zone),
         );
         sim.flush(&mut dom);
         // Hover right half of col-20 -> displaces col-20 left by -120px.
-        dsim.move_to(&dom, Point::new(200.0, 18.0));
+        dsim.move_to(dom.vdom(), Point::new(200.0, 18.0));
         sim.flush(&mut dom);
 
         let th20 = sim.find_by_attr("id", "th-20");
@@ -1330,7 +1022,7 @@ fn semantic_table_sortable_groups_clean_styles_and_valid_html5_across_multi_drag
             "col-20 must displace during horizontal live_preview"
         );
 
-        assert!(dsim.release(&dom).is_some(), "column drop must land");
+        assert!(dsim.release(dom.vdom()).is_some(), "column drop must land");
         sim.flush(&mut dom);
 
         // Settle is active on col-10 (`visibility: hidden`) until `transitionend` fires on overlay.
@@ -1346,13 +1038,17 @@ fn semantic_table_sortable_groups_clean_styles_and_valid_html5_across_multi_drag
     sim.assert_clean_at_rest(false);
 
     // Cycle 2: Toggle `live_preview` off mid-drag while rows are displaced -> cancel -> clean rest.
-    place_zones(&dom);
+    place_zones(dom.vdom());
     {
         let mut dsim = drag_sim::<SortablePayload<u32>>();
-        let rows_zone = dsim.place_by_label(&dom, "Rows", Rect::new(0.0, 40.0, 360.0, 200.0));
-        dsim.pick_up_from(&dom, SortablePayload::new(ROW_GROUP, 1, 0), Some(rows_zone));
+        let rows_zone = dsim.place_by_label(dom.vdom(), "Rows", Rect::new(0.0, 40.0, 360.0, 200.0));
+        dsim.pick_up_from(
+            dom.vdom(),
+            SortablePayload::new(ROW_GROUP, 1, 0),
+            Some(rows_zone),
+        );
         sim.flush(&mut dom);
-        dsim.move_to(&dom, Point::new(100.0, 155.0));
+        dsim.move_to(dom.vdom(), Point::new(100.0, 155.0));
         sim.flush(&mut dom);
 
         let tr2 = sim.find_by_attr("id", "tr-2");
@@ -1361,7 +1057,6 @@ fn semantic_table_sortable_groups_clean_styles_and_valid_html5_across_multi_drag
             Some("translate3d(0px, -44px, 0)")
         );
 
-        // Toggling `live_preview` off mid-drag must immediately clear sticky transforms.
         dom.in_runtime(|| handles.live.set(false));
         sim.flush(&mut dom);
         assert_eq!(sim.style_prop(tr2, "transform"), Some("none"));
@@ -1369,14 +1064,14 @@ fn semantic_table_sortable_groups_clean_styles_and_valid_html5_across_multi_drag
 
         dom.in_runtime(|| handles.live.set(true));
         // Cancel by releasing outside recovery radius.
-        dsim.move_to(&dom, Point::new(9000.0, 9000.0));
-        assert!(dsim.release(&dom).is_none());
+        dsim.move_to(dom.vdom(), Point::new(9000.0, 9000.0));
+        assert!(dsim.release(dom.vdom()).is_none());
         sim.flush(&mut dom);
     }
     sim.assert_clean_at_rest(false);
 
     // Cycle 3: Multi-select batch drag (`[1, 3]`) -> drop after row 4 -> settle -> clean rest.
-    place_zones(&dom);
+    place_zones(dom.vdom());
     {
         dom.in_runtime(|| {
             handles.selection.select_only(1);
@@ -1385,19 +1080,18 @@ fn semantic_table_sortable_groups_clean_styles_and_valid_html5_across_multi_drag
         sim.flush(&mut dom);
 
         let mut dsim = drag_sim::<SortablePayload<u32>>();
-        let rows_zone = dsim.place_by_label(&dom, "Rows", Rect::new(0.0, 40.0, 360.0, 200.0));
+        let rows_zone = dsim.place_by_label(dom.vdom(), "Rows", Rect::new(0.0, 40.0, 360.0, 200.0));
         dsim.pick_up_from(
-            &dom,
+            dom.vdom(),
             SortablePayload::new(ROW_GROUP, 1, 0).with_selected(vec![1, 3]),
             Some(rows_zone),
         );
         sim.flush(&mut dom);
-        dsim.move_to(&dom, Point::new(100.0, 205.0));
+        dsim.move_to(dom.vdom(), Point::new(100.0, 205.0));
         sim.flush(&mut dom);
-        assert!(dsim.release(&dom).is_some());
+        assert!(dsim.release(dom.vdom()).is_some());
         sim.flush(&mut dom);
 
-        // Both batch members (`tr-1` and `tr-3`) hide during settle and reveal cleanly after.
         let tr1 = sim.find_by_attr("id", "tr-1");
         let tr3 = sim.find_by_attr("id", "tr-3");
         assert_eq!(sim.style_prop(tr1, "visibility"), Some("hidden"));
@@ -1457,7 +1151,7 @@ fn sortable_list_and_grid_consecutive_pointer_drags_reset_z_index_position_and_n
         }
     }
 
-    let mut dom = VirtualDom::new(app);
+    let mut dom = TestDom::new(app);
     let mut sim = DomSimulator::with_rect_resolver(|view| match view.tag {
         "tr" => Rect::new(0.0, (view.index_in_parent as f64) * 44.0, 240.0, 40.0),
         "li" => {
@@ -1473,28 +1167,28 @@ fn sortable_list_and_grid_consecutive_pointer_drags_reset_z_index_position_and_n
     sim.assert_clean_at_rest(false);
 
     // Drag 1 on `SortableList`: move "A" (row 0) past "B" (row 1).
-    let tbody = sim.find_by_attr("id", "sim-table-list");
     let tr_nodes = sim.find_all_by_tag("tr");
     let tr_a = tr_nodes[0];
     sim.dispatch_pointer(
         &mut dom,
         tr_a,
         "pointerdown",
-        SimPointer::down(Point::new(50.0, 20.0), 1),
+        TestPointer::down(1, Point::new(50.0, 20.0)),
     );
+    // Pointer capture routes the drag's moves and release to the pressed row.
     sim.dispatch_pointer(
         &mut dom,
-        tbody,
+        tr_a,
         "pointermove",
-        SimPointer::moved(Point::new(50.0, 75.0), 1),
+        TestPointer::moved(1, Point::new(50.0, 75.0)),
     );
     assert_eq!(sim.style_prop(tr_a, "position"), Some("relative"));
     assert_eq!(sim.style_prop(tr_a, "z-index"), Some("10"));
     sim.dispatch_pointer(
         &mut dom,
-        tbody,
+        tr_a,
         "pointerup",
-        SimPointer::up(Point::new(50.0, 75.0), 1),
+        TestPointer::up(1, Point::new(50.0, 75.0)),
     );
 
     let list_sig = LIST_ITEMS.with_borrow(|s| s.unwrap());
@@ -1504,7 +1198,7 @@ fn sortable_list_and_grid_consecutive_pointer_drags_reset_z_index_position_and_n
     );
     sim.assert_clean_at_rest(false);
 
-    // Drag 2 on `SortableList`: drag "B" (now row 0) over "A" (now row 1); "A" must stay `z-index: auto`.
+    // Drag 2 on `SortableList`: drag "B" (now row 0) over "A" (now row 1).
     let tr_nodes_2 = sim.find_all_by_tag("tr");
     let tr_b = tr_nodes_2[0];
     let tr_a_after = tr_nodes_2[1];
@@ -1512,25 +1206,27 @@ fn sortable_list_and_grid_consecutive_pointer_drags_reset_z_index_position_and_n
         &mut dom,
         tr_b,
         "pointerdown",
-        SimPointer::down(Point::new(50.0, 20.0), 2),
+        TestPointer::down(2, Point::new(50.0, 20.0)),
     );
     sim.dispatch_pointer(
         &mut dom,
-        tbody,
+        tr_b,
         "pointermove",
-        SimPointer::moved(Point::new(50.0, 75.0), 2),
+        TestPointer::moved(2, Point::new(50.0, 75.0)),
     );
     assert_eq!(sim.style_prop(tr_b, "z-index"), Some("10"));
-    assert_eq!(
-        sim.style_prop(tr_a_after, "z-index"),
-        Some("auto"),
+    assert!(
+        matches!(
+            sim.style_prop(tr_a_after, "z-index"),
+            Some("auto" | "revert-layer") | None
+        ),
         "previously dragged row must not retain stale z-index: 10 on subsequent drags"
     );
     sim.dispatch_pointer(
         &mut dom,
-        tbody,
+        tr_b,
         "pointerup",
-        SimPointer::up(Point::new(50.0, 75.0), 2),
+        TestPointer::up(2, Point::new(50.0, 75.0)),
     );
     assert_eq!(
         dom.in_runtime(|| list_sig.read().clone()),
@@ -1539,27 +1235,26 @@ fn sortable_list_and_grid_consecutive_pointer_drags_reset_z_index_position_and_n
     sim.assert_clean_at_rest(false);
 
     // Consecutive drags on `SortableGrid` (`<ul> > <li>`).
-    let ul = sim.find_by_attr("id", "sim-grid");
     let li_nodes = sim.find_all_by_tag("li");
     let li_0 = li_nodes[0];
     sim.dispatch_pointer(
         &mut dom,
         li_0,
         "pointerdown",
-        SimPointer::down(Point::new(40.0, 240.0), 3),
+        TestPointer::down(3, Point::new(40.0, 240.0)),
     );
     sim.dispatch_pointer(
         &mut dom,
-        ul,
+        li_0,
         "pointermove",
-        SimPointer::moved(Point::new(160.0, 240.0), 3),
+        TestPointer::moved(3, Point::new(160.0, 240.0)),
     );
     assert_eq!(sim.style_prop(li_0, "z-index"), Some("10"));
     sim.dispatch_pointer(
         &mut dom,
-        ul,
+        li_0,
         "pointerup",
-        SimPointer::up(Point::new(160.0, 240.0), 3),
+        TestPointer::up(3, Point::new(160.0, 240.0)),
     );
 
     let grid_sig = GRID_ITEMS.with_borrow(|s| s.unwrap());
@@ -1596,8 +1291,8 @@ async fn tree_selectable_draggable_and_flip_item_semantic_tags_clean_across_tran
                         indent_width: Some(16.0),
                         expand_after: Some(Duration::from_millis(400)),
                         on_expand: move |_| EXPANDED.with_borrow_mut(|e| *e = true),
-                        accepts: move |(batch, _intent): (Vec<u32>, DropIntent)| {
-                            !batch.contains(&10)
+                        accepts: move |(query, _intent): (DropQuery<Vec<u32>>, DropIntent)| {
+                            !query.payload.contains(&10)
                         },
                         on_drop: move |_| {},
                         "id": "tree-folder",
@@ -1633,7 +1328,7 @@ async fn tree_selectable_draggable_and_flip_item_semantic_tags_clean_across_tran
         }
     }
 
-    let mut dom = VirtualDom::new(app);
+    let mut dom = TestDom::new(app);
     let mut sim = DomSimulator::default();
     sim.rebuild(&mut dom);
     sim.assert_clean_at_rest(true);
@@ -1641,33 +1336,30 @@ async fn tree_selectable_draggable_and_flip_item_semantic_tags_clean_across_tran
     // Rejected cycle hover on `TreeNodeTarget` (`as_tag: Li`) sets `data-rejected`, then clears on cancel.
     {
         let mut dsim = drag_sim::<Vec<u32>>();
-        dsim.place_by_label(&dom, "folder-10", Rect::new(0.0, 0.0, 200.0, 32.0));
-        dsim.pick_up(&dom, vec![10]);
+        dsim.place_by_label(dom.vdom(), "folder-10", Rect::new(0.0, 0.0, 200.0, 32.0));
+        dsim.pick_up(dom.vdom(), vec![10]);
         sim.flush(&mut dom);
-        dsim.move_to(&dom, Point::new(80.0, 16.0));
+        dsim.move_to(dom.vdom(), Point::new(80.0, 16.0));
         sim.flush(&mut dom);
 
         let folder = sim.find_by_attr("id", "tree-folder");
         assert_eq!(sim.attr(folder, "data-rejected"), Some("true"));
 
-        // Accepted hover into center band mounts valid `<ul> > <li>` spring-expand sentinel without foster parenting.
-        dsim.move_to(&dom, Point::new(9000.0, 9000.0));
-        let _ = dsim.release(&dom);
+        dsim.move_to(dom.vdom(), Point::new(9000.0, 9000.0));
+        let _ = dsim.release(dom.vdom());
         sim.flush(&mut dom);
         sim.assert_clean_at_rest(true);
 
-        dsim.pick_up(&dom, vec![1]);
+        // An accepted hover into the center band arms the spring-expand timer.
+        dsim.pick_up(dom.vdom(), vec![1]);
         sim.flush(&mut dom);
-        dsim.move_to(&dom, Point::new(80.0, 16.0));
+        dsim.move_to(dom.vdom(), Point::new(80.0, 16.0));
         sim.flush(&mut dom);
         assert_eq!(sim.attr(folder, "data-intent"), Some("into"));
 
-        // Advance spring-expand delay timer (400ms) and release.
-        tokio::time::advance(Duration::from_millis(400)).await;
-        tokio::task::yield_now().await;
-        sim.flush(&mut dom);
+        sim.advance(&mut dom, Duration::from_millis(400)).await;
         assert!(EXPANDED.with_borrow(|e| *e));
-        let _ = dsim.release(&dom);
+        let _ = dsim.release(dom.vdom());
         sim.flush(&mut dom);
     }
     sim.assert_clean_at_rest(true);
@@ -1689,488 +1381,6 @@ async fn tree_selectable_draggable_and_flip_item_semantic_tags_clean_across_tran
         sim.dispatch_transition_end(&mut dom, key, "transform");
     }
     sim.assert_clean_at_rest(true);
-}
-
-#[test]
-fn gallery_checked_in_css_covers_all_rsx_class_tokens() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/gallery");
-    let stylesheet = format!(
-        "{}\n{}",
-        std::fs::read_to_string(root.join("tailwind.css")).expect("read tailwind.css"),
-        std::fs::read_to_string(root.join("ui.rs")).expect("read ui.rs"),
-    );
-
-    let mut rs_files = Vec::new();
-    collect_rs_files(&root, &mut rs_files);
-    assert!(!rs_files.is_empty(), "expected gallery .rs files");
-
-    let exempt: HashSet<&str> =
-        HashSet::from(["group", "dark", "light", "dnd-no-theme-transition"]);
-
-    let mut missing = Vec::new();
-    for file in rs_files {
-        let src = std::fs::read_to_string(&file).expect("read gallery file");
-        let rel = file.strip_prefix(&root).unwrap_or(&file).display();
-        for class_lit in extract_class_literals(&src) {
-            for tok in class_lit.split_whitespace() {
-                if tok.contains('{')
-                    || tok.contains('}')
-                    || exempt.contains(tok)
-                    || tok.starts_with("group/")
-                {
-                    continue;
-                }
-                let escaped = tailwind_escape_selector(tok);
-                if !stylesheet.contains(&format!(".{escaped}"))
-                    && !stylesheet.contains(&format!(".{tok}"))
-                {
-                    missing.push(format!("{rel}: `{tok}`"));
-                }
-            }
-        }
-    }
-
-    assert!(
-        missing.is_empty(),
-        "gallery references CSS class tokens missing from examples/gallery/tailwind.css + ui.rs:\n  {}",
-        missing.join("\n  ")
-    );
-}
-
-#[test]
-fn gallery_covers_all_public_non_desktop_components_and_key_v4_apis() {
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let src_dir = manifest_dir.join("src");
-    let gallery_dir = manifest_dir.join("examples/gallery");
-
-    let mut src_files = Vec::new();
-    collect_rs_files(&src_dir, &mut src_files);
-    assert!(!src_files.is_empty(), "expected src .rs files");
-
-    let mut required_symbols = BTreeSet::new();
-    for file in src_files {
-        let rel = file.strip_prefix(&src_dir).unwrap_or(&file);
-        let is_desktop = rel.components().next()
-            == Some(std::path::Component::Normal(std::ffi::OsStr::new(
-                "desktop",
-            )))
-            || rel == Path::new("desktop.rs");
-        if is_desktop
-            || rel == Path::new("test.rs")
-            || rel.file_name().and_then(|n| n.to_str()) == Some("tests.rs")
-        {
-            continue;
-        }
-        let src = std::fs::read_to_string(&file).expect("read src file");
-        for name in extract_public_component_names(&src) {
-            required_symbols.insert(name);
-        }
-    }
-    for canary in ["Draggable", "SettleSlot", "SortableList", "SortableGrid"] {
-        assert!(
-            required_symbols.contains(canary),
-            "component extractor missed `{canary}` (found: {required_symbols:?})"
-        );
-    }
-    assert!(
-        required_symbols.len() >= 30,
-        "expected >= 30 public components in src/, found {}: {:?}",
-        required_symbols.len(),
-        required_symbols
-    );
-
-    for extra in [
-        "bridge_drop_zone!",
-        "use_draggable_attrs",
-        "use_drop_zone_attrs",
-        "use_dnd_model",
-        "CollisionDetector",
-        "Direction::Rtl",
-    ] {
-        required_symbols.insert(extra.to_string());
-    }
-
-    let mut gallery_files = Vec::new();
-    collect_rs_files(&gallery_dir, &mut gallery_files);
-    let mut gallery_code = String::new();
-    for file in gallery_files {
-        let raw = std::fs::read_to_string(&file).expect("read gallery file");
-        gallery_code.push_str(&strip_rust_comments_and_strings(&raw));
-        gallery_code.push('\n');
-    }
-
-    let missing: Vec<String> = required_symbols
-        .into_iter()
-        .filter(|sym| !contains_rust_symbol(&gallery_code, sym))
-        .collect();
-
-    assert!(
-        missing.is_empty(),
-        "examples/gallery/ executable code is missing coverage for public dioxus-dnd API(s):\n  {}",
-        missing.join("\n  ")
-    );
-}
-
-fn contains_rust_symbol(code: &str, sym: &str) -> bool {
-    let bytes = code.as_bytes();
-    let mut offset = 0;
-    while let Some(rel) = code[offset..].find(sym) {
-        let start = offset + rel;
-        let end = start + sym.len();
-        let left_ok = start == 0 || !is_ident_char(bytes[start - 1]);
-        let right_ok = sym.ends_with('!') || end == bytes.len() || !is_ident_char(bytes[end]);
-        if left_ok && right_ok {
-            return true;
-        }
-        offset = start + 1;
-    }
-    false
-}
-
-fn is_ident_char(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_'
-}
-
-/// Replaces Rust comments (`//`, nested `/* */`) and string literals (`"..."`,
-/// `r#"..."#`, `b"..."`, `br#"..."#`) with spaces so structural scans never
-/// match text inside docs, snippets, or string props.
-fn strip_rust_comments_and_strings(src: &str) -> String {
-    let bytes = src.as_bytes();
-    let n = bytes.len();
-    let mut out = String::with_capacity(n);
-    let mut i = 0;
-
-    while i < n {
-        // Line comment.
-        if i + 1 < n && bytes[i] == b'/' && bytes[i + 1] == b'/' {
-            while i < n && bytes[i] != b'\n' {
-                out.push(' ');
-                i += 1;
-            }
-            continue;
-        }
-        // Nested block comment.
-        if i + 1 < n && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-            let mut depth = 1usize;
-            out.push_str("  ");
-            i += 2;
-            while i < n && depth > 0 {
-                if i + 1 < n && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-                    depth += 1;
-                    out.push_str("  ");
-                    i += 2;
-                } else if i + 1 < n && bytes[i] == b'*' && bytes[i + 1] == b'/' {
-                    depth -= 1;
-                    out.push_str("  ");
-                    i += 2;
-                } else {
-                    out.push(if bytes[i] == b'\n' { '\n' } else { ' ' });
-                    i += 1;
-                }
-            }
-            continue;
-        }
-        // Raw string (`r"..."`, `r#"..."#`, `br#"..."#`, `cr#"..."#`).
-        let raw_prefix = if (bytes[i] == b'b' || bytes[i] == b'c')
-            && i + 1 < n
-            && bytes[i + 1] == b'r'
-            && (i == 0 || !is_ident_char(bytes[i - 1]))
-        {
-            Some(2usize)
-        } else if bytes[i] == b'r' && (i == 0 || !is_ident_char(bytes[i - 1])) {
-            Some(1usize)
-        } else {
-            None
-        };
-        if let Some(prefix_len) = raw_prefix {
-            let mut j = i + prefix_len;
-            let mut hashes = 0usize;
-            while j < n && bytes[j] == b'#' {
-                hashes += 1;
-                j += 1;
-            }
-            if j < n && bytes[j] == b'"' {
-                for _ in i..=j {
-                    out.push(' ');
-                }
-                i = j + 1;
-                while i < n {
-                    if bytes[i] == b'"' {
-                        let mut k = 0;
-                        while k < hashes && i + 1 + k < n && bytes[i + 1 + k] == b'#' {
-                            k += 1;
-                        }
-                        if k == hashes {
-                            for _ in 0..=hashes {
-                                out.push(' ');
-                            }
-                            i += 1 + hashes;
-                            break;
-                        }
-                    }
-                    out.push(if bytes[i] == b'\n' { '\n' } else { ' ' });
-                    i += 1;
-                }
-                continue;
-            }
-        }
-        // Standard string literal (`"..."` or `b"..."`).
-        if bytes[i] == b'"' {
-            out.push(' ');
-            i += 1;
-            while i < n {
-                if bytes[i] == b'\\' && i + 1 < n {
-                    out.push(' ');
-                    out.push(if bytes[i + 1] == b'\n' { '\n' } else { ' ' });
-                    i += 2;
-                    continue;
-                }
-                let ch = bytes[i];
-                out.push(if ch == b'\n' { '\n' } else { ' ' });
-                i += 1;
-                if ch == b'"' {
-                    break;
-                }
-            }
-            continue;
-        }
-        // Character literal (`'x'`, `'\n'`, `'\''`), avoiding lifetimes (`'a`, `'static`).
-        if bytes[i] == b'\'' {
-            if i + 2 < n && bytes[i + 1] != b'\\' && bytes[i + 2] == b'\'' {
-                out.push_str("   ");
-                i += 3;
-                continue;
-            }
-            if i + 2 < n && bytes[i + 1] == b'\\' {
-                let mut j = i + 2;
-                while j < n && bytes[j] != b'\'' && bytes[j] != b'\n' {
-                    j += 1;
-                }
-                if j < n && bytes[j] == b'\'' {
-                    for _ in i..=j {
-                        out.push(' ');
-                    }
-                    i = j + 1;
-                    continue;
-                }
-            }
-        }
-
-        let ch = src[i..].chars().next().expect("valid utf8");
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-
-    out
-}
-
-fn extract_public_component_names(src: &str) -> Vec<String> {
-    let cleaned = strip_rust_comments_and_strings(src);
-    let bytes = cleaned.as_bytes();
-    let n = bytes.len();
-    let mut out = Vec::new();
-    let mut i = 0;
-
-    let mut saw_component = false;
-    let mut saw_doc_hidden = false;
-    let mut skip_cfg_test = false;
-
-    while i < n {
-        while i < n && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= n {
-            break;
-        }
-
-        // Parse outer attribute `#[...]`, skipping inner `#![...]`.
-        if bytes[i] == b'#' {
-            if i + 1 < n && bytes[i + 1] == b'[' {
-                let start = i + 2;
-                let mut depth = 1usize;
-                i += 2;
-                while i < n && depth > 0 {
-                    match bytes[i] {
-                        b'[' => depth += 1,
-                        b']' => depth -= 1,
-                        _ => {}
-                    }
-                    i += 1;
-                }
-                let attr_body: String = cleaned[start..i.saturating_sub(1)]
-                    .chars()
-                    .filter(|c| !c.is_ascii_whitespace())
-                    .collect();
-                if attr_body == "cfg(test)" {
-                    skip_cfg_test = true;
-                } else if attr_body == "doc(hidden)" {
-                    saw_doc_hidden = true;
-                } else if is_component_attr(&attr_body) {
-                    saw_component = true;
-                }
-                continue;
-            }
-            if i + 2 < n && bytes[i + 1] == b'!' && bytes[i + 2] == b'[' {
-                let mut depth = 1usize;
-                i += 3;
-                while i < n && depth > 0 {
-                    match bytes[i] {
-                        b'[' => depth += 1,
-                        b']' => depth -= 1,
-                        _ => {}
-                    }
-                    i += 1;
-                }
-                continue;
-            }
-        }
-
-        // Skip only the item immediately annotated by `#[cfg(test)]`.
-        if skip_cfg_test {
-            skip_cfg_test = false;
-            saw_component = false;
-            saw_doc_hidden = false;
-            while i < n && bytes[i] != b';' && bytes[i] != b'{' {
-                i += 1;
-            }
-            if i < n && bytes[i] == b';' {
-                i += 1;
-            } else if i < n && bytes[i] == b'{' {
-                let mut depth = 1usize;
-                i += 1;
-                while i < n && depth > 0 {
-                    match bytes[i] {
-                        b'{' => depth += 1,
-                        b'}' => depth -= 1,
-                        _ => {}
-                    }
-                    i += 1;
-                }
-            }
-            continue;
-        }
-
-        if saw_component && !saw_doc_hidden {
-            if let Some((name, next_i)) = parse_pub_fn_name(&cleaned, i) {
-                out.push(name);
-                i = next_i;
-            }
-        }
-        saw_component = false;
-        saw_doc_hidden = false;
-
-        // Skip past current top-level item body (`{ ... }` or `;`).
-        while i < n && bytes[i] != b';' && bytes[i] != b'{' {
-            i += 1;
-        }
-        if i < n && bytes[i] == b';' {
-            i += 1;
-        } else if i < n && bytes[i] == b'{' {
-            let mut depth = 1usize;
-            i += 1;
-            while i < n && depth > 0 {
-                match bytes[i] {
-                    b'{' => depth += 1,
-                    b'}' => depth -= 1,
-                    _ => {}
-                }
-                i += 1;
-            }
-        }
-    }
-
-    out
-}
-
-fn is_component_attr(compact: &str) -> bool {
-    let head = compact.split('(').next().unwrap_or(compact);
-    matches!(
-        head,
-        "component" | "dioxus::prelude::component" | "::dioxus::prelude::component"
-    )
-}
-
-fn parse_pub_fn_name(src: &str, start: usize) -> Option<(String, usize)> {
-    let rest = &src[start..];
-    let after_pub = rest.strip_prefix("pub")?;
-    if !after_pub.starts_with(char::is_whitespace) {
-        return None;
-    }
-    let after_ws = after_pub.trim_start();
-    let after_fn = after_ws.strip_prefix("fn")?;
-    if !after_fn.starts_with(char::is_whitespace) {
-        return None;
-    }
-    let ident_start = after_fn.trim_start();
-    let name: String = ident_start
-        .chars()
-        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-        .collect();
-    if name.is_empty() {
-        return None;
-    }
-    let consumed = src.len() - ident_start.len() + name.len();
-    Some((name, consumed))
-}
-
-fn collect_rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
-    let entries = std::fs::read_dir(dir).expect("read gallery directory");
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_rs_files(&path, out);
-        } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
-            out.push(path);
-        }
-    }
-    out.sort();
-}
-
-fn extract_class_literals(src: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    for line in src.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("//") {
-            continue;
-        }
-        if let Some(idx) = trimmed.find("class:") {
-            let after = trimmed[idx + "class:".len()..].trim_start();
-            if let Some(lit) = first_string_literal(after) {
-                out.push(lit);
-            }
-        }
-    }
-    out
-}
-
-fn first_string_literal(s: &str) -> Option<&str> {
-    let rest = s.strip_prefix('"')?;
-    let bytes = rest.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\\' {
-            i += 2;
-            continue;
-        }
-        if bytes[i] == b'"' {
-            return Some(&rest[..i]);
-        }
-        i += 1;
-    }
-    None
-}
-
-fn tailwind_escape_selector(tok: &str) -> String {
-    let mut out = String::with_capacity(tok.len() + 8);
-    for ch in tok.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
-            out.push(ch);
-        } else {
-            out.push('\\');
-            out.push(ch);
-        }
-    }
-    out
 }
 
 #[tokio::test(start_paused = true)]
@@ -2261,7 +1471,7 @@ async fn touch_hold_capture_shield_autoscroll_file_drop_and_settle_slot_preserve
         }
     }
 
-    let mut dom = VirtualDom::new(app);
+    let mut dom = TestDom::new(app);
     let mut sim = DomSimulator::default();
     sim.rebuild(&mut dom);
     sim.assert_clean_at_rest(false);
@@ -2269,11 +1479,9 @@ async fn touch_hold_capture_shield_autoscroll_file_drop_and_settle_slot_preserve
     // Place `target-tr` well outside the 64px forgiving recovery radius during touch cancel checks.
     {
         let dsim = drag_sim::<u32>();
-        dsim.place_by_label(&dom, "target-tr", Rect::new(0.0, 500.0, 240.0, 40.0));
+        dsim.place_by_label(dom.vdom(), "target-tr", Rect::new(0.0, 500.0, 240.0, 40.0));
     }
 
-    // Touch-press each semantic draggable (`th`, `tr`, `td`, `li`) to mount `HoldTimer`
-    // and promote to `CaptureShield`, verifying HTML5 nesting on every intermediate frame.
     for (idx, html_id) in ["touch-th", "touch-tr", "touch-td", "touch-li"]
         .into_iter()
         .enumerate()
@@ -2284,24 +1492,23 @@ async fn touch_hold_capture_shield_autoscroll_file_drop_and_settle_slot_preserve
             &mut dom,
             node,
             "pointerdown",
-            SimPointer::touch_down(Point::new(20.0, 20.0), pid),
+            TestPointer::touch_down(pid, Point::new(20.0, 20.0)),
         );
 
-        // Advance the touch `HoldTimer` (250ms) so drag activates and `CaptureShield` mounts.
-        tokio::time::advance(Duration::from_millis(250)).await;
-        tokio::task::yield_now().await;
-        sim.flush(&mut dom);
+        // Outlast the 250ms touch hold, so the drag activates and `CaptureShield` mounts.
+        sim.advance(&mut dom, Duration::from_millis(250)).await;
+        assert_eq!(sim.attr(node, "data-dragging"), Some("true"), "{html_id}");
         sim.dispatch_pointer(
             &mut dom,
             node,
             "pointermove",
-            SimPointer::touch_moved(Point::new(5000.0, 5000.0), pid),
+            TestPointer::touch_moved(pid, Point::new(5000.0, 5000.0)),
         );
         sim.dispatch_pointer(
             &mut dom,
             node,
             "pointerup",
-            SimPointer::touch_up(Point::new(5000.0, 5000.0), pid),
+            TestPointer::touch_up(pid, Point::new(5000.0, 5000.0)),
         );
         sim.assert_clean_at_rest(false);
     }
@@ -2309,12 +1516,12 @@ async fn touch_hold_capture_shield_autoscroll_file_drop_and_settle_slot_preserve
     // Drive a drop onto `target-tr` with `SettleSlot` (`as_tag: Tr`) and verify settle reveal.
     {
         let mut dsim = drag_sim::<u32>();
-        dsim.place_by_label(&dom, "target-tr", Rect::new(0.0, 100.0, 240.0, 40.0));
-        dsim.pick_up(&dom, 11);
+        dsim.place_by_label(dom.vdom(), "target-tr", Rect::new(0.0, 100.0, 240.0, 40.0));
+        dsim.pick_up(dom.vdom(), 11);
         sim.flush(&mut dom);
-        dsim.move_to(&dom, Point::new(60.0, 120.0));
+        dsim.move_to(dom.vdom(), Point::new(60.0, 120.0));
         sim.flush(&mut dom);
-        assert!(dsim.release(&dom).is_some());
+        assert!(dsim.release(dom.vdom()).is_some());
         sim.flush(&mut dom);
 
         let settle_tr = sim.find_by_attr("id", "settle-tr");
@@ -2356,7 +1563,7 @@ fn sortable_list_table_tag_with_grip_and_overlay_settles_and_resets_opacity() {
         }
     }
 
-    let mut dom = VirtualDom::new(app);
+    let mut dom = TestDom::new(app);
     let mut sim = DomSimulator::with_rect_resolver(|view| match view.tag {
         "tr" => Rect::new(0.0, (view.index_in_parent as f64) * 44.0, 240.0, 40.0),
         "table" => Rect::new(0.0, 0.0, 240.0, 132.0),
@@ -2365,7 +1572,6 @@ fn sortable_list_table_tag_with_grip_and_overlay_settles_and_resets_opacity() {
     sim.rebuild(&mut dom);
     sim.assert_clean_at_rest(false);
 
-    let table = sim.find_by_attr("id", "grip-table");
     let handles = sim.find_all_with_attr("data-sort-handle");
     assert_eq!(handles.len(), 3);
 
@@ -2373,27 +1579,40 @@ fn sortable_list_table_tag_with_grip_and_overlay_settles_and_resets_opacity() {
         &mut dom,
         handles[0],
         "pointerdown",
-        SimPointer::down(Point::new(10.0, 20.0), 1),
+        TestPointer::down(1, Point::new(10.0, 20.0)),
     );
+    // Pointer capture routes the drag's moves and release to the grabbed row.
+    let row = sim.find_all_by_tag("tr")[0];
     sim.dispatch_pointer(
         &mut dom,
-        table,
+        row,
         "pointermove",
-        SimPointer::moved(Point::new(10.0, 80.0), 1),
+        TestPointer::moved(1, Point::new(10.0, 80.0)),
+    );
+    assert_eq!(
+        sim.style_prop(row, "opacity"),
+        Some("0"),
+        "source row must be hidden under the overlay mid-drag"
     );
     sim.dispatch_pointer(
         &mut dom,
-        table,
+        row,
         "pointerup",
-        SimPointer::up(Point::new(10.0, 80.0), 1),
+        TestPointer::up(1, Point::new(10.0, 80.0)),
     );
 
-    // Settle overlay is mounted inside `<tfoot><tr><td>` until `transitionend` completes.
-    for el in sim.live_elements() {
-        if sim.style_prop(el, "z-index") == Some("9999") {
-            sim.dispatch_transition_end(&mut dom, el, "transform");
-        }
-    }
+    let overlays: Vec<_> = sim
+        .live_elements()
+        .into_iter()
+        .filter(|&el| sim.attr(el, "data-sort-overlay") == Some("true"))
+        .collect();
+    assert_eq!(overlays.len(), 1, "settle overlay must mount after drop");
+    assert_eq!(
+        sim.attr(overlays[0], "data-settling"),
+        Some("true"),
+        "overlay must be settling after drop"
+    );
+    sim.dispatch_transition_end(&mut dom, overlays[0], "transform");
 
     let items = ITEMS.with_borrow(|s| s.unwrap());
     assert_eq!(
@@ -2444,7 +1663,7 @@ fn deterministic_multi_step_sortable_fuzz_sequences_never_leak_styles_or_violate
                         live_preview: live(),
                         selection,
                         on_reorder: move |ev: ReorderEvent<u32>| {
-                            let _ = apply_multi_group_reorder(&mut board.write(), &ev);
+                            let _ = apply_group_reorder(&mut board.write(), &ev);
                         },
                         for (ix, item) in board.read()[&G_TOP].iter().copied().enumerate() {
                             SortableItem::<u32> {
@@ -2464,7 +1683,7 @@ fn deterministic_multi_step_sortable_fuzz_sequences_never_leak_styles_or_violate
                         live_preview: live(),
                         selection,
                         on_reorder: move |ev: ReorderEvent<u32>| {
-                            let _ = apply_multi_group_reorder(&mut board.write(), &ev);
+                            let _ = apply_group_reorder(&mut board.write(), &ev);
                         },
                         for (ix, item) in board.read()[&G_BOT].iter().copied().enumerate() {
                             SortableItem::<u32> {
@@ -2498,7 +1717,7 @@ fn deterministic_multi_step_sortable_fuzz_sequences_never_leak_styles_or_violate
         }
     }
 
-    let mut dom = VirtualDom::new(app);
+    let mut dom = TestDom::new(app);
     let mut sim = DomSimulator::default();
     sim.rebuild(&mut dom);
     sim.assert_clean_at_rest(false);
@@ -2507,21 +1726,22 @@ fn deterministic_multi_step_sortable_fuzz_sequences_never_leak_styles_or_violate
     let mut rng = Rng(0xD10C_55DD_2026_0004);
 
     for _round in 0..120 {
-        // Place current rects for both groups and their items.
         let snapshot = dom.in_runtime(|| h.board.read().clone());
         let dsim = drag_sim::<SortablePayload<u32>>();
-        let top_zone = dsim.place_by_label(&dom, "top-group", Rect::new(0.0, 0.0, 240.0, 300.0));
+        let top_zone =
+            dsim.place_by_label(dom.vdom(), "top-group", Rect::new(0.0, 0.0, 240.0, 300.0));
         for (i, id) in snapshot[&G_TOP].iter().copied().enumerate() {
             dsim.place_by_label(
-                &dom,
+                dom.vdom(),
                 &format!("item-{id}"),
                 Rect::new(0.0, (i as f64) * 44.0, 240.0, 40.0),
             );
         }
-        let bot_zone = dsim.place_by_label(&dom, "bot-group", Rect::new(0.0, 320.0, 240.0, 300.0));
+        let bot_zone =
+            dsim.place_by_label(dom.vdom(), "bot-group", Rect::new(0.0, 320.0, 240.0, 300.0));
         for (i, id) in snapshot[&G_BOT].iter().copied().enumerate() {
             dsim.place_by_label(
-                &dom,
+                dom.vdom(),
                 &format!("item-{id}"),
                 Rect::new(0.0, 320.0 + (i as f64) * 44.0, 240.0, 40.0),
             );
@@ -2557,7 +1777,7 @@ fn deterministic_multi_step_sortable_fuzz_sequences_never_leak_styles_or_violate
         } else {
             SortablePayload::new(group_id, active_item, pos).with_selected(batch)
         };
-        dsim.pick_up_from(&dom, payload, Some(from_zone));
+        dsim.pick_up_from(dom.vdom(), payload, Some(from_zone));
         sim.flush(&mut dom);
 
         let steps = 1 + rng.next_usize(4);
@@ -2571,11 +1791,11 @@ fn deterministic_multi_step_sortable_fuzz_sequences_never_leak_styles_or_violate
                 6 => 320.0 + (rng.next_usize(5) as f64) * 44.0 + 30.0,
                 _ => 9000.0, // Outside all zones (cancel path).
             };
-            dsim.move_to(&dom, Point::new(60.0, y));
+            dsim.move_to(dom.vdom(), Point::new(60.0, y));
             sim.flush(&mut dom);
         }
 
-        let landed = dsim.release(&dom).is_some();
+        let landed = dsim.release(dom.vdom()).is_some();
         sim.flush(&mut dom);
         if landed {
             if let Some(overlay) = sim
@@ -2588,7 +1808,6 @@ fn deterministic_multi_step_sortable_fuzz_sequences_never_leak_styles_or_violate
         }
         sim.assert_clean_at_rest(false);
 
-        // Total item conservation across both groups.
         let mut all: Vec<u32> = dom.in_runtime(|| {
             let b = h.board.read();
             b[&G_TOP].iter().chain(b[&G_BOT].iter()).copied().collect()

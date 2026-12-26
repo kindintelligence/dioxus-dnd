@@ -3,8 +3,9 @@
 Move/copy/link drop vocabulary (`DropEffect`, `DropEffects`, `DropQuery`), modifier-key resolution
 (`effective_effect`), and app-model apply helpers.
 
-Concept guide: [docs/concepts/drop-effects.md](../concepts/drop-effects.md). All items here are
-re-exported in the prelude; the model helpers impose no `Clone` or `PartialEq` bounds on `T`.
+Concept guide: [docs/concepts/drop-effects.md](../concepts/drop-effects.md). All items here except
+`effective_effect` (at `dioxus_dnd::core::effective_effect`) are re-exported in the prelude; the
+model helpers impose no `Clone` or `PartialEq` bounds on `T`.
 
 ```rust,no_run
 use std::collections::HashMap;
@@ -75,7 +76,7 @@ fn FilteredZone() -> Element {
     rsx! {
         DropZone::<Card> {
             allowed_effects: DropEffects::MOVE | DropEffects::COPY,
-            accepts_query: move |q: DropQuery<Card>| {
+            accepts: move |q: DropQuery<Card>| {
                 q.source != Some(ARCHIVE) && q.mode.pointer_kind() != Some(PointerKind::Pen)
             },
             on_drop: move |_o: DropOutcome<Card>| {},
@@ -97,6 +98,7 @@ Signature: `effective_effect(base: DropEffect, modifiers: dioxus::prelude::Modif
 
 ```rust
 use dioxus::prelude::Modifiers;
+use dioxus_dnd::core::effective_effect;
 use dioxus_dnd::prelude::*;
 
 assert_eq!(effective_effect(DropEffect::Move, Modifiers::CONTROL), DropEffect::Copy);
@@ -141,7 +143,7 @@ let mut zones = HashMap::from([
 ]);
 
 let copy_drop = DropOutcome::new(Card { id: 1 }, to)
-    .with_from(Some(from))
+    .with_source(Some(from))
     .with_effect(DropEffect::Copy);
 try_apply_clone_or_move(&mut zones, copy_drop, |c| c.id, |_| Card { id: 2 }).unwrap();
 assert_eq!(zones[&from], vec![Card { id: 1 }]);
@@ -160,11 +162,11 @@ assert_eq!(dst, vec![Card { id: 10 }]);
 (prefer them when `allowed_effects` is not restricted to Move/Copy).
 
 - `Move` removes **every** item in the source matching `key` and appends `outcome.payload` to the
-  target (creating an unknown `outcome.to` entry in `zones`; same-zone `from == Some(to)` moves the
-  item to the end; `from: None` / `source: None` skips removal).
+  target (creating an unknown `outcome.to` entry in `zones`; same-zone `source == Some(to)` moves
+  the item to the end; `source: None` skips removal).
 - `Copy` leaves source untouched and appends `clone_item(outcome.payload)` (assign fresh ids here).
 - `apply_*` treats any non-`Copy` effect as a move and returns `()`.
-- `*_list_clone_or_move` ignores `outcome.from` and `outcome.to`, reading only `payload` and
+- `*_list_clone_or_move` ignores `outcome.source` and `outcome.to`, reading only `payload` and
   `effect`.
 
 ## Related references

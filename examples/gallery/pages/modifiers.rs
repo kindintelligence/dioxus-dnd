@@ -1,6 +1,8 @@
 //! Modifiers: composable DragModifier pipeline for axis locking, grid snapping, and bounds clamping.
 
 use dioxus::prelude::*;
+use dioxus_dnd::canvas::client_to_canvas;
+use dioxus_dnd::core::apply_modifiers;
 use dioxus_dnd::prelude::*;
 
 use crate::ui::*;

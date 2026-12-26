@@ -1,8 +1,8 @@
-//! Workflow builder: node-graph canvas combining CanvasDropZone, CanvasViewport,
-//! SnapGrid, smooth GPU-translated mid-drag nodes, live SVG bezier edges, and
-//! palette-to-canvas node creation.
+//! Workflow builder: a node-graph canvas with CanvasDropZone, CanvasViewport, SnapGrid,
+//! live bezier edges, and palette-to-canvas node creation.
 
 use dioxus::prelude::*;
+use dioxus_dnd::canvas::{canvas_world_position, client_to_canvas};
 use dioxus_dnd::prelude::*;
 
 use crate::ui::*;
@@ -30,7 +30,6 @@ pub fn WorkflowBuilderPage() -> Element {
                     ("CanvasKeyboardPlacement", "Center | Origin | Fixed(Point)", "Controls where keyboard drops land on the canvas."),
                     ("canvas_world_position", "fn(pointer, grab, viewport, snap, bounds)", "Drives 60fps live node positions and SVG bezier connector curves mid-drag."),
                     ("DragOverlay<T>", "component", "Renders a lifted node preview when dragging new step templates from the sidebar palette."),
-                    ("use_dnd_model", "fn(|| M) -> M", "Allocates a copyable Signal/Store model inside a process-lived DndScope and provides it in context."),
                     ("DndScope", "DndScope::new().with(|| ...)", "Explicit lifetime owner for Dioxus signals and stores shared outside a single component or window scope."),
                 ],
             }
@@ -44,9 +43,9 @@ enum WorkflowDrag {
     NewNode(NodeKind),
 }
 
-// Allocate shared model signals once at the app root inside a process-lived DndScope.
+// Allocate shared model signals once at the app root; they live as long as `App`.
 fn App() -> Element {
-    let _ = use_dnd_model(|| WorkflowState {
+    let _ = use_context_provider(|| WorkflowState {
         nodes: Signal::new(initial_nodes()),
         edges: Signal::new(initial_edges()),
         selected: Signal::new(Some(2)),
@@ -183,7 +182,6 @@ struct NodeConnections {
     outgoing: Vec<ConnectedStep>,
 }
 
-/// Copyable workflow graph state handle keeping mutations cohesive and reusable.
 #[derive(Clone, Copy, PartialEq)]
 struct WorkflowState {
     nodes: Signal<Vec<FlowNode>>,
@@ -193,11 +191,10 @@ struct WorkflowState {
     name: Signal<String>,
 }
 
-/// Provide the process-lived workflow graph model once at the gallery root so
-/// edits survive route changes and `Preview <-> Code` tab switches without
-/// allocating new `DndScope` owners on component remount.
+/// Call once at the gallery root: the model lives as long as the providing component,
+/// so edits survive route changes and Preview/Code tab switches.
 pub fn use_workflow_model() {
-    let _ = use_dnd_model(|| WorkflowState {
+    let _ = use_context_provider(|| WorkflowState {
         nodes: Signal::new(initial_nodes()),
         edges: Signal::new(initial_edges()),
         selected: Signal::new(Some(2u32)),
@@ -913,7 +910,7 @@ fn WorkflowNodeCard(
     let dnd = use_dnd::<WorkflowDrag>();
     let registry = use_zone_registry::<WorkflowDrag>();
 
-    // Subscribe to dnd.pointer() only for the single node currently being dragged.
+    // Only the dragged node reads dnd.pointer(), so pointer moves re-render just that node.
     let dragged_pos: Option<Point> = if dnd.dragging() && dnd.mode().is_pointer() {
         match dnd.payload() {
             Some(WorkflowDrag::MoveNode(id)) if id == node.id => {

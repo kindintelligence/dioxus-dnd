@@ -12,8 +12,8 @@ Live demo: [Standup](https://kindintelligence.github.io/dioxus-dnd/standup)
   in one `DndProvider<Node>` and filter variants in `DropZone::accepts`.
 - **Two independent worlds sharing one target:** Use `BridgeDropZone<A, B>`.
 - **Three or more worlds:** Generate a typed bridge with `bridge_drop_zone!`.
-- **Custom bridges** (e.g., `SettleSlot` or per-world styling): Build on `use_bridge_world::<T>` and
-  `BridgeGeometry`.
+- **Custom bridges** (e.g., `SettleSlot` or per-world styling): Build on
+  `dioxus_dnd::core::{use_bridge_world, BridgeGeometry}`.
 
 Zone ids are process-global while registries are per-type. A bridge registers one `ZoneId` into each
 world and fans a single mount and measurement into every registry via `BridgeGeometry`. Each world
@@ -27,7 +27,7 @@ Two independent providers (`DndProvider<Ticket>` and `DndProvider<Person>`) targ
 ```rust,ignore
 BridgeDropZone::<Ticket, Person> {
     label: "Standup agenda",
-    accepts_a: move |t: Ticket| !t.done,
+    accepts_a: move |q: DropQuery<Ticket>| !q.payload.done,
     on_drop_a: move |o: DropOutcome<Ticket>| discuss(o.payload),
     on_drop_b: move |o: DropOutcome<Person>| update_from(o.payload),
     "Drop a ticket or a teammate"

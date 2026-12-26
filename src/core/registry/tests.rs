@@ -11,6 +11,7 @@ use super::{
 use crate::core::collision::{CollisionStrategy, HoverRetention, ReleasePolicy};
 use crate::core::effects::{DropEffects, DropQuery};
 use crate::core::types::{Direction, DropEffect, Point, Rect, Step, ZoneId};
+use crate::test::harness::{expect_panic, TestDom};
 
 #[test]
 fn cycle_steps_and_wraps() {
@@ -61,7 +62,7 @@ fn equality_probe() -> Element {
 
 #[test]
 fn equality_covers_every_registry_storage_handle() {
-    let mut dom = VirtualDom::new(equality_probe);
+    let mut dom = TestDom::new(equality_probe);
     dom.rebuild_in_place();
 }
 
@@ -69,17 +70,12 @@ fn single_negotiation_probe() -> Element {
     let calls = Rc::new(Cell::new(0));
     let observed_calls = calls.clone();
     let mut registry = ZoneRegistry::<u8>::new();
-    let record = ZoneRecord::new(ZoneId::new(1), Callback::new(|_| {}));
-    let registration = registry.register_with_policy(
-        record,
-        ZonePolicy {
-            accepts_query: Some(Callback::new(move |_| {
-                calls.set(calls.get() + 1);
-                true
-            })),
-            ..ZonePolicy::default()
-        },
-    );
+    let mut record = ZoneRecord::new(ZoneId::new(1), Callback::new(|_| {}));
+    record.accepts = Some(Callback::new(move |_| {
+        calls.set(calls.get() + 1);
+        true
+    }));
+    let registration = registry.register(record);
     registry.set_rect_if_present(registration, Rect::new(0.0, 0.0, 20.0, 20.0));
 
     assert_eq!(
@@ -96,7 +92,7 @@ fn single_negotiation_probe() -> Element {
 
 #[test]
 fn resolution_negotiates_each_candidate_once() {
-    let mut dom = VirtualDom::new(single_negotiation_probe);
+    let mut dom = TestDom::new(single_negotiation_probe);
     dom.rebuild_in_place();
 }
 
@@ -105,12 +101,12 @@ fn reentrant_acceptance_probe() -> Element {
     let mut callback_registry = registry;
     let mut record = ZoneRecord::new(ZoneId::new(1), Callback::new(|_| {}));
     record.accepts = Some(Callback::new(move |_| {
-        callback_registry.register(ZoneRecord::new(ZoneId::new(2), Callback::new(|_| {})));
+        let _ = callback_registry.register(ZoneRecord::new(ZoneId::new(2), Callback::new(|_| {})));
         true
     }));
-    registry.register(record);
+    let _ = registry.register(record);
 
-    let acceptable = registry.acceptable_query(&DropQuery::new(7));
+    let acceptable = registry.acceptable(&DropQuery::new(7));
     assert_eq!(acceptable.len(), 1);
     assert!(
         registry.contains(ZoneId::new(2)),
@@ -121,7 +117,7 @@ fn reentrant_acceptance_probe() -> Element {
 
 #[test]
 fn acceptance_callbacks_run_without_a_registry_borrow() {
-    let mut dom = VirtualDom::new(reentrant_acceptance_probe);
+    let mut dom = TestDom::new(reentrant_acceptance_probe);
     dom.rebuild_in_place();
 }
 
@@ -138,22 +134,18 @@ fn query_policy_pipeline_probe() -> Element {
         },
     );
     registry.set_rect_if_present(closed, rect(30.0));
-    let picky = registry.register_with_policy(
-        ZoneRecord::new(ZoneId::new(3), Callback::new(|_| {})),
-        ZonePolicy {
-            accepts_query: Some(Callback::new(|query: DropQuery<u8>| query.payload > 5)),
-            ..ZonePolicy::default()
-        },
-    );
+    let mut picky = ZoneRecord::new(ZoneId::new(3), Callback::new(|_| {}));
+    picky.accepts = Some(Callback::new(|query: DropQuery<u8>| query.payload > 5));
+    let picky = registry.register(picky);
     registry.set_rect_if_present(picky, rect(60.0));
     let ids = |zones: Vec<ZoneRecord<u8>>| zones.into_iter().map(|z| z.id).collect::<Vec<_>>();
 
     assert_eq!(
-        ids(registry.acceptable_query(&DropQuery::new(1))),
+        ids(registry.acceptable(&DropQuery::new(1))),
         [ZoneId::new(1)]
     );
     assert_eq!(
-        ids(registry.acceptable_query(&DropQuery::new(9))),
+        ids(registry.acceptable(&DropQuery::new(9))),
         [ZoneId::new(1), ZoneId::new(3)]
     );
     assert_eq!(
@@ -175,50 +167,63 @@ fn query_policy_pipeline_probe() -> Element {
 
 #[test]
 fn query_lookups_share_the_policy_pipeline() {
-    let mut dom = VirtualDom::new(query_policy_pipeline_probe);
+    let mut dom = TestDom::new(query_policy_pipeline_probe);
     dom.rebuild_in_place();
 }
 
-fn structural_borrow_probe() -> Element {
-    let mut registry = ZoneRegistry::<u8>::new();
-    let record = |id: u32| ZoneRecord {
-        id: ZoneId::new(id),
-        parent: None,
-        label: None,
-        on_drop: Callback::new(|_| {}),
-        accepts: None,
-        priority: 0,
-        mounted: None,
-        rect: Some(Rect::new(0.0, 0.0, 10.0, 10.0)),
-    };
-    registry.register(record(1));
-
-    {
-        let entries = registry.entries;
-        let _guard = entries.read();
-        registry.register(record(2));
+/// Run a call that meets a held borrow: debug builds panic, release builds skip it.
+fn conflicting(call: impl FnOnce()) {
+    if cfg!(debug_assertions) {
+        let message = expect_panic(call);
+        assert!(
+            message.contains("signal already borrowed"),
+            "unexpected panic: {message}"
+        );
+    } else {
+        call();
     }
-    assert!(registry.get(ZoneId::new(2)).is_none());
-    assert!(registry
-        .current_registration(ZoneId::new(2), "test")
-        .is_none());
-
-    {
-        let entries = registry.entries;
-        let _guard = entries.read();
-        registry.unregister(ZoneId::new(1));
-    }
-    assert!(registry.get(ZoneId::new(1)).is_some());
-    assert!(registry
-        .current_registration(ZoneId::new(1), "test")
-        .is_some());
-    rsx! {}
 }
 
 #[test]
 fn structural_borrow_failures_cannot_split_registry_state() {
-    let mut dom = VirtualDom::new(structural_borrow_probe);
+    let mut dom = TestDom::new(|| rsx! {});
     dom.rebuild_in_place();
+    dom.in_scope(ScopeId::APP, || {
+        let mut registry = ZoneRegistry::<u8>::new();
+        let record = |id: u32| ZoneRecord {
+            id: ZoneId::new(id),
+            parent: None,
+            label: None,
+            on_drop: Callback::new(|_| {}),
+            accepts: None,
+            priority: 0,
+            mounted: None,
+            rect: Some(Rect::new(0.0, 0.0, 10.0, 10.0)),
+        };
+        let first = registry.register(record(1));
+
+        {
+            let entries = registry.entries;
+            let _guard = entries.read();
+            conflicting(|| {
+                let _ = registry.register(record(2));
+            });
+        }
+        assert!(registry.get(ZoneId::new(2)).is_none());
+        assert!(registry
+            .current_registration(ZoneId::new(2), "test")
+            .is_none());
+
+        {
+            let entries = registry.entries;
+            let _guard = entries.read();
+            conflicting(|| registry.unregister(first));
+        }
+        assert!(registry.get(ZoneId::new(1)).is_some());
+        assert!(registry
+            .current_registration(ZoneId::new(1), "test")
+            .is_some());
+    });
 }
 
 fn resolve_skips_unmeasured_acceptance_and_nan_probe() -> Element {
@@ -230,7 +235,7 @@ fn resolve_skips_unmeasured_acceptance_and_nan_probe() -> Element {
         calls.set(calls.get() + 1);
         true
     }));
-    registry.register(unmeasured);
+    let _ = registry.register(unmeasured);
 
     let measured = registry.register(ZoneRecord::new(ZoneId::new(2), Callback::new(|_| {})));
     registry.set_rect_if_present(measured, Rect::new(0.0, 0.0, 50.0, 50.0));
@@ -253,7 +258,7 @@ fn resolve_skips_unmeasured_acceptance_and_nan_probe() -> Element {
 
 #[test]
 fn resolve_skips_unmeasured_zones_and_rejects_nan() {
-    let mut dom = VirtualDom::new(resolve_skips_unmeasured_acceptance_and_nan_probe);
+    let mut dom = TestDom::new(resolve_skips_unmeasured_acceptance_and_nan_probe);
     dom.rebuild_in_place();
 }
 
@@ -295,7 +300,7 @@ fn rect_refresh_reentrant_probe() -> Element {
 
 #[test]
 fn rect_refresh_allows_reentrant_register_and_unregister() {
-    let mut dom = VirtualDom::new(rect_refresh_reentrant_probe);
+    let mut dom = TestDom::new(rect_refresh_reentrant_probe);
     dom.rebuild_in_place();
 }
 
@@ -374,13 +379,13 @@ fn builtin_resolve_geometry_and_sticky_filter_probe() -> Element {
 
 #[test]
 fn builtin_resolve_and_sticky_hover_filter_geometry_before_callbacks() {
-    let mut dom = VirtualDom::new(builtin_resolve_geometry_and_sticky_filter_probe);
+    let mut dom = TestDom::new(builtin_resolve_geometry_and_sticky_filter_probe);
     dom.rebuild_in_place();
 }
 
 #[test]
 fn priority_and_first_match_fallthrough_and_rejected_under() {
-    let mut dom = VirtualDom::new(|| {
+    let mut dom = TestDom::new(|| {
         let mut registry = ZoneRegistry::<u8>::new();
 
         let mut dock = ZoneRecord::new(ZoneId::new(1), Callback::new(|_| {}));
@@ -537,7 +542,7 @@ fn priority_and_first_match_fallthrough_and_rejected_under() {
 
 #[test]
 fn warn_if_unmounted_trips_once_only_when_zones_have_no_handles_or_rects() {
-    let mut dom = VirtualDom::new(|| {
+    let mut dom = TestDom::new(|| {
         let mut registry = ZoneRegistry::<u8>::new();
         registry.warn_if_unmounted(UnmountedWarnContext::DragStarted);
         assert!(!*registry.warned_unmounted.read());
@@ -548,7 +553,7 @@ fn warn_if_unmounted_trips_once_only_when_zones_have_no_handles_or_rects() {
         assert!(!*registry.warned_unmounted.read());
 
         let mut unmeasured = ZoneRegistry::<u8>::new();
-        unmeasured.register(ZoneRecord::new(ZoneId::new(2), Callback::new(|_| {})));
+        let _ = unmeasured.register(ZoneRecord::new(ZoneId::new(2), Callback::new(|_| {})));
         unmeasured.warn_if_unmounted(UnmountedWarnContext::DragStarted);
         assert!(*unmeasured.warned_unmounted.read());
         unmeasured.warn_if_unmounted(UnmountedWarnContext::DroppedWithoutTarget);
@@ -573,7 +578,7 @@ fn acceptance_cache_spills_cleanly_above_inline_threshold() {
 
 #[test]
 fn lazy_hover_skips_query_construction_for_unconditional_zones() {
-    let mut dom = VirtualDom::new(|| {
+    let mut dom = TestDom::new(|| {
         let mut registry = ZoneRegistry::<u8>::new();
         let r1 = registry.register(ZoneRecord::new(ZoneId::new(1), Callback::new(|_| {})));
         let r2 = registry.register(ZoneRecord::new(ZoneId::new(2), Callback::new(|_| {})));
@@ -607,7 +612,7 @@ fn lazy_hover_skips_query_construction_for_unconditional_zones() {
             "unconditional zones must never materialize DropQuery"
         );
 
-        registry.unregister(ZoneId::new(1));
+        registry.unregister(r1);
         assert!(!registry.contains(ZoneId::new(1)));
         assert!(registry.contains(ZoneId::new(2)));
         assert_eq!(

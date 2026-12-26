@@ -1,17 +1,20 @@
-//! Shared drag state held in a Dioxus [`struct@Store`] for per-field
-//! reactive subscriptions. Payloads stay in Rust memory (zero serialization);
-//! browser `DataTransfer` interop lives in [`crate::external`].
+//! Shared drag state in a Dioxus [`struct@Store`], so readers subscribe per field.
+//! Payloads stay in Rust memory; browser `DataTransfer` interop lives in [`crate::external`].
 
 use std::fmt;
 
 use dioxus::prelude::*;
 
+use futures_util::future::AbortHandle;
+
+use super::access::TryAccess;
 use super::monitor::{CancelReason, DndEvent, DndMonitor, DragSnapshot, DropReceipt};
 use super::session::{SourceCompletion, StartPrep};
 use super::types::{
     DragGeneration, DragId, DragMode, DragSessionId, DropEffect, Point, PointerKind, Rect,
     SettleGeneration, ZoneId,
 };
+use super::world::WindowKey;
 
 // Max CSS px jump to exact (0, 0) accepted as real motion; larger jumps to the
 // origin are treated as synthetic webview artifacts.
@@ -20,7 +23,7 @@ const SYNTHETIC_ORIGIN_JUMP: f64 = 256.0;
 /// Reactive state of an in-flight drag, backed by per-field [`macro@Store`] lenses.
 #[derive(Store, Debug, Clone, PartialEq)]
 #[non_exhaustive]
-pub struct DragState<T: 'static> {
+pub(crate) struct DragState<T: 'static> {
     /// The payload currently being dragged, if any.
     pub payload: Option<T>,
     /// Zone the drag started from.
@@ -44,6 +47,8 @@ pub struct DragState<T: 'static> {
     /// Destination rect of an active drop-settle glide. While `Some`,
     /// `dragging()` is false but `payload` stays readable.
     pub settle: Option<Rect>,
+    /// Lifecycle phase; only `DndContext` transitions move it.
+    phase: PhaseState,
 }
 
 /// Input for starting a drag with an explicit identity; construct via
@@ -131,6 +136,7 @@ impl<T> Default for DragState<T> {
             source_rect: None,
             refocus: None,
             settle: None,
+            phase: PhaseState::Idle,
         }
     }
 }
@@ -144,17 +150,15 @@ pub(crate) enum DragPhase {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ActiveDragIdentity {
-    Unassigned,
+pub(crate) enum ActiveDragIdentity {
     Generated(DragId),
     Explicit(DragId),
 }
 
 impl ActiveDragIdentity {
-    const fn id(self) -> Option<DragId> {
+    const fn id(self) -> DragId {
         match self {
-            Self::Unassigned => None,
-            Self::Generated(id) | Self::Explicit(id) => Some(id),
+            Self::Generated(id) | Self::Explicit(id) => id,
         }
     }
 
@@ -167,13 +171,14 @@ impl ActiveDragIdentity {
 /// or replacement across async boundaries and reentrant user callbacks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DragToken {
-    id: Option<DragId>,
+    id: DragId,
     session: Option<DragSessionId>,
     generation: DragGeneration,
 }
 
+/// The drag phase plus the identity tokens minted for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum DragRuntimeState {
+pub(crate) enum PhaseState {
     #[default]
     Idle,
     Dragging {
@@ -183,12 +188,13 @@ enum DragRuntimeState {
     },
     Settling {
         generation: SettleGeneration,
-        drag_generation: Option<DragGeneration>,
+        /// The drag whose drop is settling.
+        drag_generation: DragGeneration,
     },
 }
 
-impl DragRuntimeState {
-    const fn phase(self) -> DragPhase {
+impl PhaseState {
+    pub(crate) const fn phase(self) -> DragPhase {
         match self {
             Self::Idle => DragPhase::Idle,
             Self::Dragging { .. } => DragPhase::Dragging,
@@ -198,7 +204,7 @@ impl DragRuntimeState {
 
     const fn drag_id(self) -> Option<DragId> {
         match self {
-            Self::Dragging { identity, .. } => identity.id(),
+            Self::Dragging { identity, .. } => Some(identity.id()),
             Self::Idle | Self::Settling { .. } => None,
         }
     }
@@ -217,7 +223,7 @@ impl DragRuntimeState {
         }
     }
 
-    const fn drag_generation(self) -> Option<DragGeneration> {
+    pub(crate) const fn drag_generation(self) -> Option<DragGeneration> {
         match self {
             Self::Dragging { generation, .. } => Some(generation),
             Self::Idle | Self::Settling { .. } => None,
@@ -239,12 +245,12 @@ impl DragRuntimeState {
         }
     }
 
-    const fn active_or_settle_drag_generation(self) -> Option<DragGeneration> {
+    pub(crate) const fn active_or_settle_drag_generation(self) -> Option<DragGeneration> {
         match self {
             Self::Dragging { generation, .. } => Some(generation),
             Self::Settling {
                 drag_generation, ..
-            } => drag_generation,
+            } => Some(drag_generation),
             Self::Idle => None,
         }
     }
@@ -257,21 +263,24 @@ impl DragRuntimeState {
     }
 }
 
+/// A release waiting on rect reads before it lands.
+#[derive(Clone)]
+pub(crate) struct PendingRelease {
+    pub(crate) token: DragToken,
+    pub(crate) session: Option<DragSessionId>,
+    pub(crate) window: Option<WindowKey>,
+    pub(crate) reads: AbortHandle,
+}
+
+/// Per-handle sidecar state; the phase lives in [`DragState`].
 pub(super) struct DragRuntime<T: 'static> {
-    state: Signal<DragRuntimeState>,
+    /// Inert once the drag it belongs to is over.
+    pending_release: CopyValue<Option<PendingRelease>>,
     proposed_effect: Signal<DropEffect>,
     rejected_over: Signal<Vec<ZoneId>>,
     pub(super) completion: CopyValue<Option<SourceCompletion>>,
     settle_snapshot: CopyValue<Option<DragSnapshot<T>>>,
     monitor: DndMonitor<T>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PhaseAuthority {
-    /// Caller owns the store (`from_parts`) and may mutate it directly.
-    State,
-    /// Provider/world owns all transitions; private phase is authoritative.
-    Runtime,
 }
 
 impl<T> Copy for DragRuntime<T> {}
@@ -282,7 +291,7 @@ impl<T> Clone for DragRuntime<T> {
 }
 impl<T> PartialEq for DragRuntime<T> {
     fn eq(&self, other: &Self) -> bool {
-        self.state == other.state
+        self.pending_release == other.pending_release
             && self.proposed_effect == other.proposed_effect
             && self.rejected_over == other.rejected_over
             && self.completion == other.completion
@@ -292,10 +301,10 @@ impl<T> PartialEq for DragRuntime<T> {
 }
 
 impl<T: Clone + 'static> DragRuntime<T> {
-    fn new() -> Self {
+    fn new(initial_effect: DropEffect) -> Self {
         Self {
-            state: Signal::new(DragRuntimeState::Idle),
-            proposed_effect: Signal::new(DropEffect::default()),
+            pending_release: CopyValue::new(None),
+            proposed_effect: Signal::new(initial_effect),
             rejected_over: Signal::new(Vec::new()),
             completion: CopyValue::new(None),
             settle_snapshot: CopyValue::new(None),
@@ -312,10 +321,9 @@ pub struct DndContext<T: Clone + 'static> {
     /// [`crate::a11y::LiveRegion`].
     announcement: Signal<String>,
     pub(super) runtime: DragRuntime<T>,
-    phase_authority: PhaseAuthority,
 }
 
-// Manual impls avoid derive adding `T: Copy` / `T: PartialEq` bounds.
+// By hand: derives would add `T: Copy` and `T: PartialEq` bounds.
 impl<T: Clone + 'static> Copy for DndContext<T> {}
 impl<T: Clone + 'static> Clone for DndContext<T> {
     fn clone(&self) -> Self {
@@ -339,75 +347,20 @@ impl<T: Clone + 'static> fmt::Debug for DndContext<T> {
 }
 
 impl<T: Clone + 'static> DndContext<T> {
-    /// Wrap existing state. Prefer [`crate::core::hooks::use_dnd_provider`].
-    #[must_use]
-    pub fn from_parts(state: Store<DragState<T>>, announcement: Signal<String>) -> Self {
-        Self::from_parts_with_authority(state, announcement, PhaseAuthority::State)
-    }
-
-    /// Provider/world-owned context where private runtime phase is authoritative.
-    pub(crate) fn managed(state: Store<DragState<T>>, announcement: Signal<String>) -> Self {
-        Self::from_parts_with_authority(state, announcement, PhaseAuthority::Runtime)
-    }
-
-    fn from_parts_with_authority(
-        state: Store<DragState<T>>,
-        announcement: Signal<String>,
-        phase_authority: PhaseAuthority,
-    ) -> Self {
-        let (initial, initial_effect) = if state.settle().peek().is_some() {
-            (
-                DragRuntimeState::Settling {
-                    generation: SettleGeneration::next(),
-                    drag_generation: None,
-                },
-                DropEffect::default(),
-            )
-        } else if state.payload().peek().is_some() {
-            (
-                DragRuntimeState::Dragging {
-                    identity: ActiveDragIdentity::Unassigned,
-                    session: None,
-                    generation: DragGeneration::next(),
-                },
-                *state.effect().peek(),
-            )
-        } else {
-            (DragRuntimeState::Idle, DropEffect::default())
-        };
-        let mut runtime = DragRuntime::new();
-        runtime.state.set(initial);
-        runtime.proposed_effect.set(initial_effect);
+    pub(crate) fn from_parts(state: Store<DragState<T>>, announcement: Signal<String>) -> Self {
         Self {
             state,
             announcement,
-            runtime,
-            phase_authority,
+            runtime: DragRuntime::new(DropEffect::default()),
         }
     }
 
     /// Begin a drag. Notifies all fields (state transition).
-    pub fn start(
-        &mut self,
-        payload: T,
-        source: Option<ZoneId>,
-        pointer: Point,
-        grab: Point,
-        effect: DropEffect,
-        mode: DragMode,
-    ) {
+    pub fn start(&mut self, start: DragStart<T>) {
         if self.prepare_start() == StartPrep::Preempted {
             return;
         }
-        self.start_with_metadata(
-            DragIdentity::Generated,
-            None,
-            DragStart::new(payload, pointer)
-                .with_source(source)
-                .with_grab(grab)
-                .with_effect(effect)
-                .with_mode(mode),
-        );
+        self.start_with_metadata(DragIdentity::Generated, None, start);
     }
 
     /// Begin a drag with a stable source identity.
@@ -428,15 +381,8 @@ impl<T: Clone + 'static> DndContext<T> {
             DragIdentity::Generated => ActiveDragIdentity::Generated(DragId::auto()),
             DragIdentity::Explicit(id) => ActiveDragIdentity::Explicit(id),
         };
-        let generation = DragGeneration::next();
         self.clear_settle_snapshot();
-        self.runtime.state.set(DragRuntimeState::Dragging {
-            identity,
-            session,
-            generation,
-        });
-        self.write_proposed_effect(start.effect);
-        self.clear_rejected_over();
+        self.reset_drag_sidecars(start.effect);
         self.state.set(DragState {
             payload: Some(start.payload),
             source: start.source,
@@ -448,6 +394,11 @@ impl<T: Clone + 'static> DndContext<T> {
             source_rect: start.source_rect,
             refocus: None,
             settle: None,
+            phase: PhaseState::Dragging {
+                identity,
+                session,
+                generation: DragGeneration::next(),
+            },
         });
         self.runtime
             .monitor
@@ -459,8 +410,7 @@ impl<T: Clone + 'static> DndContext<T> {
         self.state.mode().set(DragMode::Pointer(kind));
     }
 
-    /// Mark `payload` for focus restoration after a keyboard drop (see
-    /// [`DragState::refocus`]).
+    /// Mark `payload` for focus restoration after a keyboard drop.
     pub fn request_refocus(&mut self, payload: T) {
         self.state.refocus().set(Some(payload));
     }
@@ -481,6 +431,11 @@ impl<T: Clone + 'static> DndContext<T> {
         hit
     }
 
+    /// Whether a keyboard focus-restoration request is pending (subscribes).
+    pub(crate) fn has_refocus(&self) -> bool {
+        self.alive() && self.state.refocus().read().is_some()
+    }
+
     /// Whether a keyboard focus-restoration request is pending (non-reactive).
     #[must_use]
     pub(crate) fn has_refocus_peek(&self) -> bool {
@@ -489,11 +444,52 @@ impl<T: Clone + 'static> DndContext<T> {
                 .state
                 .refocus()
                 .try_peek()
-                .is_ok_and(|refocus| refocus.is_some())
+                .while_alive()
+                .is_some_and(|refocus| refocus.is_some())
+    }
+
+    /// Whether the active drag's release is waiting on rect reads.
+    pub(crate) fn release_pending(&self) -> bool {
+        let Some(active) = self.active_drag_token_peek() else {
+            return false;
+        };
+        self.runtime
+            .pending_release
+            .try_peek()
+            .while_alive()
+            .is_some_and(|pending| pending.as_ref().is_some_and(|p| p.token == active))
+    }
+
+    /// Record the active drag's release waiting on rect reads (`None` once it
+    /// landed), aborting any previous pending reads.
+    pub(crate) fn set_pending_release(&mut self, release: Option<PendingRelease>) {
+        if let Some(mut pending) = self.runtime.pending_release.try_write().while_alive() {
+            if let Some(previous) = std::mem::replace(&mut *pending, release) {
+                previous.reads.abort();
+            }
+        } else if let Some(release) = release {
+            release.reads.abort();
+        }
+    }
+
+    /// Stop the active drag's release if it waits to land in closed `window`;
+    /// returns it for the caller to cancel.
+    pub(crate) fn abandon_release_into(&mut self, window: WindowKey) -> Option<PendingRelease> {
+        let active = self.active_drag_token_peek()?;
+        let mut pending = self.runtime.pending_release.try_write().while_alive()?;
+        let abandoned =
+            pending.take_if(|release| release.token == active && release.window == Some(window))?;
+        abandoned.reads.abort();
+        Some(abandoned)
+    }
+
+    /// Stop any release waiting on rect reads.
+    pub(crate) fn abandon_release(&mut self) {
+        self.set_pending_release(None);
     }
 
     /// Record the dragged element's client rect for custom drag sources (see
-    /// [`DragState::source_rect`]).
+    /// [`Self::source_rect`]).
     pub fn set_source_rect(&mut self, rect: Option<Rect>) {
         self.state.source_rect().set(rect);
     }
@@ -528,14 +524,25 @@ impl<T: Clone + 'static> DndContext<T> {
             .emit_lazy(|| self.snapshot_peek().map(DndEvent::Moved));
     }
 
+    /// Wake `pointer()` subscribers without moving the pointer (zones moved
+    /// under it, e.g. a scroll).
+    pub(crate) fn renotify_pointer(&mut self) {
+        if self.phase_peek() != DragPhase::Dragging {
+            return;
+        }
+        let pointer = *self.state.pointer().peek();
+        self.state.pointer().set(pointer);
+    }
+
     fn write_proposed_effect(&mut self, effect: DropEffect) {
         if self
             .runtime
             .proposed_effect
             .try_peek()
-            .is_ok_and(|current| *current != effect)
+            .while_alive()
+            .is_some_and(|current| *current != effect)
         {
-            if let Ok(mut slot) = self.runtime.proposed_effect.try_write() {
+            if let Some(mut slot) = self.runtime.proposed_effect.try_write().while_alive() {
                 *slot = effect;
             }
         }
@@ -553,9 +560,10 @@ impl<T: Clone + 'static> DndContext<T> {
             .runtime
             .rejected_over
             .try_peek()
-            .is_ok_and(|current| !current.is_empty())
+            .while_alive()
+            .is_some_and(|current| !current.is_empty())
         {
-            if let Ok(mut slot) = self.runtime.rejected_over.try_write() {
+            if let Some(mut slot) = self.runtime.rejected_over.try_write().while_alive() {
                 slot.clear();
             }
         }
@@ -566,9 +574,10 @@ impl<T: Clone + 'static> DndContext<T> {
             .runtime
             .settle_snapshot
             .try_read()
-            .is_ok_and(|snap| snap.is_some())
+            .while_alive()
+            .is_some_and(|snap| snap.is_some())
         {
-            if let Ok(mut slot) = self.runtime.settle_snapshot.try_write() {
+            if let Some(mut slot) = self.runtime.settle_snapshot.try_write().while_alive() {
                 *slot = None;
             }
         }
@@ -584,11 +593,12 @@ impl<T: Clone + 'static> DndContext<T> {
             .runtime
             .rejected_over
             .try_peek()
-            .is_ok_and(|current| *current == zones)
+            .while_alive()
+            .is_some_and(|current| *current == zones)
         {
             return;
         }
-        if let Ok(mut slot) = self.runtime.rejected_over.try_write() {
+        if let Some(mut slot) = self.runtime.rejected_over.try_write().while_alive() {
             *slot = zones;
         }
     }
@@ -633,11 +643,17 @@ impl<T: Clone + 'static> DndContext<T> {
         }
     }
 
-    fn reset_runtime_to_idle(&mut self) {
-        self.runtime.state.set(DragRuntimeState::Idle);
-        self.clear_settle_snapshot();
-        self.write_proposed_effect(DropEffect::default());
+    /// Reset sidecars scoped to the drag that just ended or is being replaced.
+    fn reset_drag_sidecars(&mut self, next_effect: DropEffect) {
+        self.abandon_release();
+        self.write_proposed_effect(next_effect);
         self.clear_rejected_over();
+    }
+
+    /// Reset the per-handle sidecar after the store went back to idle.
+    fn reset_runtime_to_idle(&mut self) {
+        self.clear_settle_snapshot();
+        self.reset_drag_sidecars(DropEffect::default());
     }
 
     /// Consume the payload on a successful drop. Returns `(payload, source)`.
@@ -670,23 +686,20 @@ impl<T: Clone + 'static> DndContext<T> {
             return None;
         }
         let snapshot = self.snapshot_peek();
-        let drag_generation = self.drag_generation_peek();
         let mut s = self.state.write();
         let payload = s.payload.clone()?;
         let source = s.source;
         s.over = None;
         s.settle = Some(to);
+        s.phase = PhaseState::Settling {
+            generation: SettleGeneration::next(),
+            drag_generation: s.phase.drag_generation()?,
+        };
         drop(s);
-        let generation = SettleGeneration::next();
-        self.runtime.state.set(DragRuntimeState::Settling {
-            generation,
-            drag_generation,
-        });
-        if let Ok(mut slot) = self.runtime.settle_snapshot.try_write() {
+        if let Some(mut slot) = self.runtime.settle_snapshot.try_write().while_alive() {
             *slot = snapshot;
         }
-        self.write_proposed_effect(DropEffect::default());
-        self.clear_rejected_over();
+        self.reset_drag_sidecars(DropEffect::default());
         Some((payload, source))
     }
 
@@ -713,37 +726,11 @@ impl<T: Clone + 'static> DndContext<T> {
     /// stale completions via [`Self::finish_settle_generation`].
     #[must_use]
     pub fn settle_generation(&self) -> Option<SettleGeneration> {
-        match self.phase_authority {
-            PhaseAuthority::State => {
-                if self.state.settle().is_none() {
-                    return None;
-                }
-                Some(
-                    self.runtime
-                        .state
-                        .read()
-                        .settle_generation()
-                        .unwrap_or(SettleGeneration::UNTRACKED),
-                )
-            }
-            PhaseAuthority::Runtime => self.runtime.state.read().settle_generation(),
-        }
+        self.phase_state().settle_generation()
     }
 
     pub(crate) fn settle_generation_peek(&self) -> Option<SettleGeneration> {
-        if self.phase_peek() != DragPhase::Settling {
-            return None;
-        }
-        let runtime_gen = self
-            .runtime
-            .state
-            .try_peek()
-            .ok()
-            .and_then(|runtime| runtime.settle_generation());
-        match self.phase_authority {
-            PhaseAuthority::State => Some(runtime_gen.unwrap_or(SettleGeneration::UNTRACKED)),
-            PhaseAuthority::Runtime => runtime_gen,
-        }
+        self.phase_state_peek().settle_generation()
     }
 
     /// End the settling phase only if `generation` still matches the active
@@ -758,32 +745,29 @@ impl<T: Clone + 'static> DndContext<T> {
     }
 
     pub(crate) fn phase_peek(&self) -> DragPhase {
+        self.phase_state_peek().phase()
+    }
+
+    /// The stored phase (subscribes to it); `Idle` once the store is gone.
+    pub(crate) fn phase_state(&self) -> PhaseState {
         if !self.alive() {
-            return DragPhase::Idle;
+            return PhaseState::Idle;
         }
-        match self.phase_authority {
-            PhaseAuthority::State => {
-                if self.state.settle().peek().is_some() {
-                    DragPhase::Settling
-                } else if self.state.payload().peek().is_some() {
-                    DragPhase::Dragging
-                } else {
-                    DragPhase::Idle
-                }
-            }
-            PhaseAuthority::Runtime => self
-                .runtime
-                .state
-                .try_peek()
-                .map(|runtime| runtime.phase())
-                .unwrap_or(DragPhase::Idle),
+        self.state.phase().cloned()
+    }
+
+    /// The stored phase without subscribing; `Idle` once the store is gone.
+    pub(crate) fn phase_state_peek(&self) -> PhaseState {
+        if !self.alive() {
+            return PhaseState::Idle;
         }
+        *self.state.phase().peek()
     }
 
     /// Dead-safe liveness check for destructors: `Store` lens reads panic on a
     /// dropped store (even `try_` variants), whereas `Signal::try_peek` does not.
     pub(crate) fn alive(&self) -> bool {
-        self.announcement.try_peek().is_ok()
+        self.announcement.try_peek().while_alive().is_some()
     }
 
     /// Abort the drag and reset all state.
@@ -829,24 +813,16 @@ impl<T: Clone + 'static> DndContext<T> {
     /// settling, even though [`Self::payload`] remains readable.
     #[must_use]
     pub fn dragging(&self) -> bool {
-        match self.phase_authority {
-            PhaseAuthority::State => {
-                self.state.payload().is_some() && self.state.settle().is_none()
-            }
-            PhaseAuthority::Runtime => self.runtime.state.read().phase() == DragPhase::Dragging,
-        }
+        self.phase_state().phase() == DragPhase::Dragging
     }
 
     /// Destination rect of a drop currently settling (see
     /// [`Self::take_settling`]), if any.
     #[must_use]
     pub fn settling(&self) -> Option<Rect> {
-        match self.phase_authority {
-            PhaseAuthority::State => self.state.settle().cloned(),
-            PhaseAuthority::Runtime => (self.runtime.state.read().phase() == DragPhase::Settling)
-                .then(|| self.state.settle().cloned())
-                .flatten(),
-        }
+        (self.phase_state().phase() == DragPhase::Settling)
+            .then(|| self.state.settle().cloned())
+            .flatten()
     }
 
     pub(crate) fn dragging_peek(&self) -> bool {
@@ -867,6 +843,9 @@ impl<T: Clone + 'static> DndContext<T> {
     /// Clone of the current payload, if dragging or settling.
     #[must_use]
     pub fn payload(&self) -> Option<T> {
+        if !self.alive() {
+            return None;
+        }
         self.state.payload().cloned()
     }
 
@@ -899,63 +878,39 @@ impl<T: Clone + 'static> DndContext<T> {
     /// Stable identity of the active draggable.
     #[must_use]
     pub fn drag_id(&self) -> Option<DragId> {
-        self.runtime.state.read().drag_id()
+        self.phase_state().drag_id()
     }
 
     pub(crate) fn drag_id_peek(&self) -> Option<DragId> {
-        self.runtime.state.try_peek().ok().and_then(|r| r.drag_id())
+        self.phase_state_peek().drag_id()
     }
 
     /// Whether the active source deliberately supplied its stable id.
     #[must_use]
     pub fn has_explicit_drag_id(&self) -> bool {
-        self.runtime.state.read().identity_explicit()
+        self.phase_state().identity_explicit()
     }
 
     /// Fresh identity of the active tracked pointer gesture.
     #[must_use]
     pub fn drag_session_id(&self) -> Option<DragSessionId> {
-        self.runtime.state.read().session()
+        self.phase_state().session()
     }
 
     pub(crate) fn drag_session_id_peek(&self) -> Option<DragSessionId> {
-        self.runtime.state.try_peek().ok().and_then(|r| r.session())
+        self.phase_state_peek().session()
     }
 
     pub(crate) fn active_drag_token_peek(&self) -> Option<DragToken> {
-        if self.phase_peek() != DragPhase::Dragging {
-            return None;
-        }
-        let runtime_token = self
-            .runtime
-            .state
-            .try_peek()
-            .ok()
-            .and_then(|r| r.active_drag_token());
-        match self.phase_authority {
-            PhaseAuthority::State => Some(runtime_token.unwrap_or(DragToken {
-                id: None,
-                session: None,
-                generation: DragGeneration::UNTRACKED,
-            })),
-            PhaseAuthority::Runtime => runtime_token,
-        }
+        self.phase_state_peek().active_drag_token()
     }
 
     pub(crate) fn drag_generation_peek(&self) -> Option<DragGeneration> {
-        self.runtime
-            .state
-            .try_peek()
-            .ok()
-            .and_then(|r| r.drag_generation())
+        self.phase_state_peek().drag_generation()
     }
 
     pub(crate) fn active_or_settle_drag_generation_peek(&self) -> Option<DragGeneration> {
-        self.runtime
-            .state
-            .try_peek()
-            .ok()
-            .and_then(|r| r.active_or_settle_drag_generation())
+        self.phase_state_peek().active_or_settle_drag_generation()
     }
 
     pub(crate) fn settle_snapshot(&self) -> Option<DragSnapshot<T>> {
@@ -965,13 +920,16 @@ impl<T: Clone + 'static> DndContext<T> {
         self.runtime
             .settle_snapshot
             .try_read()
-            .ok()
+            .while_alive()
             .and_then(|snap| snap.clone())
     }
 
     /// Zone currently hovered.
     #[must_use]
     pub fn over(&self) -> Option<ZoneId> {
+        if !self.alive() {
+            return None;
+        }
         self.state.over().cloned()
     }
 
@@ -988,6 +946,7 @@ impl<T: Clone + 'static> DndContext<T> {
         self.runtime
             .rejected_over
             .try_read()
+            .while_alive()
             .map(|zones| zones.clone())
             .unwrap_or_default()
     }
@@ -1001,12 +960,16 @@ impl<T: Clone + 'static> DndContext<T> {
         self.runtime
             .rejected_over
             .try_read()
-            .is_ok_and(|zones| zones.contains(&zone))
+            .while_alive()
+            .is_some_and(|zones| zones.contains(&zone))
     }
 
     /// Zone the drag started from.
     #[must_use]
     pub fn source(&self) -> Option<ZoneId> {
+        if !self.alive() {
+            return None;
+        }
         self.state.source().cloned()
     }
 
@@ -1017,6 +980,9 @@ impl<T: Clone + 'static> DndContext<T> {
     /// Last known pointer position.
     #[must_use]
     pub fn pointer(&self) -> Point {
+        if !self.alive() {
+            return Point::default();
+        }
         self.state.pointer().cloned()
     }
 
@@ -1027,6 +993,9 @@ impl<T: Clone + 'static> DndContext<T> {
     /// Grab offset inside the dragged element.
     #[must_use]
     pub fn grab(&self) -> Point {
+        if !self.alive() {
+            return Point::default();
+        }
         self.state.grab().cloned()
     }
 
@@ -1037,6 +1006,9 @@ impl<T: Clone + 'static> DndContext<T> {
     /// Client rect of the dragged element measured at pickup, if available.
     #[must_use]
     pub fn source_rect(&self) -> Option<Rect> {
+        if !self.alive() {
+            return None;
+        }
         self.state.source_rect().cloned()
     }
 
@@ -1047,6 +1019,9 @@ impl<T: Clone + 'static> DndContext<T> {
     /// Effect the drag was started with.
     #[must_use]
     pub fn effect(&self) -> DropEffect {
+        if !self.alive() {
+            return DropEffect::default();
+        }
         self.state.effect().cloned()
     }
 
@@ -1065,6 +1040,7 @@ impl<T: Clone + 'static> DndContext<T> {
         self.runtime
             .proposed_effect
             .try_peek()
+            .while_alive()
             .map(|effect| *effect)
             .unwrap_or_default()
     }
@@ -1072,6 +1048,9 @@ impl<T: Clone + 'static> DndContext<T> {
     /// How the current drag is being driven.
     #[must_use]
     pub fn mode(&self) -> DragMode {
+        if !self.alive() {
+            return DragMode::default();
+        }
         self.state.mode().cloned()
     }
 
@@ -1112,13 +1091,13 @@ impl<T: Clone + 'static> DndContext<T> {
     }
 
     pub(crate) fn snapshot_peek(&self) -> Option<DragSnapshot<T>> {
-        if self.phase_peek() != DragPhase::Dragging {
+        let phase = self.phase_state_peek();
+        if phase.phase() != DragPhase::Dragging {
             return None;
         }
-        let runtime = self.runtime.state.try_peek().ok()?;
         Some(DragSnapshot {
-            id: runtime.drag_id()?,
-            session: runtime.session(),
+            id: phase.drag_id()?,
+            session: phase.session(),
             payload: self.state.payload().peek().clone()?,
             source: *self.state.source().peek(),
             over: *self.state.over().peek(),
@@ -1150,29 +1129,27 @@ impl<T: Clone + 'static> DndContext<T> {
     /// The current announcement text.
     #[must_use]
     pub fn announcement(&self) -> String {
-        self.announcement.read().clone()
+        self.announcement
+            .try_read()
+            .while_alive()
+            .map(|msg| msg.clone())
+            .unwrap_or_default()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test::harness::TestDom;
 
     #[test]
     fn update_pointer_ignores_non_finite_and_proposed_effect_tracks_lifecycle() {
-        fn app() -> Element {
+        let mut dom = TestDom::new(|| {
             let state = use_store(DragState::<u8>::default);
             let announcement = use_signal(String::new);
-            let mut dnd = use_hook(|| DndContext::managed(state, announcement));
+            let mut dnd = use_hook(|| DndContext::from_parts(state, announcement));
 
-            dnd.start(
-                1,
-                None,
-                Point::new(12.0, 34.0),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::default(),
-            );
+            dnd.start(DragStart::new(1, Point::new(12.0, 34.0)).with_mode(DragMode::default()));
             dnd.update_pointer(Point::new(f64::NAN, 10.0));
             dnd.update_pointer(Point::new(10.0, f64::INFINITY));
             assert_eq!(dnd.pointer_peek(), Point::new(12.0, 34.0));
@@ -1200,30 +1177,14 @@ mod tests {
             assert_eq!(dnd.settling_rect_peek(), None);
             assert!(dnd.settle_snapshot().is_none());
 
-            // Starting a replacement drag clears any prior settle snapshot.
-            dnd.start(
-                2,
-                None,
-                Point::new(1.0, 2.0),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::default(),
-            );
+            dnd.start(DragStart::new(2, Point::new(1.0, 2.0)).with_mode(DragMode::default()));
             assert!(dnd.take_settling(dest).is_some());
             assert_eq!(dnd.settle_snapshot().map(|s| s.payload), Some(2));
-            dnd.start(
-                3,
-                None,
-                Point::new(3.0, 4.0),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::default(),
-            );
+            dnd.start(DragStart::new(3, Point::new(3.0, 4.0)).with_mode(DragMode::default()));
             assert!(dnd.settle_snapshot().is_none());
             dnd.cancel();
             assert!(dnd.settle_snapshot().is_none());
 
-            // Non-reactive refocus presence probe tracks request/claim/start lifecycle.
             assert!(!dnd.has_refocus_peek());
             dnd.request_refocus(9);
             assert!(dnd.has_refocus_peek());
@@ -1233,19 +1194,65 @@ mod tests {
             assert!(!dnd.has_refocus_peek());
             dnd.request_refocus(10);
             assert!(dnd.has_refocus_peek());
-            dnd.start(
-                4,
-                None,
-                Point::new(0.0, 0.0),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::default(),
-            );
+            dnd.start(DragStart::new(4, Point::new(0.0, 0.0)).with_mode(DragMode::default()));
             assert!(!dnd.has_refocus_peek());
             dnd.cancel();
             rsx! {}
-        }
-        let mut dom = VirtualDom::new(app);
+        });
+        dom.rebuild_in_place();
+    }
+
+    #[test]
+    fn set_pending_release_aborts_overwritten_reads() {
+        use std::future::Future;
+        use std::task::{Context, Waker};
+
+        use futures_util::future::abortable;
+
+        let mut dom = TestDom::new(|| {
+            let state = use_store(DragState::<u8>::default);
+            let announcement = use_signal(String::new);
+            let mut dnd = use_hook(|| DndContext::from_parts(state, announcement));
+
+            dnd.start(DragStart::new(1, Point::new(0.0, 0.0)));
+            let token = dnd.active_drag_token_peek().expect("active drag token");
+
+            let (mut first, first_handle) = abortable(std::future::pending::<()>());
+            let (mut second, second_handle) = abortable(std::future::pending::<()>());
+
+            dnd.set_pending_release(Some(PendingRelease {
+                token,
+                session: None,
+                window: None,
+                reads: first_handle,
+            }));
+            dnd.set_pending_release(Some(PendingRelease {
+                token,
+                session: None,
+                window: None,
+                reads: second_handle,
+            }));
+
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(
+                matches!(
+                    std::pin::Pin::new(&mut first).poll(&mut cx),
+                    std::task::Poll::Ready(Err(_))
+                ),
+                "overwritten pending release must be aborted"
+            );
+            assert!(std::pin::Pin::new(&mut second).poll(&mut cx).is_pending());
+
+            dnd.cancel();
+            assert!(
+                matches!(
+                    std::pin::Pin::new(&mut second).poll(&mut cx),
+                    std::task::Poll::Ready(Err(_))
+                ),
+                "cancelling drag must abort pending release"
+            );
+            rsx! {}
+        });
         dom.rebuild_in_place();
     }
 }

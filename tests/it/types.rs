@@ -1,5 +1,5 @@
-//! Contract tests for strong-type ergonomics, `const fn` constructors and
-//! geometry helpers, standard trait impls, and invariant enforcement.
+//! Value types: `const fn` constructors, standard trait impls, id spaces,
+//! settle generations and the `DndPayload` bounds.
 
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -7,14 +7,207 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use dioxus::prelude::*;
+use dioxus_dnd::core::{
+    rank_collisions, use_bridge_world, BridgeGeometry, CollisionRequest, GlobalDrop, GlobalPoint,
+    ScaleFactor, ZoneCandidate, ZoneLocation,
+};
 use dioxus_dnd::grid::{cell_of, index_of, GridCell};
 use dioxus_dnd::prelude::*;
 use dioxus_dnd::test::{drag_sim, DragSimProbe};
 
+use super::harness::*;
+
+#[derive(Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+struct MinimalPayload(u32);
+
+#[component]
+fn GenericBridgeWorldProbe<T: DndPayload>(
+    #[props(default)] phantom: std::marker::PhantomData<T>,
+) -> Element {
+    let _ = phantom;
+    let zone_id = use_zone_id();
+    let geometry = use_hook(BridgeGeometry::default);
+    let on_drop = EventHandler::new(move |_outcome: DropOutcome<T>| {});
+    let _world = use_bridge_world::<T>(zone_id, None, None, None, on_drop, geometry);
+    rsx! { span { "bridge-ok" } }
+}
+
+#[component]
+fn GenericSelectableProbe<T: DndPayload>(item: T) -> Element {
+    let selection = use_selection::<T>();
+    rsx! {
+        SelectableDraggable::<T> {
+            item,
+            selection,
+            "selectable-ok"
+        }
+        SelectionCount::<T> {}
+    }
+}
+
+#[cfg(feature = "serde")]
+#[component]
+fn GenericTypedTransportProbe<T: DndPayload + serde::Serialize + serde::de::DeserializeOwned>(
+    payload: T,
+) -> Element {
+    rsx! {
+        TypedDragSource::<T> {
+            payload,
+            "typed-source-ok"
+        }
+        TypedDropZone::<T> {
+            on_drop: move |_drop: TypedDrop<T>| {},
+            "typed-zone-ok"
+        }
+    }
+}
+
+#[cfg(feature = "desktop")]
+#[component]
+fn GenericDragBridgeProbe<T: DndPayload>(
+    #[props(default)] phantom: std::marker::PhantomData<T>,
+) -> Element {
+    let _ = phantom;
+    rsx! {
+        dioxus_dnd::desktop::DragBridge::<T> {}
+    }
+}
+
+#[test]
+fn remaining_components_and_hooks_accept_dnd_payload_bounds() {
+    fn app() -> Element {
+        rsx! {
+            DndProvider::<MinimalPayload> {
+                GenericBridgeWorldProbe::<MinimalPayload> {}
+                {
+                    #[cfg(feature = "desktop")]
+                    {
+                        rsx! { GenericDragBridgeProbe::<MinimalPayload> {} }
+                    }
+                    #[cfg(not(feature = "desktop"))]
+                    {
+                        rsx! {}
+                    }
+                }
+            }
+            DndProvider::<Vec<MinimalPayload>> {
+                GenericSelectableProbe::<MinimalPayload> {
+                    item: MinimalPayload(7),
+                }
+            }
+            {
+                #[cfg(feature = "serde")]
+                {
+                    rsx! {
+                        GenericTypedTransportProbe::<MinimalPayload> {
+                            payload: MinimalPayload(9),
+                        }
+                    }
+                }
+                #[cfg(not(feature = "serde"))]
+                {
+                    rsx! {}
+                }
+            }
+        }
+    }
+
+    let mut dom = TestDom::new(app);
+    dom.rebuild_in_place();
+    flush(&mut dom);
+
+    let html = dioxus_ssr::render(dom.vdom());
+    assert!(html.contains("bridge-ok"), "{html}");
+    assert!(html.contains("selectable-ok"), "{html}");
+    #[cfg(feature = "serde")]
+    {
+        assert!(html.contains("typed-source-ok"), "{html}");
+        assert!(html.contains("typed-zone-ok"), "{html}");
+    }
+}
+
+#[test]
+fn id_space_safety_boundaries_and_disjoint_auto_ids() {
+    const AUTO_BASE: u64 = 1u64 << 32;
+
+    let z_zero = ZoneId::new(0);
+    let z_max = ZoneId::new(u32::MAX);
+    assert!(!z_zero.is_auto());
+    assert!(!z_max.is_auto());
+    assert_eq!(z_zero.as_u64(), 0);
+    assert_eq!(z_max.as_u64(), u32::MAX as u64);
+    assert_eq!(ZoneId::from(42u32), ZoneId::new(42));
+    assert_eq!(ZoneId::try_new(0), Some(z_zero));
+    assert_eq!(ZoneId::try_new(u32::MAX as u64), Some(z_max));
+    assert_eq!(ZoneId::try_new(AUTO_BASE), None);
+    assert_eq!(ZoneId::try_new(u64::MAX), None);
+
+    let z_auto_1 = ZoneId::auto();
+    let z_auto_2 = ZoneId::auto();
+    assert!(z_auto_1.is_auto());
+    assert!(z_auto_2.is_auto());
+    assert!(z_auto_1.as_u64() >= AUTO_BASE);
+    assert!(z_auto_2.as_u64() > z_auto_1.as_u64());
+    assert_ne!(z_auto_1, z_max);
+
+    let d_zero = DragId::new(0);
+    let d_max = DragId::new(u32::MAX);
+    assert!(!d_zero.is_auto());
+    assert!(!d_max.is_auto());
+    assert_eq!(d_zero.as_u64(), 0);
+    assert_eq!(d_max.as_u64(), u32::MAX as u64);
+    assert_eq!(DragId::from(99u32), DragId::new(99));
+    assert_eq!(DragId::try_new(0), Some(d_zero));
+    assert_eq!(DragId::try_new(u32::MAX as u64), Some(d_max));
+    assert_eq!(DragId::try_new(AUTO_BASE), None);
+    assert_eq!(DragId::try_new(u64::MAX), None);
+
+    let d_auto_1 = DragId::auto();
+    let d_auto_2 = DragId::auto();
+    assert!(d_auto_1.is_auto());
+    assert!(d_auto_2.is_auto());
+    assert!(d_auto_1.as_u64() >= AUTO_BASE);
+    assert!(d_auto_2.as_u64() > d_auto_1.as_u64());
+    assert_ne!(d_auto_1, d_max);
+
+    let w_zero = WindowKey::new(0);
+    let w_max = WindowKey::new(u32::MAX);
+    assert!(!w_zero.is_auto());
+    assert!(!w_max.is_auto());
+    assert_eq!(w_zero.as_u64(), 0);
+    assert_eq!(w_max.as_u64(), u32::MAX as u64);
+    assert_eq!(WindowKey::from(7u32), WindowKey::new(7));
+    assert_eq!(WindowKey::try_new(0), Some(w_zero));
+    assert_eq!(WindowKey::try_new(u32::MAX as u64), Some(w_max));
+    assert_eq!(WindowKey::try_new(AUTO_BASE), None);
+    assert_eq!(WindowKey::try_new(u64::MAX), None);
+
+    let w_auto_1 = WindowKey::auto();
+    let w_auto_2 = WindowKey::auto();
+    assert!(w_auto_1.is_auto());
+    assert!(w_auto_2.is_auto());
+    assert!(w_auto_1.as_u64() >= AUTO_BASE);
+    assert!(w_auto_2.as_u64() > w_auto_1.as_u64());
+    assert_ne!(w_auto_1, w_max);
+
+    assert_eq!(
+        SortableGroupId::try_new(u32::MAX as u64),
+        Some(SortableGroupId::new(u32::MAX))
+    );
+    assert_eq!(SortableGroupId::try_new(AUTO_BASE), None);
+    assert!(SortableGroupId::auto().as_u64() >= AUTO_BASE);
+
+    assert_eq!(NodeId::new(0).as_u64(), 0);
+    assert_eq!(NodeId::new(AUTO_BASE).as_u64(), AUTO_BASE);
+    assert_eq!(NodeId::new(u64::MAX).as_u64(), u64::MAX);
+    assert_eq!(NodeId::from(u64::MAX), NodeId::new(u64::MAX));
+}
+
 #[test]
 fn const_fn_builders_and_geometry_evaluate_in_const_context() {
     const OUTCOME: DropOutcome<u32> = DropOutcome::new(1, ZoneId::new(2))
-        .with_from(Some(ZoneId::new(1)))
+        .with_source(Some(ZoneId::new(1)))
         .with_effect(DropEffect::Copy)
         .with_mode(DragMode::Keyboard)
         .with_client(Point::new(1.0, 2.0))
@@ -46,9 +239,6 @@ fn const_fn_builders_and_geometry_evaluate_in_const_context() {
 
     const SORTABLE_PAYLOAD: SortablePayload<u32> =
         SortablePayload::new(SortableGroupId::new(1), 1, 0);
-    const fn sortable_payload_count(payload: &SortablePayload<u32>) -> usize {
-        payload.count()
-    }
 
     const fn wrap_selection_single(items: Signal<Vec<u32>>) -> Selection<u32> {
         Selection::from_signal(items)
@@ -79,7 +269,7 @@ fn const_fn_builders_and_geometry_evaluate_in_const_context() {
 
     let outcome = OUTCOME;
     assert_eq!(outcome.payload, 1);
-    assert_eq!(outcome.from, Some(ZoneId::new(1)));
+    assert_eq!(outcome.source, Some(ZoneId::new(1)));
     assert_eq!(outcome.to, ZoneId::new(2));
     assert_eq!(outcome.effect, DropEffect::Copy);
     assert_eq!(outcome.mode, DragMode::Keyboard);
@@ -122,7 +312,7 @@ fn const_fn_builders_and_geometry_evaluate_in_const_context() {
     assert_eq!(query.payload, 7);
 
     let payload = SORTABLE_PAYLOAD;
-    assert_eq!(sortable_payload_count(&payload), 1);
+    assert_eq!(payload.count(), 1);
 
     let cell = CELL;
     let idx = IDX;
@@ -141,7 +331,7 @@ fn const_fn_builders_and_geometry_evaluate_in_const_context() {
     assert_eq!(rect_center, Point::new(60.0, 45.0));
     assert_eq!(rect_shifted, Rect::new(15.0, 17.0, 100.0, 50.0));
 
-    fn selection_app() -> Element {
+    let mut dom = TestDom::new(|| {
         let items = use_signal(|| vec![1u32]);
         let anchor = use_signal(|| Some(1u32));
         let single = wrap_selection_single(items);
@@ -149,8 +339,7 @@ fn const_fn_builders_and_geometry_evaluate_in_const_context() {
         assert!(single.is_selected(&1));
         assert!(paired.is_selected(&1));
         rsx! {}
-    }
-    let mut dom = VirtualDom::new(selection_app);
+    });
     dom.rebuild_in_place();
 }
 
@@ -181,15 +370,14 @@ fn standard_trait_impls_and_conversions() {
         "expected Display for ScaleFactor(1.5) to contain \"1.5\", got {rendered_scale:?}"
     );
 
-    fn registry_app() -> Element {
+    let mut dom = TestDom::new(|| {
         let mut registry = use_hook(ZoneRegistry::<u32>::new);
         let on_drop = use_callback(|_: DropOutcome<u32>| {});
         let reg = use_hook(|| registry.register(ZoneRecord::new(ZoneId::new(42), on_drop)));
         let zone_id: ZoneId = reg.zone_id();
         assert_eq!(zone_id, ZoneId::new(42));
         rsx! {}
-    }
-    let mut dom = VirtualDom::new(registry_app);
+    });
     dom.rebuild_in_place();
 
     fn assert_eq_trait<T: Eq>() {}
@@ -243,12 +431,12 @@ fn settle_generations_are_globally_unique_across_local_and_world_providers() {
     }
 
     let local_slot = LocalSlot::default();
-    let mut local_dom = VirtualDom::new(local_app).with_root_context(local_slot.clone());
+    let mut local_dom = TestDom::new(local_app).with_root_context(local_slot.clone());
     local_dom.rebuild_in_place();
     let mut local_ctx = local_slot.0.get().expect("local DndProvider context");
 
     let world_slot = WorldSlot::default();
-    let mut world_dom = VirtualDom::new(world_app).with_root_context(world_slot.clone());
+    let mut world_dom = TestDom::new(world_app).with_root_context(world_slot.clone());
     world_dom.rebuild_in_place();
     let world = world_slot.0.get().expect("DndWorld");
 
@@ -264,21 +452,14 @@ fn settle_generations_are_globally_unique_across_local_and_world_providers() {
         reg.set_rect(ZoneId::new(1), Rect::new(0.0, 0.0, 100.0, 100.0));
         rec
     });
-    let mut world_ctx = world.context();
+    let world_ctx = world.context();
 
     let target_rect = Rect::new(0.0, 0.0, 100.0, 100.0);
     let mut seen = HashSet::new();
 
     for round in 0..4u32 {
         let g_local = local_dom.in_runtime(|| {
-            local_ctx.start(
-                round,
-                None,
-                Point::new(10.0, 10.0),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::Pointer(PointerKind::Mouse),
-            );
+            local_ctx.start(DragStart::new(round, Point::new(10.0, 10.0)));
             assert!(local_ctx.take_settling(target_rect).is_some());
             let g = local_ctx
                 .settle_generation()
@@ -292,19 +473,11 @@ fn settle_generations_are_globally_unique_across_local_and_world_providers() {
         );
 
         let g_world = world_dom.in_runtime(|| {
-            world_ctx.start(
-                round,
-                None,
-                Point::new(20.0, 20.0),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::Pointer(PointerKind::Mouse),
-            );
-            world.begin_from(world_rec.key);
+            world.start_from(world_rec.key, DragStart::new(round, Point::new(20.0, 20.0)));
             let landed = world.drop_at_global(GlobalPoint::new(20.0, 20.0));
             assert_eq!(
                 landed,
-                Some(ZoneLocation {
+                GlobalDrop::Delivered(ZoneLocation {
                     window: world_rec.key,
                     zone: ZoneId::new(1),
                 })
@@ -322,18 +495,9 @@ fn settle_generations_are_globally_unique_across_local_and_world_providers() {
             "duplicate world SettleGeneration {g_world} on round {round}"
         );
 
-        // Standalone `world.claim_settle` must draw from the same global monotonic
-        // `SettleGeneration` counter as local `DndContext::take_settling`.
         world_dom.in_runtime(|| world.claim_settle(world_rec.key));
         let g_after_claim = local_dom.in_runtime(|| {
-            local_ctx.start(
-                round,
-                None,
-                Point::new(10.0, 10.0),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::Pointer(PointerKind::Mouse),
-            );
+            local_ctx.start(DragStart::new(round, Point::new(10.0, 10.0)));
             assert!(local_ctx.take_settling(target_rect).is_some());
             let g = local_ctx
                 .settle_generation()
@@ -392,15 +556,15 @@ fn release_policy_non_finite_recovery_radius_field_is_sanitized_uniformly() {
         }
     }
 
-    let mut dom = VirtualDom::new(app);
+    let mut dom = TestDom::new(app);
     dom.rebuild_in_place();
 
     let mut sim = drag_sim::<u32>();
-    sim.place(&dom, ZoneId::new(1), Rect::new(0.0, 0.0, 50.0, 50.0));
-    sim.pick_up(&dom, 1u32);
-    sim.move_to(&dom, Point::new(500.0, 500.0));
+    sim.place(dom.vdom(), ZoneId::new(1), Rect::new(0.0, 0.0, 50.0, 50.0));
+    sim.pick_up(dom.vdom(), 1u32);
+    sim.move_to(dom.vdom(), Point::new(500.0, 500.0));
     assert_eq!(
-        sim.release(&dom),
+        sim.release(dom.vdom()),
         None,
         "non-finite ReleasePolicy.recovery_radius (INFINITY) must be sanitized to 0.0"
     );

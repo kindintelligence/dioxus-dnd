@@ -1,5 +1,6 @@
 #![doc = include_str!("../../docs/api/core.md")]
 
+pub(crate) mod access;
 pub mod activation;
 pub mod collision;
 pub mod components;
@@ -24,29 +25,28 @@ pub use collision::{
     HoverRetention, ReleasePolicy, ZoneCandidate,
 };
 pub use components::{
-    use_draggable_attrs, use_drop_zone_attrs, use_parent_zone, BridgeDropZone,
-    BridgeParentZoneBoundary, DndProvider, DragHandle, DragOverlay, Draggable, DraggableAttrs,
-    DraggableOptions, DropZone, DropZoneAttrs, DropZoneOptions, NoDrag, ParentZone, SettleConfig,
-    SettleSlot,
+    use_draggable_attrs, use_drop_zone_attrs, BridgeDropZone, DndProvider, DragHandle, DragOverlay,
+    Draggable, DraggableAttrs, DraggableOptions, DropZone, DropZoneAttrs, DropZoneOptions, NoDrag,
+    ParentZone, SettleConfig, SettleSlot, ZoneState,
 };
 pub use effects::{DropEffects, DropQuery};
 pub use hooks::{
     client_point, element_point, try_use_dnd, try_use_rect_refresh, try_use_zone_registry,
     use_bridge_world, use_dnd, use_dnd_provider, use_rect_refresh, use_zone_id, use_zone_registry,
-    BridgeGeometry, BridgeWorld,
+    BridgeGeometry,
 };
 pub use machine::{
     transition, transition_with, GestureEffect, GestureEvent, GesturePhase, Promotion,
 };
 pub use model::{
     apply_clone_or_move, apply_list_clone_or_move, try_apply_clone_or_move,
-    try_apply_list_clone_or_move, use_dnd_model, ApplyDropError, DndScope,
+    try_apply_list_clone_or_move, ApplyDropError, DndScope,
 };
 pub use modifiers::{apply_modifiers, DragModifier, ModifierCtx};
 pub use monitor::{use_dnd_monitor, CancelReason, DndEvent, DragSnapshot, DropReceipt};
 pub use registry::{RectRefresh, ZoneRecord, ZoneRegistration, ZoneRegistry};
 pub use session::DragCompletion;
-pub use state::{DndContext, DragStart, DragState};
+pub use state::{DndContext, DragStart};
 pub use strings::{use_dnd_strings, DndStrings};
 pub use types::{
     edge_of, effective_effect, Axis, Direction, DndPayload, DragId, DragMode, DragSessionId,
@@ -57,6 +57,6 @@ pub use viewport::{
     screen_delta_to_world, screen_to_world, world_delta_to_screen, world_to_screen, CanvasViewport,
 };
 pub use world::{
-    use_dnd_world, use_joined_window, DndWorld, FocusStamp, JoinedWindow, WindowGeometry,
-    WindowKey, WindowRecord, ZoneLocation,
+    use_dnd_world, use_dnd_world_with, use_joined_window, DndWorld, FocusStamp, GlobalDrop,
+    JoinedWindow, WindowGeometry, WindowKey, WindowRecord, ZoneLocation,
 };

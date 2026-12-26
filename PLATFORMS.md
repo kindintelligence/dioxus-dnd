@@ -67,7 +67,12 @@ modifiers - tao's `ModifiersChanged` never fires because the WebView2 child
 HWND owns keyboard focus) through `use_wry_event_handler` plus
 `set_device_event_filter(DeviceEventFilter::Never)` (the default
 `Unfocused` filter never delivers - the foreground input owner is the
-WebView2 process's HWND).
+WebView2 process's HWND). `Never` also delivers input while the app is in the
+background, so the bridge installs it only while a bridged drag is in flight
+and restores the default when the drag ends. The button that started the drag
+and any modifiers already held were pressed before raw input was on: the drag
+ends on the first release of a button not pressed during it, and held
+modifiers come from the world until their key-up.
 
 ### Touch is never bridged
 

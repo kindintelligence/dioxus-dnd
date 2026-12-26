@@ -1,10 +1,5 @@
-//! First coverage for the `external::typed` transport (serde feature):
-//! the store/retrieve round-trip through a real (mutable) `DataTransfer`,
-//! error containment, and the component wrappers' rendered contracts.
-//! The full drag arc through genuine browser `DragEvent`s lives in the
-//! Playwright spec (`tests/browser/typed-transport.spec.js`) - headless
-//! `DragEvent`s can't be synthesized, but the `DataTransfer` seam can.
-#![cfg(feature = "serde")]
+//! Typed `DataTransfer` payloads: the serde round trip, the wire format and
+//! the typed components.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -14,6 +9,8 @@ use dioxus::prelude::*;
 use dioxus_dnd::external::typed;
 use dioxus_dnd::prelude::*;
 use serde::{Deserialize, Serialize};
+
+use super::harness::*;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Card {
@@ -82,7 +79,6 @@ fn store_and_retrieve_round_trip() {
 
 #[test]
 fn retrieve_distinguishes_absent_from_invalid() {
-    // No typed entry at all: not a typed drag - Ok(None).
     let dt = DataTransfer::new(MemoryTransfer::default());
     assert_eq!(typed::retrieve_from::<Card>(&dt), Ok(None));
 
@@ -91,11 +87,9 @@ fn retrieve_distinguishes_absent_from_invalid() {
     dt.set_data(typed::MIME, "").unwrap();
     assert_eq!(typed::retrieve_from::<Card>(&dt), Ok(None));
 
-    // A typed entry that isn't a Card: an error, not a silent None.
     dt.set_data(typed::MIME, "{\"nope\": true}").unwrap();
     assert!(typed::retrieve_from::<Card>(&dt).is_err());
 
-    // Type mismatch inside valid JSON is an error too.
     dt.set_data(typed::MIME, "{\"id\": \"seven\", \"name\": 7}")
         .unwrap();
     assert!(typed::retrieve_from::<Card>(&dt).is_err());
@@ -103,8 +97,6 @@ fn retrieve_distinguishes_absent_from_invalid() {
 
 #[test]
 fn wire_format_is_compatible_with_plain_json() {
-    // Anything that writes plain JSON under the MIME (dioxus-html's own
-    // helpers, another app, hand-rolled JS) is readable - and vice versa.
     let dt = DataTransfer::new(MemoryTransfer::default());
     dt.set_data(typed::MIME, "{\"id\": 3, \"name\": \"three\"}")
         .unwrap();
@@ -117,8 +109,6 @@ fn wire_format_is_compatible_with_plain_json() {
         })
     );
 }
-
-// --- component contracts (SSR) ------------------------------------------
 
 #[test]
 fn typed_drag_source_renders_draggable() {
@@ -135,9 +125,9 @@ fn typed_drag_source_renders_draggable() {
             }
         }
     }
-    let mut dom = VirtualDom::new(app);
+    let mut dom = TestDom::new(app);
     dom.rebuild_in_place();
-    let html = dioxus_ssr::render(&dom);
+    let html = dioxus_ssr::render(dom.vdom());
     assert!(
         html.contains("draggable=true") || html.contains("draggable=\"true\""),
         "enabled source must be draggable, got: {html}"
@@ -168,9 +158,9 @@ fn typed_drop_zone_renders_without_hover_state() {
             }
         }
     }
-    let mut dom = VirtualDom::new(app);
+    let mut dom = TestDom::new(app);
     dom.rebuild_in_place();
-    let html = dioxus_ssr::render(&dom);
+    let html = dioxus_ssr::render(dom.vdom());
     assert!(html.contains("typed zone"));
     assert!(
         !html.contains("data-over"),

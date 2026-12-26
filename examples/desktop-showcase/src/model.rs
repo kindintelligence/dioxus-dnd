@@ -1,10 +1,5 @@
-//! Shared live model: the widgets, who holds them, and how they move.
-//!
-//! Every widget's state is a `Signal<WidgetState>` in model-owned storage
-//! shared by all windows. The drag payload is [`Widget`] - a handle, not a
-//! serialized snapshot - which is exactly what the showcase demonstrates:
-//! the ghost keeps rendering fresh state mid-drag because it holds the same
-//! live signal every window renders from.
+//! Shared live model: the widgets, who holds them, and how they move. The drag payload,
+//! [`Widget`], is a handle to the same signal every window renders, not a snapshot.
 
 use dioxus::prelude::*;
 use dioxus_dnd::prelude::*;
@@ -39,7 +34,7 @@ impl WidgetKind {
         Self::Radar,
     ];
 
-    /// Stable name used for `data-kind` styling hooks and labels.
+    /// Stable `data-kind` value that `theme.rs` styles by.
     pub fn name(self) -> &'static str {
         match self {
             Self::Sparkline => "sparkline",
@@ -65,8 +60,7 @@ impl WidgetKind {
     }
 }
 
-/// One shared state struct for every widget kind; each body reads the
-/// fields it cares about. The ticker advances all of them together.
+/// State shared by every widget kind; each body reads only the fields it needs.
 #[derive(Clone, PartialEq, Debug)]
 pub struct WidgetState {
     /// 50ms ticks since creation (the stopwatch derives mm:ss.t).
@@ -75,7 +69,7 @@ pub struct WidgetState {
     pub samples: Vec<f64>,
     /// Deploy ring progress in 0..1; wraps.
     pub level: f64,
-    /// Pulse readout.
+    /// Crew pulse in beats per minute.
     pub bpm: f64,
     /// xorshift PRNG state, so liveness needs no `rand` dependency.
     pub seed: u64,
@@ -83,8 +77,8 @@ pub struct WidgetState {
 
 impl WidgetState {
     pub fn seeded(seed: u64, level: f64) -> Self {
-        // Pre-fill the sparkline so the chart reads as live telemetry from
-        // the first rendered frame instead of growing from a dot.
+        // Pre-filled so the sparkline looks live on the first frame instead of
+        // growing from a dot.
         let samples = (0..60)
             .map(|i| 0.5 + 0.28 * (i as f64 * 0.35).sin())
             .collect();
@@ -106,7 +100,7 @@ pub struct Widget {
     pub state: Signal<WidgetState>,
 }
 
-/// One open satellite window: its zone and its widget list.
+/// One open satellite window.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Satellite {
     pub n: u32,
@@ -114,9 +108,8 @@ pub struct Satellite {
     pub widgets: Signal<Vec<Widget>>,
 }
 
-/// App-wide state created by `use_dnd_model`. Its signals are process-lived;
-/// satellite scopes are reclaimed on close, while scopes for widgets cloned
-/// later are retained by the process-lived `widget_scopes` signal.
+/// App-wide state created by `use_dnd_world_with`, so its signals live while any window
+/// is open. A satellite's scope is reclaimed on close; cloned widgets' scopes are kept.
 #[derive(Clone)]
 pub struct Model {
     pub dock: Signal<Vec<Widget>>,
@@ -174,11 +167,9 @@ impl Model {
         satellite
     }
 
-    /// Return a closing satellite's widgets to the dock and reclaim its list
-    /// signal as one operation. Repeated teardown is inert. Same quiescent-
-    /// teardown reasoning as the desktop-multiwindow example: the sole
-    /// `use_drop` callback runs after all render/event guards returned, and
-    /// the captured model clone pins every scope below.
+    /// Returns a closing satellite's widgets to the dock and reclaims its list signal;
+    /// `false` if it was already retired. Call only from the window's `use_drop`, where no
+    /// signal guard is live (same contract as desktop-multiwindow's `close_tray`).
     pub fn close_satellite(&self, satellite: Satellite) -> bool {
         let retired_scope = {
             let mut scopes = self.satellite_scopes.borrow_mut();
@@ -202,16 +193,13 @@ impl Model {
         true
     }
 
-    /// Fork a widget into an independently ticking twin: fresh id, state
-    /// seeded from the source's CURRENT values. Its scope is retained inside
-    /// process-lived model state, so the clone outlives whichever window
-    /// minted it.
+    /// Forks a widget into an independent twin with a fresh id and the source's current
+    /// state. Its scope lives in the model, so the twin outlives the window that minted it.
     pub fn clone_widget(&self, widget: &Widget) -> Widget {
         let snapshot = widget.state.peek().clone();
-        // Mint from the runtime's ROOT scope, not the drop handler's zone
-        // scope: dioxus records the creating scope for its dead-signal
-        // diagnostics, and a zone-scoped origin makes every later ticker
-        // write warn. The DndScope controls storage lifetime independently.
+        // Create under ROOT: dioxus tags a signal with its creating scope, and a
+        // zone-scoped origin makes every later ticker write warn. `DndScope` alone
+        // decides the lifetime.
         let scope = DndScope::new();
         let runtime = dioxus::core::Runtime::current();
         let state = runtime.in_scope(ScopeId::ROOT, || scope.with(|| Signal::new(snapshot)));
@@ -224,11 +212,8 @@ impl Model {
         }
     }
 
-    /// Apply a drop: `Copy` clones a live twin into the target while the
-    /// source keeps the original; everything else (Move, and Link which this
-    /// example treats as Move) relocates the dragged widget. A target zone
-    /// that vanished mid-flight falls back to the dock - a widget can never
-    /// be lost.
+    /// Applies a drop: `Copy` adds a live twin to `to`; any other effect moves the widget.
+    /// An unknown `to` (a satellite closed mid-drag) lands it in the dock.
     pub fn deliver(&self, widget: Widget, to: ZoneId, effect: DropEffect) {
         let landing = match effect {
             DropEffect::Copy => self.clone_widget(&widget),
@@ -264,8 +249,8 @@ impl Model {
         }
     }
 
-    /// Ticker ownership: exactly one window drives liveness at a time; a
-    /// closing owner releases the claim so a survivor adopts it.
+    /// Returns `true` if this window now drives the ticker. One window ticks at a time;
+    /// the owner calls `release_ticker` on close so a survivor can claim it.
     pub fn claim_ticker(&self) -> bool {
         !self.ticker_claimed.swap(true, Ordering::AcqRel)
     }
@@ -280,12 +265,17 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
 
-    type ModelSlot = Rc<RefCell<Option<Model>>>;
+    type ModelSlot = Rc<RefCell<Option<(Model, DndWorld<Widget>)>>>;
 
     fn creator_window() -> Element {
         let slot = use_context::<ModelSlot>();
-        let model = use_dnd_model(Model::new);
-        *slot.borrow_mut() = Some(model);
+        let (world, model) = use_dnd_world_with::<Widget, _>(Model::new);
+        *slot.borrow_mut() = Some((model, world));
+        rsx! {}
+    }
+
+    /// Stands in for another open window keeping the world (and model) alive.
+    fn open_window() -> Element {
         rsx! {}
     }
 
@@ -298,20 +288,20 @@ mod tests {
         rsx! {}
     }
 
-    fn park_model() -> (Model, VirtualDom) {
+    fn park_model() -> (Model, DndWorld<Widget>, VirtualDom) {
         let slot = ModelSlot::default();
         let mut creator = VirtualDom::new(creator_window).with_root_context(slot.clone());
         creator.rebuild_in_place();
-        let model = slot.borrow_mut().take().expect("creator parked the model");
-        (model, creator)
+        let (model, world) = slot.borrow_mut().take().expect("creator parked the model");
+        (model, world, creator)
     }
 
     #[test]
     fn satellite_close_returns_widgets_and_repeats_inert() {
-        let (model, creator) = park_model();
+        let (model, world, creator) = park_model();
+        let _still_open = world.vdom(open_window);
         let initial_count = model.dock.peek().len();
-        // Scope-creating and signal-creating calls need a current scope, not
-        // just a runtime (Signal::new resolves the current scope id).
+        // `Signal::new` and `DndScope` need a current scope, not just a runtime.
         let satellite = creator.in_scope(ScopeId::ROOT, || model.new_satellite(1));
         creator.in_scope(ScopeId::ROOT, || {
             let mut satellites = model.satellites;
@@ -324,7 +314,8 @@ mod tests {
         assert_eq!(model.dock.peek().len(), initial_count - 1);
         assert_eq!(satellite.widgets.peek().len(), 1);
 
-        let mut window = VirtualDom::new(closing_satellite_window)
+        let mut window = world
+            .vdom(closing_satellite_window)
             .with_root_context(model.clone())
             .with_root_context(satellite);
         window.rebuild_in_place();
@@ -340,7 +331,7 @@ mod tests {
 
     #[test]
     fn clone_widget_forks_independent_state() {
-        let (model, creator) = park_model();
+        let (model, _world, creator) = park_model();
         let source = model.dock.peek()[0];
         let clone = creator.in_scope(ScopeId::ROOT, || model.clone_widget(&source));
 
@@ -358,7 +349,7 @@ mod tests {
 
     #[test]
     fn copy_delivery_grows_target_and_keeps_source() {
-        let (model, creator) = park_model();
+        let (model, _world, creator) = park_model();
         let initial_count = model.dock.peek().len();
         let satellite = creator.in_scope(ScopeId::ROOT, || model.new_satellite(1));
         creator.in_scope(ScopeId::ROOT, || {
@@ -380,7 +371,7 @@ mod tests {
         assert_ne!(landed.id, source.id);
         assert_eq!(landed.kind, source.kind);
 
-        // An unknown zone can never lose a widget: it lands in the dock.
+        // An unknown zone falls back to the dock.
         creator.in_scope(ScopeId::ROOT, || {
             model.deliver(landed, ZoneId::new(9999), DropEffect::Move)
         });
@@ -390,7 +381,7 @@ mod tests {
 
     #[test]
     fn initial_dashboard_seeds_every_widget_kind() {
-        let (model, _creator) = park_model();
+        let (model, _world, _creator) = park_model();
         let kinds = model
             .dock
             .peek()

@@ -1,3 +1,4 @@
+use crate::core::access::TryAccess;
 use std::rc::Rc;
 
 use dioxus::prelude::*;
@@ -64,7 +65,7 @@ fn handle_cancel_keyboard_drag<T: DndPayload>(
     {
         return;
     }
-    let active_session = rt.session.try_read().ok().and_then(|s| *s);
+    let active_session = rt.session.try_read().while_alive().and_then(|s| *s);
     let completion = DragCompletion::Cancelled(reason);
     match rt.membership {
         Some(joined) => {
@@ -142,14 +143,14 @@ fn keyboard_navigate<T: DndPayload>(
     let over = rt.dnd.over_peek();
     let query = drop_query(&rt.dnd, payload, active_effect);
     let next = match nav {
-        NavKey::Next => rt.registry.step_sibling_query(over, &query, Step::Next),
-        NavKey::Prev => rt.registry.step_sibling_query(over, &query, Step::Prev),
+        NavKey::Next => rt.registry.step_sibling(over, &query, Step::Next),
+        NavKey::Prev => rt.registry.step_sibling(over, &query, Step::Prev),
         NavKey::Descend => over
-            .and_then(|z| rt.registry.first_child_query(z, &query))
-            .or_else(|| rt.registry.step_sibling_query(over, &query, Step::Next)),
+            .and_then(|z| rt.registry.first_child(z, &query))
+            .or_else(|| rt.registry.step_sibling(over, &query, Step::Next)),
         NavKey::Ascend => over
             .and_then(|z| rt.registry.ascend(z))
-            .or_else(|| rt.registry.step_sibling_query(over, &query, Step::Prev)),
+            .or_else(|| rt.registry.step_sibling(over, &query, Step::Prev)),
     };
     if let Some(next) = next {
         match rt.membership {
@@ -188,7 +189,7 @@ fn keyboard_drop<T: DndPayload>(
         .or_else(|| {
             rt.dnd.payload_peek().and_then(|payload| {
                 let query = drop_query(&rt.dnd, payload, active_effect);
-                rt.registry.step_zone_query(None, &query, Step::Next)
+                rt.registry.step_zone(None, &query, Step::Next)
             })
         });
     let Some(target) = target else {
@@ -198,7 +199,7 @@ fn keyboard_drop<T: DndPayload>(
     if let Some(record) = rt.registry.get(target) {
         if let Some(payload) = rt.dnd.payload_peek() {
             let client = keyboard_drop_points(rt.registry.cached_rect(target));
-            let active_session = rt.session.try_read().ok().and_then(|s| *s);
+            let active_session = rt.session.try_read().while_alive().and_then(|s| *s);
             let delivery = rt.deliver_to(target, client, active_effect);
             if !delivery.is_delivered() {
                 if delivery == DropDelivery::Rejected {
@@ -206,7 +207,8 @@ fn keyboard_drop<T: DndPayload>(
                 }
                 return;
             }
-            if !rt.dnd.dragging_peek() {
+            // The drop handler may already have named where focus goes.
+            if !rt.dnd.dragging_peek() && !rt.dnd.has_refocus_peek() {
                 rt.dnd.request_refocus(payload);
             }
             let name = record.label.unwrap_or_else(|| (strings.zone)(target));

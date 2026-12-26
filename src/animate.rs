@@ -1,5 +1,6 @@
 #![doc = include_str!("../docs/api/animation.md")]
 
+use crate::core::access::TryAccess;
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::fmt::Write as _;
@@ -22,7 +23,6 @@ enum FlipPhase {
     Invert(Point),
 }
 
-/// Tracks the last observed `epoch` and whether any reorder bump has occurred.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EpochState {
     Initial(usize),
@@ -303,15 +303,15 @@ pub fn FlipItem(
                 Ok(r) => {
                     if !measurement_generation
                         .try_read()
-                        .is_ok_and(|g| *g == generation)
+                        .while_alive()
+                        .is_some_and(|g| *g == generation)
                     {
                         return;
                     }
-                    // Subtract any active fallback Invert transform to recover
-                    // the un-transformed layout rect on rapid epoch bumps, while
-                    // passing the transformed visual rect so the active offset
-                    // is folded into the redirected delta.
-                    let active_invert = match phase.try_peek().ok().map(|p| *p) {
+                    // The measured rect includes any active Invert transform: strip it
+                    // for the layout rect, but pass the raw rect as `visual` so the
+                    // redirect keeps the in-flight offset.
+                    let active_invert = match phase.try_peek().while_alive().map(|p| *p) {
                         Some(FlipPhase::Invert(d)) => Some(d),
                         Some(FlipPhase::Rest) | None => None,
                     };
@@ -320,32 +320,34 @@ pub fn FlipItem(
                         Some(d) => raw.translate(Point::new(-d.x, -d.y)),
                         None => raw,
                     };
-                    let old_prev = prev.try_read().ok().and_then(|p| *p);
+                    let old_prev = prev.try_read().while_alive().and_then(|p| *p);
                     let mut entered_invert = false;
                     if let Some(d) = compute_flip_delta(old_prev, raw, now) {
-                        if let Ok(mut p) = phase.try_write() {
+                        if let Some(mut p) = phase.try_write().while_alive() {
                             *p = FlipPhase::Invert(d);
                         }
                         entered_invert = true;
                     }
                     if !entered_invert && active_invert.is_some() {
-                        if let Ok(mut p) = phase.try_write() {
+                        if let Some(mut p) = phase.try_write().while_alive() {
                             *p = FlipPhase::Rest;
                         }
                     }
-                    if let Ok(mut slot) = prev.try_write() {
+                    if let Some(mut slot) = prev.try_write().while_alive() {
                         *slot = Some(now);
                     }
                 }
                 Err(_) => {
                     if measurement_generation
                         .try_read()
-                        .is_ok_and(|g| *g == generation)
+                        .while_alive()
+                        .is_some_and(|g| *g == generation)
                         && phase
                             .try_peek()
-                            .is_ok_and(|p| matches!(*p, FlipPhase::Invert(_)))
+                            .while_alive()
+                            .is_some_and(|p| matches!(*p, FlipPhase::Invert(_)))
                     {
-                        if let Ok(mut p) = phase.try_write() {
+                        if let Some(mut p) = phase.try_write().while_alive() {
                             *p = FlipPhase::Rest;
                         }
                     }
@@ -367,12 +369,14 @@ pub fn FlipItem(
                 let _ = m.get_client_rect().await;
                 if measurement_generation
                     .try_read()
-                    .is_ok_and(|g| *g == generation)
+                    .while_alive()
+                    .is_some_and(|g| *g == generation)
                     && phase
                         .try_peek()
-                        .is_ok_and(|p| matches!(*p, FlipPhase::Invert(_)))
+                        .while_alive()
+                        .is_some_and(|p| matches!(*p, FlipPhase::Invert(_)))
                 {
-                    if let Ok(mut p) = phase.try_write() {
+                    if let Some(mut p) = phase.try_write().while_alive() {
                         *p = FlipPhase::Rest;
                     }
                 }
@@ -414,12 +418,13 @@ pub fn FlipItem(
                 if let Ok(r) = data.get_client_rect().await {
                     if !measurement_generation
                         .try_read()
-                        .is_ok_and(|g| *g == generation)
-                        || prev.try_read().is_ok_and(|p| p.is_some())
+                        .while_alive()
+                        .is_some_and(|g| *g == generation)
+                        || prev.try_read().while_alive().is_some_and(|p| p.is_some())
                     {
                         return;
                     }
-                    if let Ok(mut slot) = prev.try_write() {
+                    if let Some(mut slot) = prev.try_write().while_alive() {
                         *slot = Some(Rect::from(r));
                     }
                 }
@@ -456,14 +461,16 @@ pub fn FlipItem(
                 if let Ok(r) = m.get_client_rect().await {
                     if !measurement_generation
                         .try_read()
-                        .is_ok_and(|g| *g == generation)
+                        .while_alive()
+                        .is_some_and(|g| *g == generation)
                         || !phase
                             .try_peek()
-                            .is_ok_and(|p| matches!(*p, FlipPhase::Rest))
+                            .while_alive()
+                            .is_some_and(|p| matches!(*p, FlipPhase::Rest))
                     {
                         return;
                     }
-                    if let Ok(mut slot) = prev.try_write() {
+                    if let Some(mut slot) = prev.try_write().while_alive() {
                         *slot = Some(Rect::from(r));
                     }
                 }
@@ -555,6 +562,7 @@ mod tests {
     use std::cell::Cell;
 
     use super::*;
+    use crate::test::harness::TestDom;
 
     #[test]
     fn flip_style_preserves_inline_and_namespaced_caller_styles_in_invert_and_rest() {
@@ -623,14 +631,14 @@ mod tests {
     #[test]
     fn changing_duration_or_easing_updates_rest_style_and_keeps_caller_styles() {
         let state = Rc::new(Cell::new((0usize, Duration::from_millis(200), "ease")));
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             flip_config_app,
             FlipConfigProps {
                 state: state.clone(),
             },
         );
         dom.rebuild_in_place();
-        let initial = dioxus_ssr::render(&dom);
+        let initial = dioxus_ssr::render(dom.vdom());
         assert!(initial.contains(
             "color: red; opacity:0.75; transform: none; transition: transform 200ms ease;"
         ));
@@ -639,7 +647,7 @@ mod tests {
         dom.mark_dirty(ScopeId::APP);
         dom.process_events();
         dom.render_immediate(&mut dioxus::core::NoOpMutations);
-        let updated = dioxus_ssr::render(&dom);
+        let updated = dioxus_ssr::render(dom.vdom());
         assert!(updated.contains(
             "color: red; opacity:0.75; transform: none; transition: transform 350ms linear;"
         ));
@@ -730,9 +738,9 @@ mod tests {
             }
         }
 
-        let mut dom = VirtualDom::new(app);
+        let mut dom = TestDom::new(app);
         dom.rebuild_in_place();
-        let html = dioxus_ssr::render(&dom);
+        let html = dioxus_ssr::render(dom.vdom());
         assert!(
             html.contains(r#"<ul class="flip-ul"><li "#) && html.contains(">row</li></ul>"),
             "FlipItem(Li) must render directly inside <ul>: {html}"
@@ -759,9 +767,9 @@ mod tests {
                     }
                 }
             }
-            let mut dom = VirtualDom::new_with_props(app, TagProps { tag });
+            let mut dom = TestDom::new_with_props(app, TagProps { tag });
             dom.rebuild_in_place();
-            dioxus_ssr::render(&dom)
+            dioxus_ssr::render(dom.vdom())
         }
 
         let td_html = render_tag(ElementTag::Td);

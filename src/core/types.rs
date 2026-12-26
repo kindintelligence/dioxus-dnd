@@ -8,10 +8,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 // overwrite hand-picked zones in the registry.
 pub(crate) const AUTO_ID_BASE: u64 = 1 << 32;
 
-// Monotonic identity only; Relaxed suffices and checked_add prevents wrap.
 static NEXT_ID: AtomicU64 = AtomicU64::new(AUTO_ID_BASE);
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
+// Ids need only be unique, not ordered with other memory, so `Relaxed` suffices.
 pub(crate) fn next_auto_id(counter: &AtomicU64, label: &str) -> u64 {
     let mut current = counter.load(Ordering::Relaxed);
     loop {
@@ -216,8 +216,6 @@ impl fmt::Display for DragSessionId {
 pub(crate) struct DragGeneration(u64);
 
 impl DragGeneration {
-    pub(crate) const UNTRACKED: Self = Self(0);
-
     #[must_use]
     pub(crate) fn next() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -230,8 +228,6 @@ impl DragGeneration {
 pub struct SettleGeneration(u64);
 
 impl SettleGeneration {
-    pub(crate) const UNTRACKED: Self = Self(0);
-
     #[must_use]
     pub(crate) fn next() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -844,7 +840,10 @@ pub struct DropOutcome<T> {
     /// The payload that was being dragged.
     pub payload: T,
     /// The zone the drag originated from, if the `Draggable` declared one.
-    pub from: Option<ZoneId>,
+    pub source: Option<ZoneId>,
+    /// The drag's identity, as the zone's `accepts` filter saw it in
+    /// [`DropQuery::drag_id`](crate::core::DropQuery::drag_id).
+    pub drag_id: Option<DragId>,
     /// The zone that received the drop.
     pub to: ZoneId,
     /// The resolved effect: the drag's base effect with any modifier keys
@@ -869,7 +868,8 @@ impl<T> DropOutcome<T> {
     pub const fn new(payload: T, to: ZoneId) -> Self {
         Self {
             payload,
-            from: None,
+            source: None,
+            drag_id: None,
             to,
             effect: DropEffect::Move,
             mode: DragMode::Pointer(PointerKind::Mouse),
@@ -881,8 +881,14 @@ impl<T> DropOutcome<T> {
     }
 
     #[must_use]
-    pub const fn with_from(mut self, from: Option<ZoneId>) -> Self {
-        self.from = from;
+    pub const fn with_source(mut self, source: Option<ZoneId>) -> Self {
+        self.source = source;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_drag_id(mut self, drag_id: Option<DragId>) -> Self {
+        self.drag_id = drag_id;
         self
     }
 

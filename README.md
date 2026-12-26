@@ -86,7 +86,7 @@ fn App() -> Element {
                 on_drop: move |o: DropOutcome<Card>| {
                     tracing::info!("dropped card {}", o.payload.id);
                 },
-                accepts: move |c: Card| c.id != 0,
+                accepts: move |q: DropQuery<Card>| q.payload.id != 0,
                 class: "rounded border-2 border-dashed p-4 data-over:border-blue-500 data-rejected:border-red-400",
                 "Drop here"
             }
@@ -113,7 +113,7 @@ fn App() -> Element {
 | Multi-select | `use_selection`, `SelectableDraggable`, `SelectionCount` | [multiselect](docs/concepts/multiselect.md) | [api](docs/api/multiselect.md) |
 | File drops | `FileDropZone`, `FileFilter`, `FileDrop` | [file-drops](docs/concepts/file-drops.md) | [api](docs/api/file-drops.md) |
 | External in / Drag out | `ExternalDropZone`, `ExternalDragSource`, `TypedDragSource` | [external](docs/concepts/external-content.md) · [drag-out](docs/concepts/drag-out.md) | [in](docs/api/external-content.md) · [out](docs/api/drag-out.md) |
-| Multi-window desktop | `DndWorld`, `MultiWindowProvider`, `use_dnd_model`, `DndScope` | [multi-window](docs/concepts/multi-window.md) | [api](docs/api/multi-window.md) |
+| Multi-window desktop | `DndWorld`, `MultiWindowProvider`, `use_dnd_world_with`, `DndScope` | [multi-window](docs/concepts/multi-window.md) | [api](docs/api/multi-window.md) |
 | Virtualized lists | `DropZone`, `SortableGroup`, `AutoScroll`, `use_rect_refresh` | [virtualized-lists](docs/concepts/virtualized-lists.md) | [core](docs/api/core.md) |
 | Mixing payload types | `BridgeDropZone`, `bridge_drop_zone!`, `use_bridge_world` | [mixing-types](docs/concepts/mixing-payload-types.md) | [api](docs/api/mixing-payload-types.md) |
 | Motion & auto-scroll | `FlipItem`, `AutoScroll`, `use_rect_refresh` | [animation](docs/concepts/animation.md) · [autoscroll](docs/concepts/autoscroll.md) | [flip](docs/api/animation.md) · [scroll](docs/api/autoscroll.md) |
@@ -128,7 +128,7 @@ demos include source code and prop tables):
 | Boards (`SortableGroup` · FLIP · WIP caps) | Native `<table>` (`ElementTag::Tr` · `Th`) |
 |:---:|:---:|
 | ![Sprint board: multi-column Kanban with FLIP reflow and WIP limits](assets/components/sprint-board.gif) | ![Data table: native HTML table row and column reordering](assets/components/data-table.gif) |
-| **Scheduling (`accepts_query` · `DropEffect` · overtime rules)** | **Canvas (`CanvasDropZone` · snap · zoom & pan)** |
+| **Scheduling (`accepts` · `DropEffect` · overtime rules)** | **Canvas (`CanvasDropZone` · snap · zoom & pan)** |
 | ![Shift roster: dynamic acceptance rules, overtime highlights, and drop-settle](assets/components/roster.gif) | ![Workflow builder: node canvas with snap-to-grid and live edges](assets/components/workflow.gif) |
 | **Nested trees (`TreeNodeTarget` · `DropIntent`)** | **Multi-select stacks (`SelectableDraggable` · `SelectionCount`)** |
 | ![Project files: hierarchical tree reordering and spring-loaded folders](assets/components/project-files.gif) | ![Mailbox: multi-select email stacks dragged into triage zones](assets/components/mailbox.gif) |
@@ -145,7 +145,7 @@ plain CSS `[data-*]` selectors:
 | `data-over` | `DropZone`, `SortableGroup`, `SortableItem`, `FileDropZone`, `ExternalDropZone` | a compatible drag hovers the zone |
 | `data-active` | `DropZone`, `SortableGroup`, `SortableItem`, `CanvasDropZone` | a compatible drag is in flight anywhere |
 | `data-rejected` | `DropZone`, `CanvasDropZone`, `BridgeDropZone`, `SortableGroup`, `SortableItem`, `TreeNodeTarget` | a rejecting drag hovers the zone |
-| `data-drop-target` | `SortableList` / `SortableGrid` items | hovered as the drop slot |
+| `data-drop-target` | `SortableList` / `SortableGrid` items | the item whose slot the drop takes |
 | `data-edge` | `DropZone` with `edge` set, `SortableItem` | `"top" \| "bottom" \| "left" \| "right"` |
 | `data-intent` | `TreeNodeTarget` | `"before" \| "after" \| "into"` |
 | `data-selected` | `SelectableDraggable`, `SortableItem` with `selection` | item is selected |
@@ -199,8 +199,7 @@ mod multi_window {
     }
 
     fn board_window() -> Element {
-        let _world = use_dnd_world::<Card>();
-        let _model = use_dnd_model(Model::new);
+        let (_world, _model) = use_dnd_world_with::<Card, _>(Model::new);
         let mut show_tray = use_signal(|| false);
         rsx! {
             MultiWindowProvider::<Card> {

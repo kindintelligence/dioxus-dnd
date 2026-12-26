@@ -1,3 +1,4 @@
+use crate::core::access::TryAccess;
 use dioxus::prelude::*;
 
 use crate::a11y::use_reduced_motion_css;
@@ -20,8 +21,8 @@ pub fn DndProvider<T: DndPayload>(
     /// this provider's zones.
     #[props(default)]
     release: ReleasePolicy<T>,
-    /// Optional drag lifecycle observer. Only subscribes to the drag monitor
-    /// when `Some` (zero overhead when omitted or `None`).
+    /// Drag lifecycle observer; the drag monitor is subscribed only while this
+    /// is `Some`.
     #[props(default)]
     on_event: Option<EventHandler<DndEvent<T>>>,
     children: Element,
@@ -45,7 +46,7 @@ pub fn DndProvider<T: DndPayload>(
     let mut monitor_id = use_hook(|| CopyValue::new(None::<MonitorId>));
     let dispatch = use_hook(move || {
         Callback::new(move |event: DndEvent<T>| {
-            let handler = latest_on_event.try_read().ok().and_then(|h| *h);
+            let handler = latest_on_event.try_read().while_alive().and_then(|h| *h);
             if let Some(handler) = handler {
                 handler.call(event);
             }
@@ -59,7 +60,7 @@ pub fn DndProvider<T: DndPayload>(
         }
     });
     use_effect(use_reactive!(|has_on_event| {
-        let current = monitor_id.try_read().ok().and_then(|id| *id);
+        let current = monitor_id.try_read().while_alive().and_then(|id| *id);
         match (has_on_event, current) {
             (true, None) => {
                 let id = dnd.monitor_mut().subscribe(dispatch);
@@ -73,11 +74,11 @@ pub fn DndProvider<T: DndPayload>(
         }
     }));
     use_drop(move || {
-        if let Some(id) = monitor_id.try_read().ok().and_then(|id| *id) {
+        if let Some(id) = monitor_id.try_read().while_alive().and_then(|id| *id) {
             if dnd.alive() {
                 dnd.monitor_mut().unsubscribe(id);
             }
-            if let Ok(mut slot) = monitor_id.try_write() {
+            if let Some(mut slot) = monitor_id.try_write().while_alive() {
                 *slot = None;
             }
         }
@@ -100,14 +101,8 @@ mod tests {
     use crate::core::hooks::use_dnd;
     use crate::core::state::DndContext;
     use crate::core::types::{Point, Rect, ZoneId};
+    use crate::test::harness::{flush_effects, TestDom};
     use crate::test::{drag_sim, DragSimProbe};
-
-    fn flush_effects(dom: &mut VirtualDom) {
-        for _ in 0..3 {
-            dom.process_events();
-            dom.render_immediate(&mut dioxus::core::NoOpMutations);
-        }
-    }
 
     #[derive(Clone, Props)]
     struct ProviderEventProps {
@@ -156,7 +151,7 @@ mod tests {
         let subscribe = Rc::new(Cell::new(false));
         let events = Rc::new(RefCell::new(Vec::new()));
         let dnd_slot = Rc::new(Cell::new(None));
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             provider_event_app,
             ProviderEventProps {
                 subscribe: subscribe.clone(),
@@ -179,10 +174,14 @@ mod tests {
         assert!(dom.in_runtime(|| dnd.monitor_has_listeners()));
 
         let mut sim = drag_sim::<u32>();
-        sim.place(&dom, ZoneId::new(10), Rect::new(0.0, 0.0, 100.0, 100.0));
-        sim.pick_up_from(&dom, 42u32, Some(ZoneId::new(1)));
-        sim.move_to(&dom, Point::new(50.0, 50.0));
-        assert_eq!(sim.release(&dom), Some(ZoneId::new(10)));
+        sim.place(
+            dom.vdom(),
+            ZoneId::new(10),
+            Rect::new(0.0, 0.0, 100.0, 100.0),
+        );
+        sim.pick_up_from(dom.vdom(), 42u32, Some(ZoneId::new(1)));
+        sim.move_to(dom.vdom(), Point::new(50.0, 50.0));
+        assert_eq!(sim.release(dom.vdom()), Some(ZoneId::new(10)));
 
         let captured = events.borrow();
         assert!(
@@ -227,7 +226,7 @@ mod tests {
         let subscribe = Rc::new(Cell::new(true));
         let events = Rc::new(RefCell::new(Vec::new()));
         let dnd_slot = Rc::new(Cell::new(None));
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             provider_event_app,
             ProviderEventProps {
                 subscribe,
@@ -241,10 +240,14 @@ mod tests {
         assert!(dom.in_runtime(|| dnd.monitor_has_listeners()));
 
         let mut sim = drag_sim::<u32>();
-        sim.place(&dom, ZoneId::new(10), Rect::new(0.0, 0.0, 100.0, 100.0));
-        sim.pick_up(&dom, 7u32);
-        sim.move_to(&dom, Point::new(25.0, 25.0));
-        assert_eq!(sim.release(&dom), Some(ZoneId::new(10)));
+        sim.place(
+            dom.vdom(),
+            ZoneId::new(10),
+            Rect::new(0.0, 0.0, 100.0, 100.0),
+        );
+        sim.pick_up(dom.vdom(), 7u32);
+        sim.move_to(dom.vdom(), Point::new(25.0, 25.0));
+        assert_eq!(sim.release(dom.vdom()), Some(ZoneId::new(10)));
 
         let captured = events.borrow();
         assert!(captured.iter().any(|e| matches!(e, DndEvent::Started(_))));

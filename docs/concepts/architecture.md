@@ -11,13 +11,13 @@ over 10,000 virtualized rows) and [Standup](https://kindintelligence.github.io/d
 
 ## The mental model
 
-- **State store (`DndContext<T>` via `use_dnd`):** A `Copy` handle over `Store<DragState<T>>` plus a
-  private sidecar for identity, sessions, live effect, and terminal phase. Payloads travel as plain
-  `Clone` Rust values. Per-field lenses keep updates granular: `dnd.over()` reruns only on hover
-  changes, while `dnd.pointer()` reruns per pointer move (for overlays).
+- **State store (`DndContext<T>` via `use_dnd`):** A `Copy` handle over a reactive store plus a
+  private sidecar for sessions, live effect, and rejection. Payloads travel as plain `Clone` Rust
+  values. Per-field lenses keep updates granular: `dnd.over()` reruns only on hover changes, while
+  `dnd.pointer()` reruns per pointer move (for overlays).
 - **Zone registry (`ZoneRegistry<T>` via `use_zone_registry`):** Tracks mounted drop zones only,
   unmounting them on drop so virtualized lists stay small. Powers pointer hit-testing
-  (`resolve_hover`, `resolve`, raw `hit_test`) and spatial keyboard navigation (`step_zone_query`,
+  (`resolve_hover`, `resolve`, raw `hit_test`) and spatial keyboard navigation (`step_zone`,
   top-to-bottom then reading order, mirrored under `Direction::Rtl`). Cached rects measure fresh at
   pickup and re-measure on `RectRefresh` (`use_rect_refresh`, pinged by `AutoScroll`), re-resolving
   hover once measurement settles.
@@ -31,7 +31,7 @@ over 10,000 virtualized rows) and [Standup](https://kindintelligence.github.io/d
 Drop delivery crosses synchronous user callbacks (`on_drop`, source completion, and cleanup) that
 may unmount participants or start replacement drag N+1 before drag N returns. Protocol rules:
 
-1. Commit N's source result before calling receiver code so a reentrant `begin_from` for N+1 mints a
+1. Commit N's source result before calling receiver code so a reentrant start for N+1 mints a
    fresh world generation and refuses N's committed session.
 2. Take N's completion slot before invoking its source callback so reentrancy cannot run it twice.
 3. After user code returns, re-read source-session ownership and live dragging state before clearing
@@ -52,7 +52,9 @@ fn TrashZone(on_trash: EventHandler<DropOutcome<Card>>) -> Element {
         rec.label = Some("Trash".into());
         registry.register(rec)
     });
-    use_drop(move || registry.unregister(id));
+    // Unregister this registration, not the id: a remounted zone may have
+    // re-registered the same id before this drop runs.
+    use_drop(move || registry.unregister(reg));
     let cls = if dnd.over() == Some(id) { "hot" } else if dnd.dragging() { "armed" } else { "" };
     rsx! {
         div {

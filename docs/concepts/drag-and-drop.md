@@ -8,7 +8,7 @@ Live demo: [Reading list](https://kindintelligence.github.io/dioxus-dnd/reading-
 
 ## Mental model
 
-`DndProvider<T>` creates a drag world backed by `Store<DragState<T>>` in Dioxus context for any
+`DndProvider<T>` creates a drag world backed by a reactive store in Dioxus context for any
 `T: Clone + PartialEq` - no serialization or `DataTransfer`. `Draggable<T>` pushes its `payload` on
 pickup; `DropZone<T>` receives `DropOutcome<T>` in `on_drop`. The compiler ensures `Draggable<Card>`
 only lands on `DropZone<Card>`. Need multiple types? See
@@ -31,7 +31,7 @@ fn App() -> Element {
             }
             DropZone::<Card> {
                 label: "Archive",
-                accepts: move |c: Card| c.id != 0,
+                accepts: move |q: DropQuery<Card>| q.payload.id != 0,
                 on_drop: move |o: DropOutcome<Card>| tracing::info!("card {}", o.payload.id),
                 "Drop here"
             }
@@ -47,10 +47,11 @@ fn App() -> Element {
 
 ## Core capabilities
 
-- **`DropOutcome<T>`:** Delivers `payload`, `from` (`Draggable::zone`), `to`, `effect`
+- **`DropOutcome<T>`:** Delivers `payload`, `source` (`Draggable::zone`), `drag_id`, `to`, `effect`
   ([Drop effects](drop-effects.md)), `mode` (`Pointer(PointerKind)`/`Keyboard`),
   `client`/`element`/`grab` coordinates (`element - grab` is top-left placement), and `edge`.
-- **`accepts`:** Cheap, pure payload filter evaluated on hover and delivery. Rejecting zones never
+- **`accepts`:** Cheap, pure filter over a `DropQuery<T>` (`payload`, `source` zone,
+  `proposed_effect`, `mode`, `drag_id`), evaluated on hover and delivery. Rejecting zones never
   highlight, skip keyboard nav, and fall through to acceptable zones beneath.
 - **Insertion edges:** Pass `edge: EdgeSet::Vertical` (or `Horizontal`) for live `data-edge` hover
   attributes and `DropOutcome::edge` (always `None` for keyboard drops; treat as append).
@@ -60,7 +61,7 @@ fn App() -> Element {
   `modifiers` constrains motion; automatically skipped during `DragMode::Keyboard`).
 - **Built-in defaults:** Keyboard drag (Space/Enter, arrows, Escape), scroll-friendly touch
   ([Touch and input](touch-and-input.md)), 8px click `activation` distance, 48px near-miss snap
-  with re-measure retry, `data-rejected` feedback on refusing targets, semantic `as_tag: ElementTag`
+  on freshly measured rects, `data-rejected` feedback on refusing targets, semantic `as_tag: ElementTag`
   wrappers, optional `DndProvider { on_event }`, and automatic nested zone hierarchy.
 
 ## Gotchas
@@ -70,7 +71,7 @@ fn App() -> Element {
 - **Wrapper elements are real:** Forwarded `class`/`style` targets the wrapper (default `div`; set
   `as_tag: ElementTag` or use `use_drop_zone_attrs` / `use_draggable_attrs` for semantic HTML; see
   [Styling](styling.md)).
-- **Set `zone` to populate `from`:** `DropOutcome::from` is `None` unless `Draggable` sets `zone`.
+- **Set `zone` to populate `source`:** `DropOutcome::source` is `None` unless `Draggable` sets `zone`.
 - **Mount one `LiveRegion` per provider:** Without it, keyboard drags work silently
   ([Accessibility](accessibility.md)).
 - **Overlaps follow `priority`, then registry order:** Higher `priority` wins first, breaking ties

@@ -5,7 +5,7 @@ use std::time::Duration;
 use dioxus::core::Task;
 use dioxus::prelude::*;
 
-use crate::core::platform::TryAccess;
+use crate::core::access::TryAccess;
 use crate::core::types::{Point, PointerId, PointerKind, TouchSense};
 
 /// Long-press threshold for [`TouchSense::Auto`] (matches mobile/dnd-kit conventions).

@@ -63,7 +63,7 @@ on first render without an ancestor `DndProvider::<Vec<K>>`.
 | `item` | `K` | required | Item key (`DndPayload`: `Clone + PartialEq + 'static`). |
 | `selection` | `Selection<K>` | required | Shared selection handle from `use_selection`. |
 | `ordered` | `Option<SelectionOrder<K>>` | `None` | Shared `O(1)` visual item order enabling Shift-click contiguous range selection via `Selection::click_in_order` (also accepts `Vec<K>` via `Into`). |
-| `zone` | `Option<ZoneId>` | `None` | Source zone reported in `DropOutcome::from`. |
+| `zone` | `Option<ZoneId>` | `None` | Source zone reported in `DropOutcome::source`. |
 | `effect` | `DropEffect` | `Move` | Base drop effect; modifier keys can override at release. |
 | `disabled` | `bool` | `false` | Disables dragging when `true`. |
 | `touch` | `TouchSense` | `TouchSense::Auto` | Touch activation policy. |
@@ -96,15 +96,15 @@ marker; write `SelectionCount::<K> {}`).
 Pass `selection: Some(sel)` (or `selection: sel`) to `SortableGroup::<K>` or
 `SortableCollection::<K>` inside `SortableProvider::<K>` to enable click/Ctrl/Cmd/Shift range
 selection, `data-selected`, multi-item batch dragging, and `SelectionCount::<K>` inside
-`SortableOverlay::<K>`. Apply resulting `ReorderEvent<K>` batches (all four helpers require
-`K: Eq + Hash` for `O(N + S)` single-pass indexing) with:
+`SortableOverlay::<K>`. The same helpers that apply single-item moves apply the resulting
+`ReorderEvent<K>` batches (all four require `K: Eq + Hash` for `O(N + S)` single-pass indexing),
+so adding `selection` needs no handler change:
 
-- `apply_multi_reorder(&mut Vec<K>, &ReorderEvent<K>) -> ReorderOutcome` and
-  `apply_multi_reorder_by(&mut Vec<T>, &ReorderEvent<K>, key) -> ReorderOutcome` for single lists.
-- `apply_multi_group_reorder(&mut HashMap<SortableGroupId, Vec<K>, S>, &ReorderEvent<K>)` and
-  `apply_multi_group_reorder_by(&mut HashMap<SortableGroupId, Vec<T>, S>, &ReorderEvent<K>, key)`
-  for multi-column boards (both returning `ReorderOutcome` and delegating to single-item helpers
-  when `event.selected.len() <= 1`). See [docs/api/sortable-lists.md](sortable-lists.md).
+- `apply_reorder(&mut Vec<K>, &ReorderEvent<K>) -> ReorderOutcome` and
+  `apply_reorder_by(&mut Vec<T>, &ReorderEvent<K>, key) -> ReorderOutcome` for single lists.
+- `apply_group_reorder(&mut HashMap<SortableGroupId, Vec<K>, S>, &ReorderEvent<K>)` and
+  `apply_group_reorder_by(&mut HashMap<SortableGroupId, Vec<T>, S>, &ReorderEvent<K>, key)`
+  for multi-column boards. See [docs/api/sortable-lists.md](sortable-lists.md).
 
 ## `Selection`, `SelectionOrder`, and selection hooks
 

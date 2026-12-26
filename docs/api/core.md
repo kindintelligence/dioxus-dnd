@@ -7,6 +7,16 @@ Concept guide: [docs/concepts/architecture.md](../concepts/architecture.md). Rea
 re-exported here (`DndProvider`, `Draggable`, `DropZone`, `DragHandle`, `NoDrag`, `DragOverlay`,
 `SettleSlot`, `ParentZone`) are documented in [docs/api/drag-and-drop.md](drag-and-drop.md).
 
+`dioxus_dnd::prelude` re-exports only the app-facing names. Import these from `dioxus_dnd::core`
+instead: geometry and viewport helpers (`edge_of`, `effective_effect`, `apply_modifiers`,
+`client_point`, `element_point`, `screen_to_world`, `world_to_screen`, `screen_delta_to_world`,
+`world_delta_to_screen`), the gesture machine (`transition`, `transition_with`, `GesturePhase`,
+`GestureEvent`, `GestureEffect`, `Promotion`, `PointerId`), collision internals (`Collision`,
+`CollisionRequest`, `ZoneCandidate`, `rank_collisions`), `Step`, `SettleGeneration`, and
+multi-window/bridge plumbing (`GlobalPoint`, `GlobalDrop`, `ScaleFactor`, `FocusStamp`,
+`WindowGeometry`, `WindowRecord`, `ZoneLocation`, `JoinedWindow`, `use_joined_window`,
+`use_bridge_world`, `BridgeGeometry`).
+
 ```rust,no_run
 use dioxus::prelude::*;
 use dioxus_dnd::prelude::*;
@@ -28,9 +38,10 @@ fn TargetInspector() -> Element {
 Core, platform-dependency-free lifetime primitives re-exported in the prelude (wiring and teardown:
 [docs/api/multi-window.md](multi-window.md)):
 
-- `use_dnd_model<M>(init)` runs `init` once under process-lived `UnsyncStorage` (signals) and
-  `SyncStorage` (`Store` subscriptions) owners, provides `M` in context, and returns it. Allocate
-  owner-backed values synchronously inside `init`; existing signals/stores cannot be reparented.
+- `use_dnd_world_with(init)` creates a world and runs `init` once inside its storage, providing
+  both in context; the model lives exactly as long as the world (any joined or `world.vdom` window
+  keeps it). Allocate owner-backed values synchronously inside `init`; existing signals/stores
+  cannot be reparented. For one component's state use Dioxus's `use_context_provider`.
 - `DndScope::new()` creates an `Rc`-shared reclaimable owner pair; `scope.with(|| ...)` allocates
   signals or stores under it inside an active Dioxus runtime. State lives until the last clone
   drops, which must happen only after all owned read/write guards release (recycling borrowed
@@ -39,7 +50,7 @@ Core, platform-dependency-free lifetime primitives re-exported in the prelude (w
 ## `DndContext<T>`
 
 `Copy` handle to shared drag state, provided by `use_dnd_provider` or `DndProvider` and consumed
-via `use_dnd`. Backed by `Store<DragState<T>>` with per-field lenses so render-time reads subscribe
+via `use_dnd`. Backed by a reactive store with per-field lenses so render-time reads subscribe
 only to the field touched.
 
 Read accessors:
@@ -62,7 +73,7 @@ Drive and helper methods:
 
 | Method | Behavior |
 |---|---|
-| `start(payload, source, pointer, grab, effect, mode)` | Starts a custom drag, resetting all fields (`mode` carries `PointerKind`; `source_rect` defaults to `None`). |
+| `start(start)` | Starts a custom drag from a `DragStart<T>`, resetting all fields. |
 | `start_with_id(id, start)` | Starts a drag with explicit `DragId` and `DragStart<T>` (non-exhaustive: `DragStart::new(payload, pointer)` plus `with_source`, `with_grab`, `with_effect`, `with_mode`, `with_pointer_kind`, `with_source_rect`). |
 | `update_pointer(point)` | Granular, equality-guarded pointer update. Exact `(0, 0)` is accepted only within 256 CSS px of the prior point, filtering synthetic viewport jumps. |
 | `enter(zone)` / `leave(zone)` | Granular hover updates (no-op unless dragging). `leave` clears only if `zone` is still current. |
@@ -75,26 +86,9 @@ Drive and helper methods:
 | `request_refocus(payload)` / `claim_refocus(&payload)` | Schedules or consumes (`T: PartialEq`, first claimant wins) post-keyboard-drop focus restoration. |
 | `announce(msg)` | Pushes text to `LiveRegion`. |
 | `snapshot()` | Returns `DragSnapshot<T>` with identity, session, target, geometry, and input metadata. |
-| `from_parts(state, announcement)` | Wraps caller-owned store and announcement signal (store stays authoritative). Prefer `use_dnd_provider`. |
 
 `Draggable` drags are session-tracked (`DragSessionId`) so `on_drag_end` fires once even if the
 source unmounts mid-drop.
-
-## `DragState<T>`
-
-`#[non_exhaustive]` `Store` record (`DragState::default()` is idle: all `None`, zero points):
-
-| Fields | Type | Meaning |
-|---|---|---|
-| `payload` | `Option<T>` | Active or settling payload. |
-| `source` / `over` | `Option<ZoneId>` | Origin zone / currently hovered zone. |
-| `pointer` / `grab` | `Point` | Client pointer position / grab offset inside dragged element. |
-| `effect` / `mode` | `DropEffect` / `DragMode` | Requested effect / `Pointer(PointerKind)` or `Keyboard`. |
-| `source_rect` / `settle` | `Option<Rect>` | Pickup rect for size-matched ghosts / settle destination (`dragging()` false, `payload` readable). |
-| `refocus` | `Option<T>` | Payload awaiting post-keyboard-drop focus restoration. |
-
-Stable identity, tracked session, live modifier-adjusted effect, and terminal phase are read via
-`DndContext` accessors rather than `DragState` fields.
 
 ## Hooks and native event helpers
 
@@ -110,7 +104,7 @@ Stable identity, tracked session, live modifier-adjusted effect, and terminal ph
 | `client_point(&DragEvent)` | `Point` | Viewport coordinates of a native `DragEvent`. |
 | `element_point(&DragEvent)` | `Point` | Element-relative coordinates of a native `DragEvent`. |
 
-`use_bridge_world`, `BridgeGeometry`, and `BridgeWorld` are documented in
+`use_bridge_world` and `BridgeGeometry` are documented in
 [docs/api/mixing-payload-types.md](mixing-payload-types.md).
 
 ## Zone registry
@@ -121,11 +115,11 @@ candidates before invoking acceptance callbacks, making reentrant mutations safe
 
 ### `ZoneRecord<T>`
 
-`#[non_exhaustive]`; construct via `ZoneRecord::new(id, on_drop)` and set optional fields (rich
-query/effect/edge policy is set via `DropZone` props). Methods: `accepts_payload(&payload)` (true
-if `accepts` is `None`), `cached_rect()`, `mounted_handle()`. Fields: `id: ZoneId`,
-`parent: Option<ZoneId>` (enclosing zone), `label: Option<String>`,
-`on_drop: Callback<DropOutcome<T>>`, `accepts: Option<Callback<T, bool>>`, `priority: i32`
+`#[non_exhaustive]`; construct via `ZoneRecord::new(id, on_drop)` and set optional fields
+(effect/edge policy is set via `DropZone` props). Methods: `cached_rect()`, `mounted_handle()`.
+Fields: `id: ZoneId`, `parent: Option<ZoneId>` (enclosing zone), `label: Option<String>`,
+`on_drop: Callback<DropOutcome<T>>`, `accepts: Option<Callback<DropQuery<T>, bool>>` (`None`
+accepts every drag), `priority: i32`
 (collision tie-breaker, higher wins, default `0`), `mounted: Option<Rc<MountedData>>` (update via
 `set_mounted`), and `rect: Option<Rect>` (update via `set_rect_if_present`).
 
@@ -141,13 +135,13 @@ Registration and measurement (`ZoneRegistration` tokens expose `const fn`
 | Method | Behavior |
 |---|---|
 | `new()` | Creates an empty registry in the current scope (`Default` delegates to `new`). Prefer `use_dnd_provider`. |
-| `register(record)` | Adds or replaces in place; returns `ZoneRegistration` (`zone_id() -> ZoneId`). |
-| `unregister(id)` / `unregister_registration(reg)` | Removes zone on unmount; the registration form ignores stale tokens. |
+| `register(record)` | Adds or replaces in place; returns a `#[must_use]` `ZoneRegistration` (`zone_id() -> ZoneId`). |
+| `unregister(reg)` | Removes the zone on unmount; a stale token (a same-id replacement registered since) is ignored. |
 | `sync_label(id, label)` | In-place label sync; no-op if unchanged or unknown. |
 | `release_policy()` / `set_release_policy(policy)` | Reads or updates collision detector, recovery radius, and hover retention. |
 | `set_mounted(reg, mounted)` / `set_rect_if_present(reg, rect)` | Updates only if `reg` is still current; never resurrects unmounted zones. |
 | `set_rect(id, rect)` | Synchronous rect write for layout adapters and headless tests. |
-| `refresh_rects()` / `measure_all()` | Re-measures mounted zones: fire-and-forget (`refresh_rects`) or `async` awaited (`measure_all`). |
+| `refresh_rects()` / `measure_all()` | Re-measures mounted zones: fire-and-forget (`refresh_rects`) or `async` awaited (`measure_all`). With the `web` feature both read rects synchronously, so `cached_rect` is fresh when the call returns. |
 
 Lookups (non-subscribing peeks except `records()`), spatial keyboard navigation (top-to-bottom with
 1 CSS px row tolerance, then `Ltr`/`Rtl` reading order; unmeasured last), and hit-testing:
@@ -156,12 +150,12 @@ Lookups (non-subscribing peeks except `records()`), spatial keyboard navigation 
 |---|---|
 | `get(id)` / `cached_rect(id)` / `mounted_handle(id)` / `contains(id)` | Single-zone queries; check `contains` before ascending across mixed-type `parent` ids. |
 | `records()` | All records in registration order (subscribing read for renderers/devtools). |
-| `acceptable_query(&query)` | Filters and negotiates `accepts`, `accepts_query`, and `allowed_effects` (`DropQuery::new(payload)` for payload-only). |
+| `acceptable(&query)` | Filters and negotiates `accepts` and `allowed_effects` (`DropQuery::new(payload)` for payload-only). |
 | `direction()` / `set_direction(dir)` | Spatial ordering direction (`DndProvider::dir` syncs it). |
-| `step_zone_query(current, &query, step)` | Cyclic `Step::Next` / `Step::Prev` acceptable zone in spatial order. |
+| `step_zone(current, &query, step)` | Cyclic `Step::Next` / `Step::Prev` acceptable zone in spatial order. |
 | `parent_of(id)` / `ascend(current)` | Raw parent vs parent present in this registry. |
-| `children_of_query(parent, &query)` / `first_child_query(id, &query)` / `step_sibling_query(current, &query, step)` | Spatially ordered hierarchical queries (`parent: None` = root level; `step` is `Step::Next` / `Step::Prev`). |
-| `hit_test(point)` | Last record in registry order containing `point` (CSS `z-index`, stacking contexts, and portals are not inspected). |
+| `children_of(parent, &query)` / `first_child(id, &query)` / `step_sibling(current, &query, step)` | Spatially ordered hierarchical queries (`parent: None` = root level; `step` is `Step::Next` / `Step::Prev`). |
+| `hit_test(point)` | Highest-`priority` record containing `point`, breaking ties by last in registry order (CSS `z-index`, stacking contexts, and portals are not inspected). |
 | `resolve(&query, point, active_rect, max_distance)` | Full target policy + collision detector + effect negotiation. Default `PointerWithin` prefers later containing zone, then nearest edge within `max_distance` (48px default). |
 | `resolve_hover(&query, point, active_rect, current)` | Policy resolution with optional `HoverRetention::Sticky` retention of `current`. |
 
@@ -169,7 +163,9 @@ Lookups (non-subscribing peeks except `records()`), spatial keyboard navigation 
 
 Type-erased re-measure channel shared across a provider tree (nested providers inherit the
 outermost; `AutoScroll` pings it automatically; idle providers skip work): `RectRefresh::new()`
-(`Default`), `refresh_all()`, `len()`, and `is_empty()`.
+(`Default`), `refresh_all()`, `len()`, and `is_empty()`. Under `web`, a `Draggable` pointer drag
+also re-measures on any page or container scroll by itself; ping `refresh_all()` for layout shifts
+that do not scroll (an expanding panel, a resized sidebar).
 
 ## Collision and release policy
 
@@ -212,6 +208,12 @@ fn App() -> Element {
 - `HoverRetention`: `Exact` (default; hover clears immediately on miss) or `Sticky` (retains the
   current acceptable target across an exact miss within `recovery_radius`, 48px default; final
   release still runs the detector and effect negotiation).
+- **Release order.** Every pointer release (a `Draggable` in its own window or over a foreign one,
+  `DndWorld::drop_at_global`, and `DragSim::release`) re-measures the receiving window's zones,
+  then takes an exact hit on those fresh rects (detector at `max_distance` 0), and only then the
+  best acceptable zone within `recovery_radius`. Choosing the target runs each zone's `accepts`
+  at most once; delivery then re-checks the receiving zone once more. Where rects can only be read
+  asynchronously (desktop), the drop lands once they are.
 
 ## Lifecycle monitoring
 
@@ -223,7 +225,7 @@ fn App() -> Element {
 
 Pure pointer-drag state machine: `transition(phase, event, threshold)` (uses
 `Promotion::Distance`) and `transition_with(phase, event, threshold, promotion)` (both in
-`dioxus_dnd::prelude` and `dioxus_dnd::core`). `threshold` is CSS px travel; release inside it
+`dioxus_dnd::core`, not the prelude). `threshold` is CSS px travel; release inside it
 emits `Tap`.
 
 ```rust
@@ -287,7 +289,7 @@ Also in `core::types`: `Edge`, `EdgeSet`, `edge_of`, `DropOutcome`
 | `core::hooks` | this file; bridge items in [mixing-payload-types.md](mixing-payload-types.md) |
 | `core::types` | this file, [drag-and-drop.md](drag-and-drop.md), [drop-effects.md](drop-effects.md) |
 | `core::components` | [drag-and-drop.md](drag-and-drop.md); `BridgeDropZone` in [mixing-payload-types.md](mixing-payload-types.md) |
-| `core::model` | this file (`DndScope`, `use_dnd_model`); [drop-effects.md](drop-effects.md) |
+| `core::model` | this file (`DndScope`); [drop-effects.md](drop-effects.md) |
 | `core::modifiers`, `core::viewport` | [canvas.md](canvas.md) |
 | `core::strings` | [localization.md](localization.md) |
-| `core::world` | [multi-window.md](multi-window.md) |
+| `core::world` | [multi-window.md](multi-window.md) (`use_dnd_world`, `use_dnd_world_with`) |

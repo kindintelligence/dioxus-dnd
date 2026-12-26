@@ -1,10 +1,11 @@
 # Mixing payload types API reference
 
 Drop targets shared across coexisting payload worlds: `BridgeDropZone<A, B>`, the N-world
-`bridge_drop_zone!` macro, `use_bridge_world`, `BridgeGeometry`, and `BridgeWorld`.
+`bridge_drop_zone!` macro, and `use_bridge_world` with `BridgeGeometry` (both in `dioxus_dnd::core`).
 
 Concept guide: [docs/concepts/mixing-payload-types.md](../concepts/mixing-payload-types.md). All
-items are in `dioxus_dnd::prelude`; the macro is also at `dioxus_dnd::bridge_drop_zone!`.
+items except `use_bridge_world` and `BridgeGeometry` (at `dioxus_dnd::core`) are in
+`dioxus_dnd::prelude`; the macro is also at `dioxus_dnd::bridge_drop_zone!`.
 
 ```rust,no_run
 use dioxus::prelude::*;
@@ -45,7 +46,7 @@ forwards arbitrary attributes.
 | `label` | `Option<String>` | `None` | Screen-reader name for both worlds; synced on change. |
 | `priority` | `i32` | `0` | Collision priority for overlapping or competing zones across both worlds (higher wins). |
 | `as_tag` | `ElementTag` | `Div` | Semantic HTML element rendered for the wrapper (e.g. `ElementTag::Section`, `ElementTag::Li`). |
-| `accepts_a` / `accepts_b` | `Option<Callback<A \| B, bool>>` | accept all | Per-world acceptance filter (`false` rejects). |
+| `accepts_a` / `accepts_b` | `Option<Callback<DropQuery<A \| B>, bool>>` | accept all | Per-world acceptance filter over the drag's query (`false` rejects). |
 | `on_drop_a` / `on_drop_b` | `EventHandler<DropOutcome<A \| B>>` | required | Per-world typed drop callback. |
 
 Data attributes (ORed across worlds after each world's `accepts` check; follow pointer, touch, and
@@ -88,13 +89,13 @@ dioxus_dnd::bridge_drop_zone!(
 ```
 
 Each row `(Type, accepts_prop, on_drop_prop)` (trailing comma allowed) adds
-`accepts_prop: Option<Callback<Type, bool>>` (default accept all) and
+`accepts_prop: Option<Callback<DropQuery<Type>, bool>>` (default accept all) and
 `on_drop_prop: EventHandler<DropOutcome<Type>>` (required), alongside `id: Option<ZoneId>` (auto),
 `label: Option<String>` (`None`), `priority: i32` (`0`), and `as_tag: ElementTag` (`Div`).
 Generated components match `BridgeDropZone` (semantic wrapper, attribute forwarding, `ParentZone`,
 single-read geometry fan-out, ORed `data-active` / `data-over` / `data-rejected`, no `edge` prop).
 
-## `use_bridge_world`, `BridgeGeometry`, and `BridgeWorld`
+## `use_bridge_world` and `BridgeGeometry`
 
 Custom-bridge hook: registers a `ZoneRecord` in `T`'s registry once per mount (provider-owned plain
 data), unregisters on unmount, panics without `DndProvider<T>`, syncs `label`, follows multi-window
@@ -107,10 +108,10 @@ use_bridge_world<T: DndPayload>(
     zone_id: ZoneId,
     parent: Option<ZoneId>,
     label: Option<String>,
-    accepts: Option<Callback<T, bool>>,
+    accepts: Option<Callback<DropQuery<T>, bool>>,
     on_drop: EventHandler<DropOutcome<T>>,
     geometry: BridgeGeometry,
-) -> BridgeWorld
+) -> ZoneState
 ```
 
 - `zone_id`: shared `ZoneId` passed to every world (`use_zone_id()`).
@@ -121,12 +122,13 @@ use_bridge_world<T: DndPayload>(
   mid-drag mounts become hit-testable immediately); `set_mounted(&self, &Rc<MountedData>)` and
   `set_rect_if_present(&self, Rect)` fan one DOM observation into all joined registries.
   `Rc`-shared; `PartialEq` compares fan-out identity; `Debug` reports joined world count.
-- Returns `BridgeWorld` (`Copy`): `{ active: bool, over: bool, rejected: bool }`
-  (acceptance-filtered per world; `rejected` is `true` while hovered by a drag that fails `accepts`
-  or has `DropEffect::None`).
+- Returns the world's `ZoneState` (`Idle`, `Available`, `Over`, `Rejected`; `is_active()`,
+  `is_over()`, `is_rejected()`): `Rejected` while hovered by a drag that fails `accepts` or has
+  `DropEffect::None`.
 
 ```rust,no_run
 use dioxus::prelude::*;
+use dioxus_dnd::core::{use_bridge_world, BridgeGeometry};
 use dioxus_dnd::prelude::*;
 
 #[derive(Clone, PartialEq)]
@@ -138,9 +140,9 @@ struct Person(String);
 #[component]
 fn CustomBridge(
     label: Option<String>,
-    accepts_a: Option<Callback<Ticket, bool>>,
+    accepts_a: Option<Callback<DropQuery<Ticket>, bool>>,
     on_drop_a: EventHandler<DropOutcome<Ticket>>,
-    accepts_b: Option<Callback<Person, bool>>,
+    accepts_b: Option<Callback<DropQuery<Person>, bool>>,
     on_drop_b: EventHandler<DropOutcome<Person>>,
 ) -> Element {
     let zone_id = use_zone_id();
@@ -151,9 +153,9 @@ fn CustomBridge(
     let b = use_bridge_world::<Person>(zone_id, parent, label, accepts_b, on_drop_b, geom.clone());
     rsx! {
         div {
-            "data-active": (a.active || b.active).then_some("true"),
-            "data-over": (a.over || b.over).then_some("true"),
-            "data-rejected": (a.rejected || b.rejected).then_some("true"),
+            "data-active": (a.is_active() || b.is_active()).then_some("true"),
+            "data-over": (a.is_over() || b.is_over()).then_some("true"),
+            "data-rejected": (a.is_rejected() || b.is_rejected()).then_some("true"),
             onmounted: move |evt| { geom.mount_and_measure(evt.data()); },
             "Drop here"
         }

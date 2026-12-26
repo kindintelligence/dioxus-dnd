@@ -1,6 +1,7 @@
 //! Portable Tao release and polled pointer legs shared by explicit platform
 //! policies (Wayland never enters these legs).
 
+use crate::core::access::TryAccess;
 use std::cell::Cell;
 use std::future::Future;
 use std::rc::Rc;
@@ -80,7 +81,6 @@ pub(super) struct PointerSample {
     pub(super) modifiers: Option<Modifiers>,
 }
 
-/// Outcome of polling a platform pointer sampler.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum SampleOutcome {
     Sample(PointerSample),
@@ -135,17 +135,20 @@ pub(super) fn poller_owns_generation<T: Clone + 'static>(
         current: current_generation(joined),
         bridge_active: bridged(joined, ctx),
         owns_origin: joined.world.origin_window_peek() == Some(joined.key),
-        capability_available: capability.try_peek().is_ok_and(|c| c.available()),
+        capability_available: capability
+            .try_peek()
+            .while_alive()
+            .is_some_and(|c| c.available()),
         geometry_live: joined.geometry.live_peek(),
     }
     .is_current()
         && joined.world.is_drag_generation(expected)
 }
 
-/// Shared origin-side polled pointer leg used by macOS (`NSEvent`) and X11
-/// (`x11rb`). Re-validates the captured generation after every await and keeps
-/// press proof in an `Rc<Cell<_>>` so reactive restarts preserve it for the
-/// same generation without triggering extra renders.
+/// Origin-side polled pointer leg shared by macOS (`NSEvent`) and X11
+/// (`x11rb`). Re-validates the captured generation after every await; press
+/// proof lives in an `Rc<Cell<_>>` so a reactive restart keeps it for the same
+/// generation without a re-render.
 pub(super) fn use_polled_pointer_leg<T, S, MakeSampler, Fut>(
     joined: JoinedWindow<T>,
     ctx: DndContext<T>,
@@ -235,7 +238,6 @@ pub(super) fn use_polled_pointer_leg<T, S, MakeSampler, Fut>(
                     }
                     PolledReleaseAction::ObservePressed => {
                         if pressed_now != Some(generation) {
-                            // Stored outside the task so reactive restarts keep press proof for this generation only.
                             pressed_generation.set(Some(generation));
                             tracing::debug!(
                                 leg = leg_name,
@@ -292,7 +294,10 @@ fn release_owns_generation<T: Clone + 'static>(
         ReleaseScope::ForeignOnly => origin.is_some_and(|origin| origin != joined.key),
     };
     current_bridged_generation(joined, ctx) == Some(expected)
-        && capability.try_peek().is_ok_and(|c| c.available())
+        && capability
+            .try_peek()
+            .while_alive()
+            .is_some_and(|c| c.available())
         && joined.geometry.live_peek()
         && joined.world.record(joined.key).is_some()
         && scope_ok
@@ -311,7 +316,12 @@ pub(super) fn use_release_leg<T: Clone + PartialEq + 'static>(
         let Some(generation) = current_bridged_generation(joined, &ctx) else {
             return;
         };
-        if !capability.try_peek().is_ok_and(|c| c.available()) || !joined.geometry.live_peek() {
+        if !capability
+            .try_peek()
+            .while_alive()
+            .is_some_and(|c| c.available())
+            || !joined.geometry.live_peek()
+        {
             return;
         }
         let Event::WindowEvent { event, .. } = event else {
@@ -519,19 +529,15 @@ mod tests {
 
     #[test]
     fn origin_mouse_release_skips_in_viewport_so_dom_owns_delivery() {
-        // Inside the origin viewport, DOM `onpointerup` owns release delivery.
         assert!(!mouse_release_should_deliver(
             true,
             ReleaseWindow::OriginInsideViewport
         ));
-        // Outside the origin viewport (e.g., X11 implicit grab), host delivers.
         assert!(mouse_release_should_deliver(
             true,
             ReleaseWindow::OriginOutsideViewport
         ));
-        // Foreign window release delivers regardless of viewport containment.
         assert!(mouse_release_should_deliver(true, ReleaseWindow::Foreign));
-        // Unowned generation never delivers.
         assert!(!mouse_release_should_deliver(
             false,
             ReleaseWindow::OriginOutsideViewport

@@ -39,7 +39,7 @@ Dependency-free `Rc<dyn Fn(..) -> String>` fields (`Clone`, opaque `Debug` print
 | `zone` | `Rc<dyn Fn(ZoneId) -> String>` | `zone {n}` | Unlabeled zone fallback (receives `ZoneId`). |
 | `move_up` | `Rc<dyn Fn(&str) -> String>` | `Move {name} up` | `ReorderButtons` up `aria-label`. |
 | `move_down` | `Rc<dyn Fn(&str) -> String>` | `Move {name} down` | `ReorderButtons` down `aria-label`. |
-| `row` | `Rc<dyn Fn(usize) -> String>` | `item {n}` | `ReorderButtons` unlabeled fallback (1-based). |
+| `row` | `Rc<dyn Fn(usize) -> String>` | `item {n}` | `SortableList` / `SortableGrid` row names in announcements, and the `ReorderButtons` unlabeled fallback (1-based). |
 | `selection_count` | `Rc<dyn Fn(usize) -> String>` | `{n} item(s)` | `SelectionCount` badge (in-flight count; pluralizable). |
 
 The first nine fields drive `Draggable` keyboard announcements (voiced by `LiveRegion`; custom

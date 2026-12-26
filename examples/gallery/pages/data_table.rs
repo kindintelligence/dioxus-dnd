@@ -57,7 +57,7 @@ const SNIPPET: &str = r#"SortableProvider::<ColKey> {
                 as_tag: ElementTag::Tbody,
                 live_preview: true,
                 selection,
-                on_reorder: move |ev| { apply_multi_reorder_by(&mut rows.write(), &ev, |r| r.id); },
+                on_reorder: move |ev| { apply_reorder_by(&mut rows.write(), &ev, |r| r.id); },
                 for (ix, row) in rows.read().iter().copied().enumerate() {
                     SortableItem::<u32> {
                         key: "{row.id}", id: row.id, position: ix, as_tag: ElementTag::Tr,
@@ -372,7 +372,7 @@ fn DataTableDemo() -> Element {
                                     selection,
                                     on_reorder: move |ev: ReorderEvent<u32>| {
                                         let _ =
-                                            apply_multi_reorder_by(&mut rows.write(), &ev, |r| {
+                                            apply_reorder_by(&mut rows.write(), &ev, |r| {
                                                 r.id
                                             });
                                     },

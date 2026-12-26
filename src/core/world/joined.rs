@@ -1,6 +1,7 @@
 //! A provider's world membership and the joined-window handle: qualified
 //! zone resolution, foreign-window lookup, and overlay presentation.
 
+use crate::core::access::TryAccess;
 use std::fmt;
 
 use dioxus::prelude::ReadableExt;
@@ -10,7 +11,7 @@ use crate::core::types::{DropEffect, GlobalPoint, Point, ScaleFactor, ZoneId};
 use crate::core::DropQuery;
 
 use super::geometry::{WindowGeometry, WindowKey};
-use super::state::{set_if_changed, try_peek_copy, DndWorld, WindowRecord, ZoneLocation};
+use super::state::{set_if_changed, DndWorld, WindowRecord, ZoneLocation};
 
 /// Wrapped `Option` so isolated nested providers shadow an ancestor's world
 /// membership instead of inheriting it via `try_use_context`, while tracking
@@ -35,6 +36,7 @@ impl<T: Clone + 'static> Clone for WorldMembership<T> {
 }
 
 /// Handle to the [`DndWorld`] joined by the enclosing `DndProvider`.
+#[non_exhaustive]
 pub struct JoinedWindow<T: Clone + 'static> {
     pub world: DndWorld<T>,
     pub key: WindowKey,
@@ -107,8 +109,8 @@ impl<T: Clone + 'static> JoinedWindow<T> {
         }
     }
 
-    /// Acceptance-aware, policy-driven variant with lazy `DropQuery`
-    /// construction so unconditional zones never clone `T`.
+    /// Resolve `client` to a `WorldHit` across the joined windows.
+    /// Builds the `DropQuery` lazily, so unconditional zones never clone `T`.
     pub(crate) fn zone_under_query_lazy(
         &self,
         client: Point,
@@ -169,7 +171,7 @@ impl<T: Clone + 'static> JoinedWindow<T> {
         self.world.enter_location(location);
     }
 
-    /// Clear both qualified world hover and the legacy context hover.
+    /// Clear both the world-qualified hover and the context's `over` zone.
     pub fn clear_hover(&self) {
         self.world.clear_hover();
     }
@@ -197,7 +199,8 @@ impl<T: Clone + 'static> JoinedWindow<T> {
         self.world
             .rejected_locations
             .try_read()
-            .is_ok_and(|locations| locations.contains(&self.location(zone)))
+            .while_alive()
+            .is_some_and(|locations| locations.contains(&self.location(zone)))
     }
 
     /// Active pointer in this window's client CSS px. Falls back to the
@@ -215,8 +218,9 @@ impl<T: Clone + 'static> JoinedWindow<T> {
     }
 
     pub(crate) fn local_pointer_peek(&self) -> Option<Point> {
-        if let Some(local) = try_peek_copy(self.world.global_pointer)
-            .flatten()
+        if let Some(local) = self
+            .world
+            .global_pointer_peek()
             .and_then(|global| self.geometry.to_client(global))
         {
             return Some(local);
@@ -242,12 +246,12 @@ impl<T: Clone + 'static> JoinedWindow<T> {
                     .world
                     .presenting_window
                     .try_read()
-                    .ok()
+                    .while_alive()
                     .and_then(|value| *value)
                 {
                     return presenter == self.key;
                 }
-                match self.world.active.try_read().ok().and_then(|phase| *phase) {
+                match self.world.active_phase_read() {
                     Some(phase) => phase.origin() == self.key,
                     None => true,
                 }
@@ -345,16 +349,18 @@ impl<T: Clone + 'static> JoinedWindow<T> {
 
 #[cfg(test)]
 mod tests {
+    use crate::core::DragStart;
     use dioxus::prelude::*;
 
     use super::*;
     use crate::core::hooks::{use_dnd_provider, SettleFlag};
     use crate::core::registry::ZoneRegistry;
-    use crate::core::types::{DragMode, DropEffect, Rect, ScaleFactor, Size};
+    use crate::core::types::{DragMode, Rect, ScaleFactor, Size};
+    use crate::test::harness::TestDom;
 
     #[test]
     fn present_overlay_with_scaling_anchors_scaled_and_unscaled_ghosts_across_mixed_dpi() {
-        fn app() -> Element {
+        let mut dom = TestDom::new(|| {
             let world = use_hook(DndWorld::<String>::new);
             use_dnd_provider::<String>();
             let settle = use_context::<SettleFlag<String>>();
@@ -363,8 +369,8 @@ mod tests {
             let reg_a = use_hook(ZoneRegistry::<String>::new);
             let reg_b = use_hook(ZoneRegistry::<String>::new);
             let noop = use_callback(|_: ()| {});
-            let key_a = use_hook(|| world.join(geom_a, reg_a, settle, noop));
-            let key_b = use_hook(|| world.join(geom_b, reg_b, settle, noop));
+            let key_a = use_hook(|| world.join(geom_a, reg_a, settle, noop).unwrap().0);
+            let key_b = use_hook(|| world.join(geom_b, reg_b, settle, noop).unwrap().0);
 
             // 1x origin -> 2x destination.
             geom_a.set(
@@ -392,12 +398,9 @@ mod tests {
             let mut ctx = world.context();
             let grab = Point::new(20.0, 10.0);
             ctx.start(
-                "card".to_string(),
-                None,
-                Point::new(1200.0, 200.0),
-                grab,
-                DropEffect::Move,
-                DragMode::default(),
+                DragStart::new("card".to_string(), Point::new(1200.0, 200.0))
+                    .with_grab(grab)
+                    .with_mode(DragMode::default()),
             );
             world.begin_from(key_a);
 
@@ -513,8 +516,7 @@ mod tests {
             );
             assert!(world.finish_settle_from(key_b));
             rsx! {}
-        }
-        let mut dom = VirtualDom::new(app);
+        });
         dom.rebuild_in_place();
     }
 
@@ -590,7 +592,7 @@ mod tests {
         }
 
         let observed = Rc::new(RefCell::new(Observed::default()));
-        let mut dom = VirtualDom::new_with_props(app, observed.clone());
+        let mut dom = TestDom::new_with_props(app, observed.clone());
         dom.rebuild_in_place();
 
         let obs = observed.borrow();

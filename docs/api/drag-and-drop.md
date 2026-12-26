@@ -56,7 +56,7 @@ Focusable pointer and keyboard drag source.
 |---|---|---|---|
 | `payload` | `T` | required | Value delivered on drop. |
 | `drag_id` | `Option<DragId>` | auto | Stable identity across remounts; HTML `id` stays forwarded. |
-| `zone` | `Option<ZoneId>` | `None` | Origin zone reported in `DropOutcome::from`. |
+| `zone` | `Option<ZoneId>` | `None` | Origin zone reported in `DropOutcome::source`. |
 | `effect` | `DropEffect` | `Move` | Base drop effect (modifiers override at release). |
 | `disabled` | `bool` | `false` | Disables dragging; sets `data-disabled`. |
 | `activation` | `ActivationPolicy` | `Surface(Distance(8.0))` | Composable surface, handle, or manual policy with distance, delay, or disjunction constraints. |
@@ -76,7 +76,9 @@ held Enter/Space repeats are ignored. Forwarded `tabindex` is preserved (for rov
 lists). On pointer drags, mouse capture defers until drag promotion (or pointer leave) so clicks
 and double-clicks reach child elements, trailing post-drag mouse/pen clicks are swallowed, a second
 finger cancels touch drags into a pinch, and under `web` Escape or window blur cancels pointer
-drags.
+drags. Also under `web`, a page or container scroll mid-drag re-measures zones and re-runs the
+move at the still pointer, so hover, the drop target and `pointer()`-driven previews follow the
+content.
 
 ### Activation policies, `DragHandle`, and `NoDrag`
 
@@ -126,8 +128,7 @@ immediately). Nesting is automatic via `ParentZone`.
 |---|---|---|---|
 | `id` | `Option<ZoneId>` | auto (`>= 2^32`) | Stable identity; explicit `u32`-range ids never collide. |
 | `label` | `Option<String>` | `None` | Announcement name (`"Over {label}"`), synced on change. |
-| `accepts` | `Option<Callback<T, bool>>` | accept all | Return `false` to reject (skips highlight, keyboard nav, drops). Candidates snapshot before callbacks. |
-| `accepts_query` | `Option<Callback<DropQuery<T>, bool>>` | accept all | Rich filter on payload, source, proposed effect, mode (with pointer kind), and drag id; runs after `accepts`. |
+| `accepts` | `Option<Callback<DropQuery<T>, bool>>` | accept all | Filter on payload, source zone, proposed effect, mode (with pointer kind), and drag id; return `false` to reject (skips highlight, keyboard nav, drops). Candidates snapshot before callbacks. |
 | `allowed_effects` | `DropEffects` | `DropEffects::ALL` | Supported effects; unsupported falls back Move -> Copy -> Link; `EMPTY` rejects. |
 | `edge` | `Option<EdgeSet>` | `None` | Enables live `data-edge` and `DropOutcome::edge` for pointer drags. |
 | `priority` | `i32` | `0` | Collision priority for overlapping or competing zones (higher wins). |
@@ -135,8 +136,8 @@ immediately). Nesting is automatic via `ParentZone`.
 | `on_drop` | `EventHandler<DropOutcome<T>>` | required | Fired on successful drop. |
 
 Data attributes: `data-active` (acceptable drag in flight), `data-over` (hovering this zone;
-pointer, touch, and keyboard), `data-rejected` (hovered by a drag rejected by `accepts`,
-`accepts_query`, or `allowed_effects`), and `data-edge` (`"top" \| "right" \| "bottom" \| "left"`,
+pointer, touch, and keyboard), `data-rejected` (hovered by a drag rejected by `accepts` or
+`allowed_effects`), and `data-edge` (`"top" \| "right" \| "bottom" \| "left"`,
 pointer drags with `edge` set only). Overlap precedence prefers higher `priority`, then later
 registry order (rejecting zones skipped at release; CSS `z-index`, stacking contexts, and portals
 are not inspected; replacing a same-id record keeps its slot).
@@ -147,11 +148,11 @@ When you need zero wrapper elements or custom HTML tags (`<tr>`, `<li>`, custom 
 `use_drop_zone_attrs` and `use_draggable_attrs`:
 
 - `use_drop_zone_attrs::<T>(DropZoneOptions<T>) -> DropZoneAttrs`: construct options via
-  `DropZoneOptions::new(on_drop)` plus `.with_id()`, `.with_label()`, `.with_accepts()`,
-  `.with_accepts_query()`, `.with_allowed_effects()`, `.with_edge()`, `.with_priority()`. Spread
+  `DropZoneOptions::new(on_drop)` plus `.with_id()`, `.with_label()`, `.with_accepts()` (a
+  `Callback<DropQuery<T>, bool>`), `.with_allowed_effects()`, `.with_edge()`, `.with_priority()`. Spread
   `..zone.attrs()` onto your element (or `zone.data_attrs()` plus `zone.on_mounted(data)` when
-  composing with another hook on one element) and read `zone.zone_id`, `zone.active`, `zone.over`,
-  `zone.rejected`, `zone.edge`.
+  composing with another hook on one element) and read `zone.zone_id`, `zone.state` (a `ZoneState`:
+  `Idle`, `Available`, `Over` or `Rejected`) and `zone.edge`.
 - `use_draggable_attrs::<T>(DraggableOptions<T>) -> DraggableAttrs`: construct options via
   `DraggableOptions::new(payload)` plus `.with_drag_id()`, `.with_zone()`, `.with_effect()`,
   `.with_disabled()`, `.with_activation()`, `.with_touch()`, `.with_label()`,
@@ -235,20 +236,21 @@ near-instantly while still firing `transitionend` cleanup.
 ## `DropOutcome` and edge primitives
 
 `#[non_exhaustive]`; construct in tests or custom targets via `DropOutcome::new(payload, to)` and
-builder methods (`with_from`, `with_effect`, `with_mode`, `with_client`, `with_element`,
-`with_grab`, `with_edge`).
+builder methods (`with_source`, `with_drag_id`, `with_effect`, `with_mode`, `with_client`,
+`with_element`, `with_grab`, `with_edge`).
 
 | Field | Type | Meaning |
 |---|---|---|
 | `payload` | `T` | Dragged value. |
-| `from` / `to` | `Option<ZoneId>` / `ZoneId` | Source (`Draggable::zone`) and receiving zone. |
+| `source` / `to` | `Option<ZoneId>` / `ZoneId` | Source (`Draggable::zone`) and receiving zone. |
+| `drag_id` | `Option<DragId>` | The drag's identity, as `accepts` saw it in `DropQuery::drag_id`. |
 | `effect` / `mode` | `DropEffect` / `DragMode` | Resolved effect ([drop-effects.md](drop-effects.md)) and `Pointer(PointerKind)` or `Keyboard` (non-exhaustive). |
 | `client` / `element` / `grab` | `Point` | Viewport drop point, zone-local drop point, and grab offset (`element - grab` = top-left; zero for keyboard). |
 | `edge` | `Option<Edge>` | Nearest edge for pointer drops when `DropZone::edge` is set; otherwise `None`. |
 
 `Edge` (`Top`, `Right`, `Bottom`, `Left`; `as_str()` matches `data-edge`), `EdgeSet` (`Vertical`,
-`Horizontal`, `All`), and `edge_of(point, rect, edges)` (clamps point into `rect`; tie priority
-`Top`, `Bottom`, `Left`, `Right`).
+`Horizontal`, `All`), and `dioxus_dnd::core::edge_of(point, rect, edges)` (clamps point into
+`rect`; tie priority `Top`, `Bottom`, `Left`, `Right`).
 
 ## Related references
 

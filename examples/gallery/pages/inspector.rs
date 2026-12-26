@@ -2,6 +2,7 @@
 //! DndDebugOverlay, and DndProvider::on_event.
 
 use dioxus::prelude::*;
+use dioxus_dnd::core::{Collision, CollisionRequest};
 use dioxus_dnd::prelude::*;
 
 use crate::ui::*;
@@ -353,7 +354,7 @@ fn InspectorDemo() -> Element {
                                 key: "{id}",
                                 id,
                                 label: title,
-                                accepts: move |payload: Token| accept_b || payload == Token::A,
+                                accepts: move |q: DropQuery<Token>| accept_b || q.payload == Token::A,
                                 on_drop: move |o: DropOutcome<Token>| {
                                     last_drop.set(Some((o.payload, o.to)));
                                 },
@@ -452,7 +453,6 @@ fn InspectorDemo() -> Element {
                         }
                     }
 
-                    // Fixed height prevents log growth from shifting the drop zones.
                     div { class: "flex flex-col",
                         div { class: "flex h-9 items-center justify-between border-b border-zinc-100 px-3.5 dark:border-zinc-800/70",
                             div { class: "flex items-center gap-1.5",
@@ -474,6 +474,7 @@ fn InspectorDemo() -> Element {
                                 }
                             }
                         }
+                        // Fixed height so a growing log never shifts the drop zones.
                         div { class: "h-44 overflow-y-auto px-3.5 py-2.5 font-mono text-[11px]",
                             if logs.read().is_empty() {
                                 div { class: "flex h-full items-center justify-center",

@@ -1,14 +1,11 @@
 #![doc = include_str!("../../docs/api/drop-effects.md")]
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt;
 use std::hash::BuildHasher;
-use std::mem::ManuallyDrop;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
-use dioxus::prelude::{provide_context, use_hook};
 use dioxus::signals::{AnyStorage, Owner, SyncStorage, UnsyncStorage};
 
 use super::{DropEffect, DropOutcome, ZoneId};
@@ -32,20 +29,14 @@ impl fmt::Display for ApplyDropError {
 
 impl std::error::Error for ApplyDropError {}
 
-thread_local! {
-    // Process-lived owners for `use_dnd_model` so copyable handles never dangle
-    // on window close. `ManuallyDrop` keeps `SyncSignal`s alive even if the
-    // creator thread exits before process exit.
-    static MODEL_OWNERS: RefCell<Vec<ManuallyDrop<DndScope>>> = const { RefCell::new(Vec::new()) };
-}
-
 /// Explicit lifetime for Dioxus signals and stores created outside a component
 /// scope (owns both [`UnsyncStorage`] and [`SyncStorage`]).
 ///
 /// Allocate state inside [`Self::with`] (must run inside a Dioxus runtime) and
 /// retain a clone while that state is used; storage is reclaimed when the last
 /// clone drops. Do not drop the last clone while an owned read/write guard is
-/// live. For app-wide models shared across windows, prefer [`use_dnd_model`].
+/// live. For the model several windows share, use
+/// [`use_dnd_world_with`](crate::core::use_dnd_world_with).
 ///
 /// ```no_run
 /// use dioxus::prelude::*;
@@ -95,9 +86,27 @@ impl DndScope {
     }
 }
 
+impl DndScope {
+    /// A handle that does not keep this scope's storage alive.
+    pub(crate) fn downgrade(&self) -> WeakDndScope {
+        WeakDndScope(Rc::downgrade(&self.owners))
+    }
+}
+
 impl Default for DndScope {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Non-owning [`DndScope`] handle, so state a scope owns can point back at it.
+#[derive(Clone, Default)]
+pub(crate) struct WeakDndScope(Weak<DndScopeOwners>);
+
+impl WeakDndScope {
+    /// Another share of the scope, if its storage is still alive.
+    pub(crate) fn upgrade(&self) -> Option<DndScope> {
+        self.0.upgrade().map(|owners| DndScope { owners })
     }
 }
 
@@ -105,65 +114,6 @@ impl fmt::Debug for DndScope {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DndScope").finish_non_exhaustive()
     }
-}
-
-/// Create and provide an app-wide model whose Dioxus state survives any window
-/// close order.
-///
-/// Runs `init` once under a process-lived [`DndScope`] and provides the result
-/// in context; seed spawned windows with `with_root_context(model)` after
-/// [`DndWorld::vdom`](crate::core::DndWorld::vdom). Use [`DndScope`] directly
-/// for dynamic state that should be reclaimed before process exit.
-///
-/// Signals and stores must be allocated synchronously inside `init` - wrapping
-/// a pre-existing handle does not reparent it.
-///
-/// # Allocation boundary
-///
-/// The following compiles, but does **not** give `cards` process lifetime:
-/// it was already owned by the component before `use_dnd_model` ran.
-///
-/// ```no_run
-/// use dioxus::prelude::*;
-/// use dioxus_dnd::prelude::use_dnd_model;
-///
-/// #[derive(Clone, Copy)]
-/// struct Model {
-///     cards: Signal<Vec<String>>,
-/// }
-///
-/// fn app() -> Element {
-///     let cards = use_signal(Vec::<String>::new);
-///     let _model = use_dnd_model(|| Model { cards }); // not reparented
-///     rsx! {}
-/// }
-/// ```
-///
-/// Allocate the signal inside the initializer instead:
-///
-/// ```
-/// use dioxus::prelude::*;
-/// use dioxus_dnd::prelude::use_dnd_model;
-///
-/// #[derive(Clone, Copy)]
-/// struct Model {
-///     cards: Signal<Vec<String>>,
-/// }
-///
-/// fn app() -> Element {
-///     let model = use_dnd_model(|| Model {
-///         cards: Signal::new(Vec::new()),
-///     });
-///     rsx! { "{model.cards.read().len()} cards" }
-/// }
-/// ```
-pub fn use_dnd_model<M: Clone + 'static>(init: impl FnOnce() -> M) -> M {
-    use_hook(move || {
-        let scope = DndScope::new();
-        let model = scope.with(init);
-        MODEL_OWNERS.with_borrow_mut(|owners| owners.push(ManuallyDrop::new(scope)));
-        provide_context(model)
-    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -174,9 +124,9 @@ enum EffectChecking {
 
 /// Apply a drop to a `HashMap<ZoneId, Vec<T>>` model.
 ///
-/// `Move` removes every item in `outcome.from` matching `key(&outcome.payload)`
-/// and appends to `outcome.to` (`from == Some(to)` reorders to the end;
-/// `from: None` appends; missing `to` zones are created). `Copy` leaves the
+/// `Move` removes every item in `outcome.source` matching `key(&outcome.payload)`
+/// and appends to `outcome.to` (`source == Some(to)` reorders to the end;
+/// `source: None` appends; missing `to` zones are created). `Copy` leaves the
 /// source untouched and appends `clone_item(payload)`. Non-`Copy` effects
 /// follow the move path; use [`try_apply_clone_or_move`] to reject unsupported
 /// effects explicitly.
@@ -221,7 +171,7 @@ where
 {
     let DropOutcome {
         payload,
-        from,
+        source: from,
         to,
         effect,
         ..
@@ -246,7 +196,7 @@ where
     Ok(())
 }
 
-/// Apply a drop between two `Vec<T>` lists (`outcome.from` and `outcome.to` are
+/// Apply a drop between two `Vec<T>` lists (`outcome.source` and `outcome.to` are
 /// ignored).
 ///
 /// `Move` removes every item in `source` matching `key(&outcome.payload)` (if
@@ -334,10 +284,10 @@ where
 mod tests {
     use super::*;
     use crate::core::{DragMode, Point};
+    use crate::test::harness::{expect_panic, TestDom};
     use dioxus::prelude::*;
     use dioxus::signals::SyncSignal;
-    use std::cell::Cell;
-    use std::sync::mpsc::Sender;
+    use std::cell::{Cell, RefCell};
 
     #[derive(Debug, Clone, PartialEq)]
     struct Card {
@@ -345,76 +295,16 @@ mod tests {
         title: &'static str,
     }
 
-    #[derive(Clone, Copy, PartialEq)]
-    struct SignalModel {
-        value: Signal<i32>,
-    }
-
-    type SignalModelSlot = Rc<RefCell<Option<SignalModel>>>;
-
-    #[derive(Store, Clone, PartialEq)]
-    struct StoreState {
-        value: i32,
-    }
-
-    #[derive(Clone, Copy, PartialEq)]
-    struct StoreModel {
-        state: Store<StoreState>,
-    }
-
-    type StoreModelSlot = Rc<RefCell<Option<StoreModel>>>;
-
     type ScopeSlot = Rc<RefCell<Option<(DndScope, Signal<i32>, Store<i32>, SyncSignal<i32>)>>>;
 
     type PanicScopeSlot = Rc<RefCell<Option<(DndScope, DndScope, Signal<i32>)>>>;
 
     type ScopePairSlot = Rc<RefCell<Option<(DndScope, Signal<i32>, DndScope, Signal<i32>)>>>;
 
-    #[derive(Clone, Copy, PartialEq)]
-    struct ThreadModel {
-        value: SyncSignal<i32>,
-    }
-
     #[derive(Default)]
     struct SurvivorProbe {
         renders: Cell<usize>,
         value: Cell<i32>,
-    }
-
-    fn signal_model_creator() -> Element {
-        let slot = use_context::<SignalModelSlot>();
-        let model = use_dnd_model(|| SignalModel {
-            value: Signal::new(0),
-        });
-        *slot.borrow_mut() = Some(model);
-        rsx! {}
-    }
-
-    fn signal_model_survivor() -> Element {
-        let model = use_context::<SignalModel>();
-        let probe = use_context::<Rc<SurvivorProbe>>();
-        let value = *model.value.read();
-        probe.value.set(value);
-        probe.renders.set(probe.renders.get() + 1);
-        rsx! { "{value}" }
-    }
-
-    fn store_model_creator() -> Element {
-        let slot = use_context::<StoreModelSlot>();
-        let model = use_dnd_model(|| StoreModel {
-            state: Store::new(StoreState { value: 0 }),
-        });
-        *slot.borrow_mut() = Some(model);
-        rsx! {}
-    }
-
-    fn store_model_survivor() -> Element {
-        let model = use_context::<StoreModel>();
-        let probe = use_context::<Rc<SurvivorProbe>>();
-        let value = *model.state.value().read();
-        probe.value.set(value);
-        probe.renders.set(probe.renders.get() + 1);
-        rsx! { "{value}" }
     }
 
     fn scoped_state_creator() -> Element {
@@ -435,10 +325,9 @@ mod tests {
             let outer = DndScope::new();
             let inner = DndScope::new();
             let signal = outer.with(|| {
-                let panic = catch_unwind(AssertUnwindSafe(|| {
-                    inner.with(|| panic!("expected owner-restoration probe"));
-                }));
-                assert!(panic.is_err());
+                let message =
+                    expect_panic(|| inner.with(|| panic!("expected owner-restoration probe")));
+                assert_eq!(message, "expected owner-restoration probe");
                 Signal::new(7)
             });
             (outer, inner, signal)
@@ -468,19 +357,10 @@ mod tests {
         rsx! { "{value}" }
     }
 
-    fn thread_model_creator() -> Element {
-        let sender = use_context::<Sender<ThreadModel>>();
-        let model = use_dnd_model(|| ThreadModel {
-            value: SyncSignal::new_maybe_sync(21),
-        });
-        sender.send(model).expect("receiver remains alive");
-        rsx! {}
-    }
-
     #[test]
     fn dnd_scope_reclaims_state_only_after_its_last_clone_drops() {
         let slot = ScopeSlot::default();
-        let mut creator = VirtualDom::new(scoped_state_creator).with_root_context(slot.clone());
+        let mut creator = TestDom::new(scoped_state_creator).with_root_context(slot.clone());
         creator.rebuild_in_place();
         let (scope, signal, mut store, sync_signal) = slot
             .borrow_mut()
@@ -500,7 +380,7 @@ mod tests {
     #[test]
     fn dnd_scope_restores_outer_owners_before_resuming_a_panic() {
         let slot = PanicScopeSlot::default();
-        let mut creator = VirtualDom::new(panic_scope_creator).with_root_context(slot.clone());
+        let mut creator = TestDom::new(panic_scope_creator).with_root_context(slot.clone());
         creator.rebuild_in_place();
         let (outer, inner, signal) = slot
             .borrow_mut()
@@ -517,14 +397,14 @@ mod tests {
     #[test]
     fn retiring_one_dynamic_scope_does_not_break_a_surviving_sibling() {
         let slot = ScopePairSlot::default();
-        let mut creator = VirtualDom::new(scope_pair_creator).with_root_context(slot.clone());
+        let mut creator = TestDom::new(scope_pair_creator).with_root_context(slot.clone());
         creator.rebuild_in_place();
         let (first, first_signal, second, second_signal) = slot
             .borrow_mut()
             .take()
             .expect("creator provided both scopes");
         let probe = Rc::new(SurvivorProbe::default());
-        let mut survivor = VirtualDom::new(scoped_survivor)
+        let mut survivor = TestDom::new(scoped_survivor)
             .with_root_context(second_signal)
             .with_root_context(probe.clone());
         survivor.rebuild_in_place();
@@ -546,75 +426,6 @@ mod tests {
         assert!(second_signal.try_read().is_err());
     }
 
-    #[test]
-    fn model_sync_storage_survives_its_creator_thread() {
-        let (sender, receiver) = std::sync::mpsc::channel::<ThreadModel>();
-        std::thread::spawn(move || {
-            let mut creator =
-                VirtualDom::new(thread_model_creator).with_root_context(sender.clone());
-            creator.rebuild_in_place();
-        })
-        .join()
-        .expect("creator thread completed");
-
-        let model = receiver.recv().expect("creator published its model");
-        assert_eq!(*model.value.peek(), 21);
-        let mut value = model.value;
-        value.set(22);
-        assert_eq!(*model.value.peek(), 22);
-    }
-
-    #[test]
-    fn model_survives_its_creator_window() {
-        let slot = SignalModelSlot::default();
-        let mut creator = VirtualDom::new(signal_model_creator).with_root_context(slot.clone());
-        creator.rebuild_in_place();
-        let model = slot
-            .borrow_mut()
-            .take()
-            .expect("creator provided its model");
-        let probe = Rc::new(SurvivorProbe::default());
-        let mut survivor = VirtualDom::new(signal_model_survivor)
-            .with_root_context(model)
-            .with_root_context(probe.clone());
-        survivor.rebuild_in_place();
-        let renders_before_close = probe.renders.get();
-
-        drop(creator);
-        survivor.in_runtime(|| {
-            let mut value = model.value;
-            value.set(7);
-        });
-        survivor.render_immediate(&mut dioxus::core::NoOpMutations);
-
-        assert_eq!(probe.value.get(), 7);
-        assert!(probe.renders.get() > renders_before_close);
-    }
-
-    #[test]
-    fn store_model_keeps_its_sync_subscription_storage_after_creator_close() {
-        let slot = StoreModelSlot::default();
-        let mut creator = VirtualDom::new(store_model_creator).with_root_context(slot.clone());
-        creator.rebuild_in_place();
-        let model = slot
-            .borrow_mut()
-            .take()
-            .expect("creator provided its store model");
-        let probe = Rc::new(SurvivorProbe::default());
-        let mut survivor = VirtualDom::new(store_model_survivor)
-            .with_root_context(model)
-            .with_root_context(probe.clone());
-        survivor.rebuild_in_place();
-        let renders_before_close = probe.renders.get();
-
-        drop(creator);
-        survivor.in_runtime(|| model.state.value().set(11));
-        survivor.render_immediate(&mut dioxus::core::NoOpMutations);
-
-        assert_eq!(probe.value.get(), 11);
-        assert!(probe.renders.get() > renders_before_close);
-    }
-
     fn outcome(
         payload: Card,
         from: Option<ZoneId>,
@@ -623,7 +434,8 @@ mod tests {
     ) -> DropOutcome<Card> {
         DropOutcome {
             payload,
-            from,
+            source: from,
+            drag_id: None,
             to,
             effect,
             mode: DragMode::default(),

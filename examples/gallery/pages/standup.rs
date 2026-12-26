@@ -25,7 +25,7 @@ pub fn StandupPage() -> Element {
                 rows: vec![
                     ("bridge_drop_zone!", "macro (3+ worlds)", "Generates a typed drop-zone component bridging N independent DndProvider worlds with per-world accepts_* and on_drop_* props."),
                     ("BridgeDropZone<A, B>", "component (2 worlds)", "Built-in two-world bridge with accepts_a / accepts_b and on_drop_a / on_drop_b."),
-                    ("use_bridge_world<T>", "fn(ZoneId, ...) -> BridgeWorld", "Low-level hook powering custom multi-world targets with shared BridgeGeometry."),
+                    ("use_bridge_world<T>", "fn(ZoneId, ...) -> ZoneState", "Low-level hook powering custom multi-world targets with shared BridgeGeometry."),
                     ("id / label", "Option<ZoneId>, Option<String>", "Shared zone identity and screen-reader label registered across every bridged world."),
                     ("priority / as_tag", "i32 = 0, ElementTag = Div", "Collision tie-break priority and semantic HTML tag shared across bridged worlds."),
                 ],
@@ -45,7 +45,7 @@ DndProvider::<Ticket> {
         DndProvider::<Blocker> {
             AgendaDropZone {
                 label: "Standup agenda",
-                accepts_ticket: move |t: Ticket| !already_on_agenda(t.id),
+                accepts_ticket: move |q: DropQuery<Ticket>| !already_on_agenda(q.payload.id),
                 on_drop_ticket: move |o: DropOutcome<Ticket>| discuss(o.payload),
                 on_drop_person: move |o: DropOutcome<Person>| update_from(o.payload),
                 on_drop_blocker: move |o: DropOutcome<Blocker>| flag_blocker(o.payload),
@@ -300,23 +300,23 @@ fn StandupDemo() -> Element {
                     div { class: "mt-3 grid gap-3 sm:grid-cols-2",
                         AgendaDropZone {
                             label: "Standup agenda",
-                            accepts_ticket: move |t: Ticket| {
+                            accepts_ticket: move |q: DropQuery<Ticket>| {
                                 !agenda
                                     .read()
                                     .iter()
-                                    .any(|i| matches!(i, AgendaItem::Discuss(x) if x.id == t.id))
+                                    .any(|i| matches!(i, AgendaItem::Discuss(x) if x.id == q.payload.id))
                             },
-                            accepts_person: move |p: Person| {
+                            accepts_person: move |q: DropQuery<Person>| {
                                 !agenda
                                     .read()
                                     .iter()
-                                    .any(|i| matches!(i, AgendaItem::Update(x) if x.id == p.id))
+                                    .any(|i| matches!(i, AgendaItem::Update(x) if x.id == q.payload.id))
                             },
-                            accepts_blocker: move |b: Blocker| {
+                            accepts_blocker: move |q: DropQuery<Blocker>| {
                                 !agenda
                                     .read()
                                     .iter()
-                                    .any(|i| matches!(i, AgendaItem::Flag(x) if x.id == b.id))
+                                    .any(|i| matches!(i, AgendaItem::Flag(x) if x.id == q.payload.id))
                             },
                             on_drop_ticket: move |o: DropOutcome<Ticket>| {
                                 agenda.write().push(AgendaItem::Discuss(o.payload));

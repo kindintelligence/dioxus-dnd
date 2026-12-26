@@ -1,5 +1,6 @@
 #![doc = include_str!("../docs/api/trees.md")]
 
+use crate::core::access::TryAccess;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -7,11 +8,11 @@ use std::time::Duration;
 
 use dioxus::prelude::*;
 
-use crate::core::components::DelayTimer;
+use crate::core::components::{drop_query, use_parent_zone, DelayTimer};
 use crate::core::hooks::is_zone_over;
 use crate::core::{
-    try_use_rect_refresh, use_dnd, use_joined_window, use_parent_zone, use_zone_id,
-    use_zone_registry, Direction, DndPayload, DragMode, DropEffect, DropOutcome, ElementTag, Rect,
+    try_use_rect_refresh, use_dnd, use_joined_window, use_zone_id, use_zone_registry, Direction,
+    DndPayload, DragMode, DropEffect, DropOutcome, DropQuery, ElementTag, Rect,
 };
 
 /// Identifies a tree node.
@@ -462,6 +463,9 @@ impl RowHeight {
     }
 }
 
+/// A row's `accepts` filter: the drag's query and the intent under test.
+type TreeAccepts<T> = Callback<(DropQuery<T>, DropIntent), bool>;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct TreeHoverState {
     intent: DropIntent,
@@ -472,7 +476,7 @@ struct TreeHoverProps<T: Clone + 'static> {
     row_height_bits: u64,
     depth: Option<usize>,
     indent_width_bits: Option<u64>,
-    accepts: Option<Callback<(T, DropIntent), bool>>,
+    accepts: Option<TreeAccepts<T>>,
 }
 
 impl<T: Clone + 'static> Copy for TreeHoverProps<T> {}
@@ -495,7 +499,7 @@ impl<T: Clone + 'static> TreeHoverProps<T> {
         row_height: f64,
         depth: Option<usize>,
         indent_width: Option<f64>,
-        accepts: Option<Callback<(T, DropIntent), bool>>,
+        accepts: Option<TreeAccepts<T>>,
     ) -> Self {
         Self {
             row_height_bits: row_height.to_bits(),
@@ -552,8 +556,8 @@ fn resolve_drop_intent<T: Clone + 'static>(
     y: f64,
     row_height: RowHeight,
     mode: DragMode,
-    payload: Option<T>,
-    accepts: Option<Callback<(T, DropIntent), bool>>,
+    query: Option<DropQuery<T>>,
+    accepts: Option<TreeAccepts<T>>,
 ) -> Option<DropIntent> {
     let height = row_height.px();
     // Unmeasured keyboard drops receive (0, 0) from keyboard_drop_points(None);
@@ -566,11 +570,11 @@ fn resolve_drop_intent<T: Clone + 'static>(
     let Some(cb) = accepts else {
         return Some(primary);
     };
-    let payload = payload?;
+    let query = query?;
     if primary != DropIntent::Into {
-        return cb.call((payload, primary)).then_some(primary);
+        return cb.call((query, primary)).then_some(primary);
     }
-    if cb.call((payload.clone(), DropIntent::Into)) {
+    if cb.call((query.clone(), DropIntent::Into)) {
         return Some(DropIntent::Into);
     }
     // If Into is rejected (e.g. leaf nodes), fall back to an accepted sibling
@@ -581,14 +585,25 @@ fn resolve_drop_intent<T: Clone + 'static>(
         } else {
             [DropIntent::After, DropIntent::Before]
         };
-    if cb.call((payload.clone(), first)) {
+    if cb.call((query.clone(), first)) {
         return Some(first);
     }
-    cb.call((payload, second)).then_some(second)
+    cb.call((query, second)).then_some(second)
 }
 
-/// Spring-loaded folder timer backed by `dioxus-timers`; unmounting cancels
-/// the pending timer automatically without injecting DOM nodes.
+/// The query a delivered drop was accepted with. The row allows every effect,
+/// so the negotiated `effect` is the proposed one.
+fn outcome_query<T: Clone>(outcome: &DropOutcome<T>) -> DropQuery<T> {
+    DropQuery {
+        payload: outcome.payload.clone(),
+        source: outcome.source,
+        proposed_effect: outcome.effect,
+        mode: outcome.mode,
+        drag_id: outcome.drag_id,
+    }
+}
+
+/// Spring-loaded folder timer; unmounting it cancels a pending fire.
 #[component]
 fn ExpandTimer(delay: Duration, on_fire: EventHandler<()>) -> Element {
     rsx! {
@@ -610,9 +625,8 @@ fn ExpandTimer(delay: Duration, on_fire: EventHandler<()>) -> Element {
 pub fn TreeNodeTarget<T: DndPayload>(
     /// The node this row represents.
     node: NodeId,
-    /// Fallback row height in pixels, used for the before/into/after bands
-    /// before the row's DOM rect has been measured. Once mounted and measured,
-    /// the element's actual height is used automatically.
+    /// Row height in pixels for the before/into/after bands until the row's
+    /// DOM rect is measured.
     #[props(default = 28.0)]
     row_height: f64,
     /// Current nesting depth of this row (`0` for root rows). Paired with
@@ -632,9 +646,10 @@ pub fn TreeNodeTarget<T: DndPayload>(
     /// `expand_after` elapses.
     #[props(default)]
     on_expand: Option<EventHandler<NodeId>>,
-    /// Reject drops (typically: cycle prevention). Receives `(payload, intent)`.
+    /// Reject drops (typically: cycle prevention). Receives the drag's
+    /// [`DropQuery`] and the [`DropIntent`] being tested.
     #[props(default)]
-    accepts: Option<Callback<(T, DropIntent), bool>>,
+    accepts: Option<Callback<(DropQuery<T>, DropIntent), bool>>,
     on_drop: EventHandler<TreeDropEvent<T>>,
     /// Announced to screen readers during keyboard navigation.
     #[props(default)]
@@ -666,7 +681,7 @@ pub fn TreeNodeTarget<T: DndPayload>(
     let parent = use_parent_zone();
     // Gate band checks to pointers inside this row; outside (e.g. sticky
     // recovery_radius) or non-pointer queries fall back to coarse acceptance.
-    let registered_accepts_query = use_callback(move |query: crate::core::DropQuery<T>| {
+    let registered_accepts = use_callback(move |query: DropQuery<T>| {
         let Some(cb) = accepts else {
             return true;
         };
@@ -675,30 +690,31 @@ pub fn TreeNodeTarget<T: DndPayload>(
                 let pointer = crate::core::hooks::zone_pointer_peek(&dnd, joined);
                 if r.contains(pointer) {
                     let resolved_height = RowHeight::from_rect(Some(r), row_height);
+                    let mode = query.mode;
                     return resolve_drop_intent(
                         pointer.y - r.y,
                         resolved_height,
-                        query.mode,
-                        Some(query.payload),
+                        mode,
+                        Some(query),
                         Some(cb),
                     )
                     .is_some();
                 }
             }
         }
-        cb.call((query.payload.clone(), DropIntent::Before))
-            || cb.call((query.payload.clone(), DropIntent::After))
-            || cb.call((query.payload, DropIntent::Into))
+        cb.call((query.clone(), DropIntent::Before))
+            || cb.call((query.clone(), DropIntent::After))
+            || cb.call((query, DropIntent::Into))
     });
     let registered_drop = use_callback(move |o: DropOutcome<T>| {
         let measured_rect = registry.cached_rect(zone_id);
         let resolved_height = RowHeight::from_rect(measured_rect, row_height);
-        let payload_for_accepts = accepts.is_some().then(|| o.payload.clone());
+        let query_for_accepts = accepts.is_some().then(|| outcome_query(&o));
         if let Some(intent) = resolve_drop_intent(
             o.element.y,
             resolved_height,
             o.mode,
-            payload_for_accepts,
+            query_for_accepts,
             accepts,
         ) {
             let target_depth = if o.mode.is_pointer() {
@@ -717,10 +733,6 @@ pub fn TreeNodeTarget<T: DndPayload>(
                 .call(TreeDropEvent::new(o.payload, node, intent).with_target_depth(target_depth));
         }
     });
-    let policy = crate::core::registry::ZonePolicy {
-        accepts_query: accepts.is_some().then_some(registered_accepts_query),
-        ..Default::default()
-    };
     let registration = crate::core::hooks::use_registered_zone_args(
         registry,
         crate::core::hooks::RegisteredZoneArgs {
@@ -729,8 +741,8 @@ pub fn TreeNodeTarget<T: DndPayload>(
             label,
             priority,
             on_drop: registered_drop,
-            accepts: None,
-            policy,
+            accepts: accepts.is_some().then_some(registered_accepts),
+            policy: crate::core::registry::ZonePolicy::default(),
         },
     );
 
@@ -740,7 +752,8 @@ pub fn TreeNodeTarget<T: DndPayload>(
             return None;
         }
         let mode = dnd.mode();
-        if dnd.proposed_effect() == DropEffect::None || !mode.is_pointer() {
+        let proposed = dnd.proposed_effect();
+        if proposed == DropEffect::None || !mode.is_pointer() {
             return None;
         }
         let r = registry.cached_rect(zone_id)?;
@@ -754,7 +767,7 @@ pub fn TreeNodeTarget<T: DndPayload>(
                     pointer.y - r.y,
                     resolved_height,
                     mode,
-                    Some(payload),
+                    Some(drop_query(&dnd, payload, proposed)),
                     Some(cb),
                 )?
             }
@@ -778,8 +791,8 @@ pub fn TreeNodeTarget<T: DndPayload>(
             target_depth,
         })
     });
-    // Gate rejected check so idle, accepted, or unconditionally-accepting rows
-    // never subscribe to `rejected_over`, and isolate `false == false` via `Memo`.
+    // Only rows that can reject subscribe to `rejected_over`; the memo stops an
+    // unchanged `false` from re-rendering the row.
     let is_rejected = use_memo(move || {
         if !dnd.dragging() || is_over() {
             return false;
@@ -853,7 +866,8 @@ pub fn TreeNodeTarget<T: DndPayload>(
             return false;
         }
         let mode = dnd.mode_peek();
-        if dnd.proposed_effect_peek() == DropEffect::None || !mode.is_pointer() {
+        let proposed = dnd.proposed_effect_peek();
+        if proposed == DropEffect::None || !mode.is_pointer() {
             return false;
         }
         let Some(r) = registry.cached_rect(zone_id) else {
@@ -870,7 +884,7 @@ pub fn TreeNodeTarget<T: DndPayload>(
                     pointer.y - r.y,
                     resolved_height,
                     mode,
-                    Some(payload),
+                    Some(drop_query(&dnd, payload, proposed)),
                     Some(cb),
                 )
             }
@@ -932,7 +946,7 @@ pub fn TreeNodeTarget<T: DndPayload>(
         }
     };
     let on_mounted = use_callback(move |evt: MountedEvent| {
-        if let Ok(reg) = registration.try_read() {
+        if let Some(reg) = registration.try_read().while_alive() {
             crate::core::hooks::mount_and_measure_zone(registry, *reg, evt.data());
         }
     });
@@ -950,6 +964,8 @@ pub fn TreeNodeTarget<T: DndPayload>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::DragStart;
+    use crate::test::harness::{flush_effects, TestDom};
 
     #[test]
     fn node_id_from_u64() {
@@ -1084,7 +1100,7 @@ mod tests {
                 DndProvider::<&'static str> {
                     TreeNodeTarget::<&'static str> {
                         node: NodeId(42),
-                        accepts: move |(_, intent): (&'static str, DropIntent)| {
+                        accepts: move |(_, intent): (DropQuery<&'static str>, DropIntent)| {
                             intent != DropIntent::Into
                         },
                         on_drop: move |ev| DROPS.with_borrow_mut(|d| d.push(ev)),
@@ -1092,7 +1108,7 @@ mod tests {
                     }
                     TreeNodeTarget::<&'static str> {
                         node: NodeId(43),
-                        accepts: move |(_, intent): (&'static str, DropIntent)| {
+                        accepts: move |(_, intent): (DropQuery<&'static str>, DropIntent)| {
                             intent == DropIntent::Before
                         },
                         on_drop: move |ev| DROPS.with_borrow_mut(|d| d.push(ev)),
@@ -1100,7 +1116,7 @@ mod tests {
                     }
                     TreeNodeTarget::<&'static str> {
                         node: NodeId(44),
-                        accepts: move |(_, intent): (&'static str, DropIntent)| {
+                        accepts: move |(_, intent): (DropQuery<&'static str>, DropIntent)| {
                             intent == DropIntent::Into
                         },
                         on_drop: move |ev| DROPS.with_borrow_mut(|d| d.push(ev)),
@@ -1112,7 +1128,7 @@ mod tests {
         }
 
         DROPS.with_borrow_mut(Vec::clear);
-        let mut dom = VirtualDom::new(app);
+        let mut dom = TestDom::new(app);
         dom.rebuild_in_place();
         let (mut ctx, mut reg) = STATE.with_borrow(|slot| slot.expect("probe mounted"));
         let zones = dom.in_runtime(|| reg.records());
@@ -1124,19 +1140,12 @@ mod tests {
             reg.set_rect(leaf_zone, Rect::new(0.0, 0.0, 200.0, 100.0));
             reg.set_rect(before_only_zone, Rect::new(0.0, 100.0, 200.0, 100.0));
             reg.set_rect(into_only_zone, Rect::new(0.0, 200.0, 200.0, 100.0));
-            ctx.start(
-                "card",
-                None,
-                Point::default(),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::default(),
-            );
+            ctx.start(DragStart::new("card", Point::default()).with_mode(DragMode::default()));
             ctx.enter(leaf_zone);
             ctx.update_pointer(Point::new(50.0, 40.0));
         });
         dom.render_immediate(&mut dioxus::core::NoOpMutations);
-        let upper_center_html = dioxus_ssr::render(&dom);
+        let upper_center_html = dioxus_ssr::render(dom.vdom());
         assert!(
             upper_center_html.contains(r#"data-intent="before""#),
             "upper center of 100px leaf row should fall back to before: {upper_center_html}"
@@ -1146,7 +1155,7 @@ mod tests {
             ctx.update_pointer(Point::new(50.0, 60.0));
         });
         dom.render_immediate(&mut dioxus::core::NoOpMutations);
-        let lower_center_html = dioxus_ssr::render(&dom);
+        let lower_center_html = dioxus_ssr::render(dom.vdom());
         assert!(
             lower_center_html.contains(r#"data-intent="after""#),
             "lower center of 100px leaf row should fall back to after: {lower_center_html}"
@@ -1157,7 +1166,7 @@ mod tests {
             ctx.update_pointer(Point::new(50.0, 210.0));
         });
         dom.render_immediate(&mut dioxus::core::NoOpMutations);
-        let rejected_band_html = dioxus_ssr::render(&dom);
+        let rejected_band_html = dioxus_ssr::render(dom.vdom());
         assert!(
             !rejected_band_html.contains("data-intent"),
             "rejected Before band on Into-only node must not set data-intent: {rejected_band_html}"
@@ -1183,7 +1192,6 @@ mod tests {
             "rejected band drop must leave the drag uncommitted"
         );
 
-        // Pointer outside the row rect (e.g. sticky recovery_radius) falls back to coarse acceptance.
         let outside_accepted = dom.in_runtime(|| {
             ctx.update_pointer(Point::new(50.0, 310.0));
             let query = crate::core::components::drop_query(&ctx, "card", DropEffect::Move);
@@ -1575,17 +1583,10 @@ mod tests {
         assert_eq!(nodes, cyclic);
     }
 
-    fn flush_effects(dom: &mut VirtualDom) {
-        for _ in 0..3 {
-            dom.process_events();
-            dom.render_immediate(&mut dioxus::core::NoOpMutations);
-        }
-    }
-
     #[tokio::test(start_paused = true)]
     async fn tree_target_spring_loaded_expand_zero_delay_and_timer() {
         use crate::core::hooks::use_rect_refresh_thunk;
-        use crate::core::{DndContext, DndProvider, DropEffect, Point, ZoneRegistry};
+        use crate::core::{DndContext, DndProvider, Point, ZoneRegistry};
         use std::cell::{Cell, RefCell};
         use std::rc::Rc;
 
@@ -1647,7 +1648,7 @@ mod tests {
         }
 
         EXPANDED.with_borrow_mut(Vec::clear);
-        let mut dom = VirtualDom::new(app);
+        let mut dom = TestDom::new(app);
         dom.rebuild_in_place();
         let (mut ctx, mut reg) = STATE.with_borrow(|slot| slot.expect("probe mounted"));
         let pings = REFRESH_PINGS.with_borrow(|slot| slot.clone().expect("refresh probe"));
@@ -1660,14 +1661,7 @@ mod tests {
             reg.set_rect(instant_zone, Rect::new(0.0, 0.0, 200.0, 100.0));
             reg.set_rect(delayed_zone, Rect::new(0.0, 100.0, 200.0, 100.0));
             reg.set_rect(table_zone, Rect::new(0.0, 200.0, 200.0, 100.0));
-            ctx.start(
-                "file",
-                None,
-                Point::default(),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::default(),
-            );
+            ctx.start(DragStart::new("file", Point::default()).with_mode(DragMode::default()));
             ctx.enter(instant_zone);
             ctx.update_pointer(Point::new(50.0, 10.0));
         });
@@ -1684,7 +1678,7 @@ mod tests {
             pings.get() >= 1,
             "zero-delay expand must ping RectRefresh so revealed children measure mid-drag"
         );
-        let instant_html = dioxus_ssr::render(&dom);
+        let instant_html = dioxus_ssr::render(dom.vdom());
         assert!(
             !instant_html.contains("dnd-tree-expand")
                 && !instant_html.contains("@keyframes")
@@ -1718,7 +1712,7 @@ mod tests {
             ctx.update_pointer(Point::new(50.0, 150.0));
         });
         flush_effects(&mut dom);
-        let delayed_html = dioxus_ssr::render(&dom);
+        let delayed_html = dioxus_ssr::render(dom.vdom());
         assert!(
             !delayed_html.contains("dnd-tree-expand")
                 && !delayed_html.contains("@keyframes")
@@ -1773,7 +1767,7 @@ mod tests {
             ctx.update_pointer(Point::new(50.0, 250.0));
         });
         flush_effects(&mut dom);
-        let tr_html = dioxus_ssr::render(&dom);
+        let tr_html = dioxus_ssr::render(dom.vdom());
         assert!(
             tr_html.contains(r#"<tr data-intent="into"><td>table-folder</td></tr>"#),
             "ElementTag::Tr must not inject any extra <td> or <style> sentinel: {tr_html}"
@@ -1828,10 +1822,10 @@ mod tests {
         }
 
         DROPS.with_borrow_mut(Vec::clear);
-        let mut dom = VirtualDom::new(app);
+        let mut dom = TestDom::new(app);
         dom.rebuild_in_place();
 
-        let idle_html = dioxus_ssr::render(&dom);
+        let idle_html = dioxus_ssr::render(dom.vdom());
         assert!(
             idle_html.contains("<li>nested-item</li>"),
             "as_tag: ElementTag::Li must render an <li> without stale data attributes: {idle_html}"
@@ -1843,20 +1837,13 @@ mod tests {
 
         dom.in_runtime(|| {
             reg.set_rect(row_zone, Rect::new(10.0, 20.0, 200.0, 100.0));
-            ctx.start(
-                "item",
-                None,
-                Point::default(),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::default(),
-            );
+            ctx.start(DragStart::new("item", Point::default()).with_mode(DragMode::default()));
             ctx.enter(row_zone);
             // Local (18, 90) inside (10, 20, 200, 100): After band, floor(18 / 16) = 1.
             ctx.update_pointer(Point::new(28.0, 110.0));
         });
         dom.render_immediate(&mut dioxus::core::NoOpMutations);
-        let after_html = dioxus_ssr::render(&dom);
+        let after_html = dioxus_ssr::render(dom.vdom());
         assert!(
             after_html.contains(r#"<li data-intent="after" data-target-depth="1">"#),
             "After hover at x=18 (indent 16) on depth-2 row should emit data-target-depth=1 on <li>: {after_html}"
@@ -1866,7 +1853,7 @@ mod tests {
             ctx.update_pointer(Point::new(14.0, 110.0));
         });
         dom.render_immediate(&mut dioxus::core::NoOpMutations);
-        let outdent_html = dioxus_ssr::render(&dom);
+        let outdent_html = dioxus_ssr::render(dom.vdom());
         assert!(
             outdent_html.contains(r#"data-target-depth="0""#),
             "After hover near left edge should emit data-target-depth=0: {outdent_html}"
@@ -1933,14 +1920,14 @@ mod tests {
                         node: NodeId(10),
                         id: "cycle-row",
                         "data-rejected": "fake",
-                        accepts: move |_: (&'static str, DropIntent)| false,
+                        accepts: move |_: (DropQuery<&'static str>, DropIntent)| false,
                         on_drop: move |_| {},
                         "cycle"
                     }
                     TreeNodeTarget::<&'static str> {
                         node: NodeId(20),
                         id: "into-only-row",
-                        accepts: move |(_, intent): (&'static str, DropIntent)| {
+                        accepts: move |(_, intent): (DropQuery<&'static str>, DropIntent)| {
                             intent == DropIntent::Into
                         },
                         on_drop: move |_| {},
@@ -1957,10 +1944,10 @@ mod tests {
             }
         }
 
-        let mut dom = VirtualDom::new(app);
+        let mut dom = TestDom::new(app);
         dom.rebuild_in_place();
 
-        let idle_html = dioxus_ssr::render(&dom);
+        let idle_html = dioxus_ssr::render(dom.vdom());
         assert!(
             !idle_html.contains("data-rejected"),
             "idle tree rows must omit data-rejected (and strip caller overrides): {idle_html}"
@@ -1976,20 +1963,13 @@ mod tests {
             reg.set_rect(cycle_zone, Rect::new(0.0, 0.0, 200.0, 100.0));
             reg.set_rect(into_only_zone, Rect::new(0.0, 100.0, 200.0, 100.0));
             reg.set_rect(open_zone, Rect::new(0.0, 200.0, 200.0, 100.0));
-            ctx.start(
-                "dragged",
-                None,
-                Point::default(),
-                Point::default(),
-                DropEffect::Move,
-                DragMode::default(),
-            );
+            ctx.start(DragStart::new("dragged", Point::default()).with_mode(DragMode::default()));
             let p = Point::new(50.0, 50.0);
             ctx.update_pointer(p);
             update_drag_hover(reg, &mut ctx, None, p, DropEffect::Move);
         });
         dom.render_immediate(&mut dioxus::core::NoOpMutations);
-        let cycle_html = dioxus_ssr::render(&dom);
+        let cycle_html = dioxus_ssr::render(dom.vdom());
         assert!(
             cycle_html.contains(r#"data-rejected="true" id="cycle-row""#)
                 || cycle_html.contains(r#"id="cycle-row" data-rejected="true""#),
@@ -2006,7 +1986,7 @@ mod tests {
             update_drag_hover(reg, &mut ctx, None, p, DropEffect::Move);
         });
         dom.render_immediate(&mut dioxus::core::NoOpMutations);
-        let disallowed_band_html = dioxus_ssr::render(&dom);
+        let disallowed_band_html = dioxus_ssr::render(dom.vdom());
         assert!(
             disallowed_band_html.contains(r#"data-rejected="true" id="into-only-row""#)
                 || disallowed_band_html.contains(r#"id="into-only-row" data-rejected="true""#),
@@ -2024,7 +2004,7 @@ mod tests {
             update_drag_hover(reg, &mut ctx, None, p, DropEffect::Move);
         });
         dom.render_immediate(&mut dioxus::core::NoOpMutations);
-        let accepted_html = dioxus_ssr::render(&dom);
+        let accepted_html = dioxus_ssr::render(dom.vdom());
         assert!(
             accepted_html.contains(r#"data-intent="into""#),
             "accepted Into band must emit data-intent=\"into\": {accepted_html}"
@@ -2041,7 +2021,7 @@ mod tests {
             update_drag_hover(reg, &mut ctx, None, p, DropEffect::None);
         });
         dom.render_immediate(&mut dioxus::core::NoOpMutations);
-        let none_effect_html = dioxus_ssr::render(&dom);
+        let none_effect_html = dioxus_ssr::render(dom.vdom());
         assert!(
             none_effect_html.contains(r#"data-rejected="true" id="open-row""#)
                 || none_effect_html.contains(r#"id="open-row" data-rejected="true""#),
@@ -2055,7 +2035,7 @@ mod tests {
             update_drag_hover(reg, &mut ctx, None, p, DropEffect::Move);
         });
         dom.render_immediate(&mut dioxus::core::NoOpMutations);
-        let left_html = dioxus_ssr::render(&dom);
+        let left_html = dioxus_ssr::render(dom.vdom());
         assert!(
             !left_html.contains("data-rejected") && !left_html.contains("data-intent"),
             "leaving all rows must clear data-rejected and data-intent: {left_html}"

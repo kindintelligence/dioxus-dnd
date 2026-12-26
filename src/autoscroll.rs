@@ -1,5 +1,6 @@
 #![doc = include_str!("../docs/api/autoscroll.md")]
 
+use crate::core::access::TryAccess;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -11,7 +12,6 @@ use dioxus::prelude::*;
 
 use crate::core::components::pointer_client;
 use crate::core::hooks::{use_rect_refresh_provider, use_rect_refresh_thunk};
-use crate::core::platform::TryAccess;
 use crate::core::{client_point, platform, ElementTag, Point, PointerKind, Rect};
 
 static NEXT_SCROLL_CONTAINER: AtomicU64 = AtomicU64::new(1);
@@ -136,7 +136,7 @@ impl ScrollCoordinator {
     }
 
     fn clear_blocked(&mut self, id: ScrollContainerId) {
-        if let Ok(mut entries) = self.entries.try_write() {
+        if let Some(mut entries) = self.entries.try_write().while_alive() {
             if let Some(entry) = entries.iter_mut().find(|entry| entry.id == id) {
                 entry.blocked_x = None;
                 entry.blocked_y = None;
@@ -179,7 +179,7 @@ impl ScrollCoordinator {
     }
 
     fn unregister(&mut self, id: ScrollContainerId) {
-        if let Ok(mut entries) = self.entries.try_write() {
+        if let Some(mut entries) = self.entries.try_write().while_alive() {
             entries.retain(|entry| entry.id != id);
         }
     }
@@ -281,7 +281,8 @@ pub fn edge_delta(pos: Point, rect: Rect, threshold: f64, speed: f64, axis: Scro
     Point::new(dx, dy)
 }
 
-/// Convert a pixels-per-second velocity into one frame's movement.
+/// Convert a pixels-per-second velocity into one frame's movement, capping
+/// `elapsed` at 100 ms.
 #[must_use]
 pub fn frame_delta(velocity: Point, elapsed: Duration) -> Point {
     let elapsed = elapsed.as_secs_f64().clamp(0.0, 0.1);
@@ -923,6 +924,7 @@ mod tests {
     use std::cell::Cell;
 
     use super::*;
+    use crate::test::harness::{flush_effects, TestDom};
 
     #[derive(Clone, Props)]
     struct DynamicPointerProps {
@@ -939,13 +941,6 @@ mod tests {
         let trigger = props.state.get();
         rsx! {
             AutoScroll { trigger, "receiver" }
-        }
-    }
-
-    fn flush_effects(dom: &mut VirtualDom) {
-        for _ in 0..3 {
-            dom.process_events();
-            dom.render_immediate(&mut dioxus::core::NoOpMutations);
         }
     }
 
@@ -980,7 +975,7 @@ mod tests {
             }
         }
 
-        let mut dom = VirtualDom::new_with_props(
+        let mut dom = TestDom::new_with_props(
             clock_app,
             ClockAppProps {
                 ticks: ticks.clone(),
@@ -1110,18 +1105,17 @@ mod tests {
 
     #[test]
     fn nested_coordinator_hands_boundary_to_outer_container() {
-        let mut dom = VirtualDom::new(coordinator_probe);
+        let mut dom = TestDom::new(coordinator_probe);
         dom.rebuild_in_place();
     }
 
     #[test]
     fn autoscroll_emits_no_sentinel_dom_nodes_or_keyframes() {
         let state = Rc::new(Cell::new(AutoScrollTrigger::External(Point::new(5.0, 5.0))));
-        let mut dom =
-            VirtualDom::new_with_props(dynamic_pointer_app, DynamicPointerProps { state });
+        let mut dom = TestDom::new_with_props(dynamic_pointer_app, DynamicPointerProps { state });
         dom.rebuild_in_place();
         flush_effects(&mut dom);
-        let html = dioxus_ssr::render(&dom);
+        let html = dioxus_ssr::render(dom.vdom());
         assert!(
             !html.contains("<style") && !html.contains("aria-hidden"),
             "AutoScroll timer must not inject <style> or sentinel DOM nodes: {html}"
@@ -1224,10 +1218,10 @@ mod tests {
                 }
             }
         }
-        let mut list_dom = VirtualDom::new(list_app);
+        let mut list_dom = TestDom::new(list_app);
         list_dom.rebuild_in_place();
         flush_effects(&mut list_dom);
-        let list_html = dioxus_ssr::render(&list_dom);
+        let list_html = dioxus_ssr::render(list_dom.vdom());
         assert!(
             !list_html.contains("<div")
                 && !list_html.contains("<style")
@@ -1246,10 +1240,10 @@ mod tests {
                 }
             }
         }
-        let mut tbody_dom = VirtualDom::new(tbody_app);
+        let mut tbody_dom = TestDom::new(tbody_app);
         tbody_dom.rebuild_in_place();
         flush_effects(&mut tbody_dom);
-        let tbody_html = dioxus_ssr::render(&tbody_dom);
+        let tbody_html = dioxus_ssr::render(tbody_dom.vdom());
         assert!(
             !tbody_html.contains("<div")
                 && !tbody_html.contains("<style")

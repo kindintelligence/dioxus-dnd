@@ -1,9 +1,12 @@
+//! Sortable data types: keys, payloads, reorder events, placements and strategies.
+
 use std::hash::Hash;
 use std::sync::atomic::AtomicU64;
 
 use crate::core::types::{define_auto_id, AUTO_ID_BASE};
 use crate::core::{Axis, DragMode, Edge, EdgeSet, Point, SettleGeneration, ZoneId};
 
+use super::ops::batch;
 use super::preview::LivePreviewOffset;
 
 static NEXT_GROUP: AtomicU64 = AtomicU64::new(AUTO_ID_BASE);
@@ -29,14 +32,8 @@ define_auto_id! {
     }
 }
 
-impl SortableGroupId {
-    #[must_use]
-    pub const fn get(self) -> u64 {
-        self.as_u64()
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A sortable drag's payload; equal when both name the same item in the same group.
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct SortablePayload<K> {
     pub group: SortableGroupId,
@@ -46,6 +43,14 @@ pub struct SortablePayload<K> {
     /// Selected item keys dragged together as a batch (empty for single-item drags).
     pub selected: Vec<K>,
 }
+
+impl<K: PartialEq> PartialEq for SortablePayload<K> {
+    fn eq(&self, other: &Self) -> bool {
+        self.group == other.group && self.item == other.item
+    }
+}
+
+impl<K: Eq> Eq for SortablePayload<K> {}
 
 impl<K> SortablePayload<K> {
     #[must_use]
@@ -67,26 +72,40 @@ impl<K> SortablePayload<K> {
 
     /// Number of items carried by this drag (at least `1`).
     #[must_use]
-    pub const fn count(&self) -> usize {
-        let len = self.selected.len();
-        if len > 1 {
-            len
-        } else {
-            1
-        }
+    pub fn count(&self) -> usize
+    where
+        K: PartialEq,
+    {
+        batch(&self.item, &self.selected).len()
     }
 
-    /// Effective items carried by this drag: `selected` when non-empty, otherwise `[item]`.
+    /// Items carried by this drag: the distinct `selected` keys when there
+    /// are two or more, otherwise `[item]`.
     #[must_use]
     pub fn dragged_items(&self) -> Vec<K>
     where
-        K: Clone,
+        K: Clone + PartialEq,
     {
-        if self.selected.is_empty() {
-            vec![self.item.clone()]
-        } else {
-            self.selected.clone()
-        }
+        batch(&self.item, &self.selected)
+            .into_iter()
+            .cloned()
+            .collect()
+    }
+
+    #[must_use]
+    pub(super) fn is_batch(&self) -> bool
+    where
+        K: PartialEq,
+    {
+        batch(&self.item, &self.selected).len() > 1
+    }
+
+    #[must_use]
+    pub(super) fn carries(&self, key: &K) -> bool
+    where
+        K: PartialEq,
+    {
+        batch(&self.item, &self.selected).contains(&key)
     }
 }
 
@@ -136,6 +155,39 @@ impl SortStrategy {
             Some(Edge::Bottom | Edge::Right) | None => Placement::After,
         }
     }
+}
+
+/// How the pointer picks where a drag lands inside a [`SortableGroup`](super::SortableGroup).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum SortTargeting {
+    /// Before or after the hovered item, by whichever of its edges is nearer
+    /// the pointer.
+    #[default]
+    Edge,
+    /// Takes the slot under the pointer (past midpoint on linear strategies)
+    /// from pickup positions, marking that item `data-drop-target="true"`.
+    /// Releasing outside commits nothing; cross-group drags use [`Self::Edge`].
+    Slot,
+}
+
+/// What the dragged item itself shows while a pointer drag is inside its
+/// own group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum SourcePreview {
+    /// Stays in its slot; style it with `[data-dragging]`.
+    #[default]
+    Stay,
+    /// Turns invisible in its slot (`opacity: 0`) while a
+    /// [`SortableOverlay`](super::SortableOverlay) floats at the pointer.
+    Hide,
+    /// Rides along with the pointer, raised and kept inside the group's slots
+    /// (along the axis for linear strategies).
+    Follow,
+    /// Glides into the slot it would land in, raised above its siblings.
+    /// Turns on `live_preview`, which opens that slot.
+    Slot,
 }
 
 #[must_use]
@@ -224,17 +276,17 @@ impl<K> ReorderEvent<K> {
         self
     }
 
-    /// Effective items moved by this event: `selected` when non-empty, otherwise `[active]`.
+    /// Items this event moves: the distinct `selected` keys when there are
+    /// two or more, otherwise `[active]`.
     #[must_use]
     pub fn moved_items(&self) -> Vec<K>
     where
-        K: Clone,
+        K: Clone + PartialEq,
     {
-        if self.selected.is_empty() {
-            vec![self.active.clone()]
-        } else {
-            self.selected.clone()
-        }
+        batch(&self.active, &self.selected)
+            .into_iter()
+            .cloned()
+            .collect()
     }
 }
 

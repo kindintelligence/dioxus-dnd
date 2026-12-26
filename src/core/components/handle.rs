@@ -1,3 +1,4 @@
+use crate::core::access::TryAccess;
 use std::rc::Rc;
 
 use dioxus::html::MountedData;
@@ -69,7 +70,7 @@ impl ActivatorContext {
     }
 
     fn detach_if_owned(&mut self, mine: &Rc<MountedData>) {
-        if let Ok(mut slot) = self.mount.try_write() {
+        if let Some(mut slot) = self.mount.try_write().while_alive() {
             if matches!(&*slot, HandleMount::Mounted(current) if Rc::ptr_eq(current, mine)) {
                 *slot = HandleMount::Unmounted {
                     focus_pending: false,
@@ -94,7 +95,7 @@ pub fn DragHandle(
         let Some(mut context) = activator else {
             return;
         };
-        let Some(mine) = own_node.try_read().ok().and_then(|n| n.clone()) else {
+        let Some(mine) = own_node.try_read().while_alive().and_then(|n| n.clone()) else {
             return;
         };
         if disabled {
@@ -104,7 +105,7 @@ pub fn DragHandle(
         }
     }));
     use_drop(move || {
-        let Some(mine) = own_node.try_read().ok().and_then(|n| n.clone()) else {
+        let Some(mine) = own_node.try_read().while_alive().and_then(|n| n.clone()) else {
             return;
         };
         if let Some(mut context) = activator {

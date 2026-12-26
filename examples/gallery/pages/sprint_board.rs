@@ -32,7 +32,7 @@ pub fn SprintBoardPage() -> Element {
                     ("SortableOverlay<K>", "settle, match_source, render", "Floating drag ghost scoped to SortableProvider with automatic SortableItem settle retargeting."),
                     ("SortableHandle", "label", "Accessible drag handle paired with ActivationPolicy::handle(...)."),
                     ("DropPlacement<K>", "Before(K) | After(K) | On(K) | Append", "Typed placement target carried on every ReorderEvent<K>."),
-                    ("apply_multi_group_reorder / _by", "fn(&mut HashMap, &ReorderEvent)", "Applies single-card and multi-select batch moves atomically across columns."),
+                    ("apply_group_reorder / _by", "fn(&mut HashMap, &ReorderEvent)", "Applies single-card and multi-select batch moves atomically across columns."),
                 ],
             }
         }
@@ -51,12 +51,12 @@ SortableProvider::<u32> {
         item_label: move |id| card_title(id),
         live_preview: true,
         selection,
-        accepts: move |p: SortablePayload<u32>| {
-            let incoming = p.dragged_items().into_iter().filter(|id| !in_col(DOING, *id)).count();
+        accepts: move |q: DropQuery<SortablePayload<u32>>| {
+            let incoming = q.payload.dragged_items().into_iter().filter(|id| !in_col(DOING, *id)).count();
             count(DOING) + incoming <= WIP
         },
         on_reorder: move |ev: ReorderEvent<u32>| {
-            apply_multi_group_reorder_by(&mut board.write(), &ev, |c| c.id);
+            apply_group_reorder_by(&mut board.write(), &ev, |c| c.id);
         },
         render: move |id| rsx! { TaskCard { card: find_card(id) } },
     }
@@ -196,7 +196,7 @@ fn SprintColumns(
 ) -> Element {
     let count = move |col: SortableGroupId| board.read().get(&col).map(|v| v.len()).unwrap_or(0);
     let on_reorder = move |ev: ReorderEvent<u32>| {
-        if apply_multi_group_reorder_by(&mut board.write(), &ev, |c| c.id).is_applied() {
+        if apply_group_reorder_by(&mut board.write(), &ev, |c| c.id).is_applied() {
             selection.clear();
         }
     };
@@ -256,7 +256,7 @@ fn SprintColumns(
                         live_preview,
                         selection,
                         on_reorder,
-                        accepts: move |p: SortablePayload<u32>| wip_gate(col, p),
+                        accepts: move |q: DropQuery<SortablePayload<u32>>| wip_gate(col, q.payload),
                         class: col_cls,
                         render: move |id: u32| {
                             let card = find_card(&board.read(), id);
