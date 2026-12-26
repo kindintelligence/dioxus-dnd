@@ -3,6 +3,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
 use dioxus::prelude::*;
 use dioxus_dnd::core::{GlobalPoint, ScaleFactor, WindowGeometry};
@@ -801,4 +802,108 @@ fn overlay_render_snapshot_stays_populated_while_settling() {
         settle_tag.contains(r#"data-settling="true""#),
         "render_snapshot overlay must emit data-settling=\"true\" during settle: <div {settle_tag}>"
     );
+}
+
+#[derive(Clone, Default)]
+struct SettleProbe {
+    dnd: Rc<Cell<Option<DndContext<u32>>>>,
+    settled: Rc<Cell<usize>>,
+}
+
+/// A default 200ms glide from `(0, 0)` to `(300, 0)`, measured and playing.
+/// Nothing dispatches `transitionend`, as under dioxus-native.
+fn mount_gliding_overlay(probe: &SettleProbe) -> (TestDom, ElementIdTracker) {
+    fn app() -> Element {
+        rsx! {
+            DndProvider::<u32> { Scene {} }
+        }
+    }
+
+    #[component]
+    fn Scene() -> Element {
+        let probe = use_context::<SettleProbe>();
+        probe.dnd.set(Some(use_dnd::<u32>()));
+        let settled = probe.settled;
+        rsx! {
+            DragOverlay::<u32> {
+                settle: SettleConfig::default()
+                    .with_on_settled(EventHandler::new(move |()| settled.set(settled.get() + 1))),
+                id: "ghost",
+                "ghost"
+            }
+        }
+    }
+
+    let mut dom = TestDom::new(app).with_root_context(probe.clone());
+    let mut ids = ElementIdTracker::default();
+    dom.rebuild(&mut ids);
+    flush_dom(&mut dom, &mut ids);
+    let mut dnd = probe.dnd.get().expect("context captured");
+    dom.in_runtime(|| {
+        dnd.start(DragStart::new(1, Point::new(20.0, 20.0)));
+        let _ = dnd.take_settling(Rect::new(300.0, 0.0, 40.0, 40.0));
+    });
+    flush_dom(&mut dom, &mut ids);
+    let at_rest = TestMounted::new(Rect::new(0.0, 0.0, 40.0, 40.0), Rc::default());
+    dispatch_mounted(&mut dom, ids.id("ghost"), at_rest);
+    flush_dom(&mut dom, &mut ids);
+    assert!(
+        dioxus_ssr::render(dom.vdom()).contains("translate(300px, 0px)"),
+        "precondition: the glide is playing"
+    );
+    (dom, ids)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_glide_that_never_hears_transitionend_still_settles_once() {
+    let probe = SettleProbe::default();
+    let (mut dom, mut ids) = mount_gliding_overlay(&probe);
+
+    advance(&mut dom, &mut ids, Duration::from_millis(200)).await;
+    assert_eq!(
+        probe.settled.get(),
+        0,
+        "`transitionend` gets a grace period"
+    );
+
+    advance(&mut dom, &mut ids, Duration::from_millis(100)).await;
+    assert_eq!(probe.settled.get(), 1);
+    assert!(!dioxus_ssr::render(dom.vdom()).contains("ghost"));
+
+    advance(&mut dom, &mut ids, Duration::from_secs(1)).await;
+    assert_eq!(probe.settled.get(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_overdue_glide_does_not_end_the_next_one() {
+    let probe = SettleProbe::default();
+    let (mut dom, mut ids) = mount_gliding_overlay(&probe);
+    advance(&mut dom, &mut ids, Duration::from_millis(250)).await;
+
+    let mut dnd = probe.dnd.get().expect("context captured");
+    dom.in_runtime(|| {
+        dnd.start(DragStart::new(2, Point::new(20.0, 20.0)));
+        let _ = dnd.take_settling(Rect::new(0.0, 300.0, 40.0, 40.0));
+    });
+    flush_dom(&mut dom, &mut ids);
+
+    advance(&mut dom, &mut ids, Duration::from_millis(100)).await;
+    assert_eq!(probe.settled.get(), 0);
+    assert!(dom.in_runtime(|| dnd.settling().is_some()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn retargeting_a_glide_restarts_its_deadline() {
+    let probe = SettleProbe::default();
+    let (mut dom, mut ids) = mount_gliding_overlay(&probe);
+    advance(&mut dom, &mut ids, Duration::from_millis(250)).await;
+
+    let mut dnd = probe.dnd.get().expect("context captured");
+    dom.in_runtime(|| dnd.retarget_settle(Rect::new(400.0, 0.0, 40.0, 40.0)));
+    flush_dom(&mut dom, &mut ids);
+    advance(&mut dom, &mut ids, Duration::from_millis(250)).await;
+    assert_eq!(probe.settled.get(), 0);
+
+    advance(&mut dom, &mut ids, Duration::from_millis(50)).await;
+    assert_eq!(probe.settled.get(), 1);
 }

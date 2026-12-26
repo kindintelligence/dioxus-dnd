@@ -21,7 +21,7 @@ use crate::core::world::{
 
 use super::{
     current_settle_token, duration_ms, merge_style_invariant_last, peek_settle_token,
-    retarget_settle_node,
+    retarget_settle_node, sleep_or_pending,
 };
 
 /// Z-index used by floating drag overlays (above capture shields).
@@ -148,6 +148,9 @@ impl SettlePhase {
         }
     }
 }
+
+/// How long past its duration a glide may wait for `transitionend`.
+const TRANSITION_END_GRACE: Duration = Duration::from_millis(100);
 
 fn overlay_generation_key(generation: Option<SettleGeneration>) -> Cow<'static, str> {
     generation.map_or(Cow::Borrowed("drag"), |generation| {
@@ -585,6 +588,26 @@ pub fn DragOverlay<T: DndPayload>(
             }
         });
     }));
+
+    // A renderer may never send `transitionend` (dioxus-native has no such event),
+    // so finish an overdue glide here. A retarget changes the phase and restarts this.
+    let _deadline = use_resource(move || {
+        let gliding = match settle_phase() {
+            SettlePhase::Measured {
+                generation,
+                glide: Some(_),
+                ..
+            } => Some(generation),
+            _ => None,
+        };
+        async move {
+            if let Some(generation) = gliding {
+                let overdue = latest_duration.peek().saturating_add(TRANSITION_END_GRACE);
+                sleep_or_pending(overdue).await;
+                settled(generation);
+            }
+        }
+    });
 
     let settle_generation = active_settle.map(|(_, generation)| generation);
     let settling = active_settle.is_some();

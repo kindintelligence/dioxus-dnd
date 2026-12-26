@@ -21,7 +21,7 @@ source lacks it; everything else is **unknown**. Do not promote any of them to
 | 1 | Pointer events (`pointerdown/move/up/cancel`) | the entire pointer path | no pointer drags at all | in source |
 | 2 | Native pointer capture (`MountedData::{set,release}_pointer_capture`) | capture-solid mouse drags | falls back to capture substitute; already optional | in source |
 | 3 | `MountedData::get_client_rect` | every rect measurement | no hit-testing: drags never find zones | in source |
-| 4 | CSS transitions + `transitionend` | settle glide, FLIP | settle may never complete; FLIP jumps | `transitionend` missing |
+| 4 | CSS transitions + `transitionend` | settle glide, FLIP | settle ends on a timer; FLIP jumps | `transitionend` missing |
 | 5 | `prefers-reduced-motion` media query | all motion | motion plays for users who opted out | unknown |
 | 6 | Async timers (`dioxus-timers`: hold, spring-expand, auto-scroll clock) | touch hold-to-drag, tree expand, auto-scroll | none (renderer-independent via `dioxus-timers`) | structurally works (uses Tokio on native) |
 | 7 | `tabindex` / keyboard focus / `keydown` | keyboard drags | no keyboard operation | in source |
@@ -98,17 +98,13 @@ handshake is `ontransitionend` (`src/core/components/overlay.rs`,
 precisely because `transitionend` still fires for a 0.01ms transition
 (`src/a11y.rs`).
 
-Without it: `FlipItem` degrades to a jump (visual only), but a settle that
-starts and never hears `transitionend` **wedges the settle state** - the
-overlay component has explicit unmount recovery (`src/core/components/overlay.rs`)
-but no wall-clock timeout. This is the one dependency whose absence corrupts
-behavior rather than degrading it; if the target renderer lacks `transitionend`,
-settle must be disabled or given a core-side timeout.
+Without it: `FlipItem` degrades to a jump (visual only), and a settle glide
+finishes on a timer instead, 100ms after its configured duration
+(`TRANSITION_END_GRACE` in `src/core/components/overlay.rs`).
 
 Blitz status: **`transitionend` missing**. Blitz has no transition event, and
-dioxus-native's `convert_transition_data` is `unimplemented!`. A settle glide
-would therefore wedge: leave `settle` off under dioxus-native until core has a
-settle timeout.
+dioxus-native's `convert_transition_data` is `unimplemented!`, so settles there
+end on that timer.
 
 ## 5. `prefers-reduced-motion`
 

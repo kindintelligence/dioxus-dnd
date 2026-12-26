@@ -28,10 +28,8 @@ running it:
 1. Does Blitz deliver pointer events with `pointer_id` and `pointerType`,
    including `pointercancel`? **Yes.** (Contract #1)
 2. Does `MountedData::get_client_rect` return real layout rects? **Yes.** (#3)
-3. Does `transitionend` fire? **No.** (#4 - the one dependency whose absence
-   *wedges* state rather than degrading: a settle glide that never hears
-   `transitionend` sticks. Core needs a settle timeout, which `dioxus-timers`
-   can now provide, or settle must stay off.)
+3. Does `transitionend` fire? **No**, so a settle glide ends on core's own
+   timer, 100ms after its duration. (#4)
 
 ## Module map
 
@@ -40,7 +38,7 @@ running it:
 | `core::machine`, `core::modifiers`, `core::model`, `core::registry`, `core::strings`, `core::viewport` | **works as is** | pure Rust, no renderer contact |
 | `core::world` + `DragSim` (`test`) | **works as is** | host-neutral by design; headless tests already prove it |
 | `core::components` pointer path (`Draggable`, `DropZone`, `DndProvider`, delivery) | **should work** | pointer events in, rect measurement for hit-testing; `MountedData` pointer capture when supported (#2), with capture substitute covering `NotSupported`/in-flight |
-| `core::components::overlay` (ghost + settle) | **ghost if #13 holds; settle needs a timeout** | `transitionend` is the settle handshake |
+| `core::components::overlay` (ghost + settle) | **should work if #13 holds** | settle ends on a timer without `transitionend` (#4) |
 | `core::components::pointer` hold clock (`TouchSense::Auto` long-press) | **works as is** | `dioxus-timers::sleep` (Tokio on native, zero DOM/CSS animations) (#6) |
 | `a11y` reorder buttons | **works as is** | plain click handlers |
 | `a11y` live region / keyboard drags | **keyboard should work; live region unknown** | `tabindex`/`keydown` are in source (#7); `aria-live`→AccessKit mapping unverified (#8) |

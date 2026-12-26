@@ -61,6 +61,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A `DragOverlay` settle glide ends 100ms after its duration when the renderer never sends `transitionend` (Dioxus Native has no such event), instead of leaving the drop settling forever.
 - Scoped `WorldMembership` by OS host window (`HostWindowToken` / `tao::window::WindowId`) so declarative `dioxus::desktop::Window { MultiWindowProvider { ... } }` portals nested inside another window's provider automatically join `DndWorld` as fresh windows without inheriting the outer window's `WindowGeometry`.
 - Hardened Dioxus 0.8 task lifecycles: dropped `CopyValue` write guards before `Task::cancel()`, guarded `AutoScroll`'s initial mount offset probe against overwriting live `onscroll` updates, and moved `DragBridge` hooks into `DragBridgeLegs` for unconditional hook order.
 - A sortable `Edge` drop resolves at release from the frozen at-rest rects and release pointer, so a move and release without a render in between lands where released.
