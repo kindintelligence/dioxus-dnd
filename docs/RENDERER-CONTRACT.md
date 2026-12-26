@@ -9,28 +9,31 @@
 - Companion: `BLITZ-TRACKING-ISSUE.md` (draft issue body mapping each
   module to works-as-is / needs-native-impl / N-A-under-Blitz).
 
-**Honesty rule**: this crate has never been run under Blitz. **In source** means
-dioxus-native implements the behavior in the version above; **missing** means its
-source lacks it; everything else is **unknown**. Do not promote any of them to
-"works" without running it.
+**Honesty rule**: **works** means this crate was seen doing it on
+dioxus-native (macOS, 2026-12-26). Mouse, keyboard and auto-scroll ran in a
+real window. Touch and file drops were sent as events to the real engine
+(`DioxusDocument`), with no touchscreen or OS drag. **In source** means
+dioxus-native implements it in the version above but nobody has run it with
+this crate; **missing** means its source lacks it; everything else is
+**unknown**. Only a run promotes a status to "works".
 
 ## Summary table
 
 | # | Behavior | Depended on by | Without it | Blitz status |
 |---|---|---|---|---|
-| 1 | Pointer events (`pointerdown/move/up/cancel`) | the entire pointer path | no pointer drags at all | in source |
+| 1 | Pointer events (`pointerdown/move/up/cancel`) | the entire pointer path | no pointer drags at all | works |
 | 2 | Native pointer capture (`MountedData::{set,release}_pointer_capture`) | capture-solid mouse drags | falls back to capture substitute; already optional | in source |
-| 3 | `MountedData::get_client_rect` | every rect measurement | no hit-testing: drags never find zones | in source |
-| 4 | CSS transitions + `transitionend` | settle glide, FLIP | settle may never complete; FLIP jumps | `transitionend` missing |
+| 3 | `MountedData::get_client_rect` | every rect measurement | no hit-testing: drags never find zones | works, except on a scrolled drop zone; reads the last layout |
+| 4 | CSS transitions + `transitionend` | settle glide, FLIP | settle ends on a timer; FLIP jumps | transitions work; `transitionend` missing |
 | 5 | `prefers-reduced-motion` media query | all motion | motion plays for users who opted out | unknown |
 | 6 | Async timers (`dioxus-timers`: hold, spring-expand, auto-scroll clock) | touch hold-to-drag, tree expand, auto-scroll | none (renderer-independent via `dioxus-timers`) | structurally works (uses Tokio on native) |
-| 7 | `tabindex` / keyboard focus / `keydown` | keyboard drags | no keyboard operation | in source |
+| 7 | `tabindex` / keyboard focus / `keydown` | keyboard drags | no keyboard operation | works; focus rows with Tab, not a click |
 | 8 | `aria-live` region | screen-reader voice | silent drags for SR users | unknown (AccessKit mapping unverified) |
 | 9 | `data-*` attributes as styling contract | all visual states | unstyled states if attr selectors don't match | unknown, structurally likely (Stylo) |
-| 10 | `onscroll` (`ScrollEvent`) + `onvisible` / IntersectionObserver | `AutoScroll::on_scroll`, virtualized-list recipe | `AutoScroll::on_scroll` silent on manual scrolls; virtualization recipe dead; core unaffected | `onscroll` in source; `onvisible` missing |
-| 11 | HTML5 `DataTransfer` / `DragEvent` | native boundary modules | file drops, drag-out, typed transport dead | drop events in source; drag-out missing |
-| 12 | `touch-action` CSS | touch scroll-vs-drag arbitration | page pans fight drags on touch | in source |
-| 13 | `position: fixed` + `transform` | ghost, capture substitute | ghost mispositioned / substitute dead | unknown |
+| 10 | `onscroll` (`ScrollEvent`) + `onvisible` / IntersectionObserver | `AutoScroll::on_scroll`, virtualized-list recipe | `AutoScroll::on_scroll` silent on manual scrolls; virtualization recipe dead; core unaffected | `onscroll` works; `onvisible` missing |
+| 11 | HTML5 `DataTransfer` / `DragEvent` | native boundary modules | file drops, drag-out, typed transport dead | drops work; drag-out missing |
+| 12 | `touch-action` CSS | touch scroll-vs-drag arbitration | page pans fight drags on touch | works |
+| 13 | `position: fixed` + `transform` | ghost, capture substitute | ghost mispositioned / substitute dead | works (ghost) |
 | 14 | HTML file input + `document::eval` | `FileDropZone` click-to-choose | picker path dead; OS drops still work if #11 does | missing (`eval` does nothing) |
 
 ## 1. Pointer events and their fields
@@ -48,7 +51,8 @@ Without it: nothing drags by pointer. Keyboard drags (7) would be the only
 input. This is the load-bearing dependency; everything else degrades,
 this one doesn't.
 
-Blitz status: **in source**. `pointerdown/move/up/cancel` are delivered with
+Blitz status: **works** with a mouse and with touch; pen is in source.
+`pointerdown/move/up/cancel` are delivered with
 `pointer_id`, `is_primary` and a `mouse`/`pen`/`touch` pointer type.
 
 ## 2. Native pointer capture (`MountedData::{set,release}_pointer_capture`)
@@ -86,8 +90,20 @@ never drop. (This is a documented failure mode already: dioxus-web without
 the `mounted` feature behaves exactly this way - see `Cargo.toml`'s
 dev-dependency comment.)
 
-Blitz status: **in source**. `get_client_rect` returns the laid-out bounding
-rect; scroll offset, scroll size, `scroll` and `scroll_to` are implemented too.
+Blitz status: **works**, with three differences from the web:
+
+- Rects come from the last layout, and `onmounted` fires before the first one
+  (all zeros). Reads that follow a render go through `platform::laid_out_rect`,
+  which waits for the next layout.
+- Rects ignore `transform`.
+- A scrolled element's own rect is wrong: Blitz subtracts the element's own scroll
+  offset from its position (`physical_unrounded_geometry`, still so in Blitz
+  `0.3.0-beta.8`). `AutoScroll` undoes that (`src/core/blitz_rect.rs`) only while
+  it sees its container's rect move with its own scrolling, so the correction
+  stops by itself once Blitz is fixed. A drop zone that scrolls its own content is
+  not corrected and is missed once scrolled.
+
+`MountedData::scroll` works; `scroll_to` is in source.
 
 ## 4. CSS transitions + `transitionend`
 
@@ -98,17 +114,13 @@ handshake is `ontransitionend` (`src/core/components/overlay.rs`,
 precisely because `transitionend` still fires for a 0.01ms transition
 (`src/a11y.rs`).
 
-Without it: `FlipItem` degrades to a jump (visual only), but a settle that
-starts and never hears `transitionend` **wedges the settle state** - the
-overlay component has explicit unmount recovery (`src/core/components/overlay.rs`)
-but no wall-clock timeout. This is the one dependency whose absence corrupts
-behavior rather than degrading it; if the target renderer lacks `transitionend`,
-settle must be disabled or given a core-side timeout.
+Without it: `FlipItem` degrades to a jump (visual only), and a settle glide
+finishes on a timer instead, 100ms after its configured duration
+(`TRANSITION_END_GRACE` in `src/core/components/overlay.rs`).
 
-Blitz status: **`transitionend` missing**. Blitz has no transition event, and
-dioxus-native's `convert_transition_data` is `unimplemented!`. A settle glide
-would therefore wedge: leave `settle` off under dioxus-native until core has a
-settle timeout.
+Blitz status: **transitions work, `transitionend` missing** in alpha.4, where
+`convert_transition_data` is `unimplemented!`, so settles there end on that
+timer. Blitz `0.3.0-beta.8` adds the event. `FlipItem` animates.
 
 ## 5. `prefers-reduced-motion`
 
@@ -143,9 +155,9 @@ Without it: no keyboard operation - which is the crate's compliance story,
 so a renderer without focus/keydown is an accessibility non-starter, not a
 degraded mode.
 
-Blitz status: **in source**. Any enabled element with a `tabindex` of 0 or more is focusable, and
-`keydown`, `focus` and `focusout` are delivered. `MountedData::set_focus` moves
-focus but fires no focus event yet.
+Blitz status: **works**: pick up, step, drop and cancel, with focus following the
+moved row. Tab reaches any enabled element with a `tabindex` of 0 or more, but a
+click does not focus one, unlike on the web. `MountedData::set_focus` works.
 
 ## 8. `aria-live` announcements
 
@@ -186,7 +198,7 @@ refreshes stop firing (edge auto-scrolling via `MountedData::scroll` in
 `src/autoscroll.rs` still works to the extent (3) holds); without `onvisible`,
 sentinel-driven virtualization is dead.
 
-Blitz status: **`onscroll` in source** (a full `ScrollData`); **`onvisible`
+Blitz status: **`onscroll` works** (a full `ScrollData`); **`onvisible`
 missing** (`convert_visible_data` is `unimplemented!`).
 
 ## 11. HTML5 `DataTransfer` / `DragEvent` (the native boundary)
@@ -203,9 +215,8 @@ Without it: these three modules are inert. In-app drags (the entire core)
 never touch `DataTransfer` by design - the 2.0 "one input model" split
 exists precisely so the pointer path has zero native-DnD dependency.
 
-Blitz status: **drops in source, drag-out missing**. `dragenter/over/leave/drop`
-arrive with a `DataTransfer` and its files, so `files` and `external` have what
-they need; there is no `dragstart` event for `dragout`.
+Blitz status: **drops work, drag-out missing**. `FileDropZone` highlights and
+delivers dropped files; there is no `dragstart` event for `dragout`.
 
 ## 12. `touch-action`
 
@@ -219,8 +230,8 @@ Without it: on a touch-capable renderer, native panning and drag gestures
 fight (the browser starts a pan mid-drag). On a renderer with no native touch
 panning there is nothing to arbitrate and the dependency vanishes.
 
-Blitz status: **in source**. Touch panning honors `touch-action`, including
-`none` and `pan-y`.
+Blitz status: **works**: a swipe scrolls, and a hold or a sideways pull drags.
+Touch panning honors `touch-action`, including `none` and `pan-y`.
 
 ## 13. `position: fixed` + `transform` layout semantics
 
@@ -233,8 +244,8 @@ Without correct fixed-positioning/transform: the ghost detaches from the
 pointer or the substitute fails to cover the viewport - both visually
 fatal for pointer drags.
 
-Blitz status: **unknown, structurally likely** (core CSS layout), left
-unverified per the honesty rule.
+Blitz status: **works** for the ghost and its settle glide. The capture
+substitute has not been exercised, as native capture succeeds.
 
 ## 14. HTML file input + `document::eval`
 

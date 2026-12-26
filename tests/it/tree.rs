@@ -549,3 +549,51 @@ fn tree_node_target_cycle_rejection_spring_expand_x_offset_outdent_and_apply_tre
         "apply_tree_drop must outdent SiblingFile to root (parent == None)"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn rows_shifted_by_a_spring_opened_folder_are_measured_after_the_next_layout() {
+    fn app() -> Element {
+        rsx! {
+            DndProvider::<u64> {
+                DragSimProbe::<u64> {}
+                TreeNodeTarget::<u64> {
+                    node: NodeId::new(1),
+                    expand_after: Duration::ZERO,
+                    on_expand: move |_| {},
+                    on_drop: move |_| {},
+                    "data-test-id": "folder",
+                    "folder"
+                }
+                TreeNodeTarget::<u64> {
+                    node: NodeId::new(2),
+                    on_drop: move |_| {},
+                    "data-test-id": "below",
+                    "below"
+                }
+            }
+        }
+    }
+    let mut dom = TestDom::new(app);
+    let mut ids = ElementIdTracker::default();
+    dom.rebuild(&mut ids);
+    let below = Rc::new(Cell::new(Rect::new(0.0, 40.0, 200.0, 40.0)));
+    let folder = TestMounted::new(Rect::new(0.0, 0.0, 200.0, 40.0), Rc::default());
+    dispatch_mounted(&mut dom, ids.id("folder"), folder);
+    let below_row = TestMounted::tracking(below.clone(), Rc::default());
+    dispatch_mounted(&mut dom, ids.id("below"), below_row);
+    next_layout(&mut dom, &mut ids).await;
+
+    let mut sim = drag_sim::<u64>();
+    sim.pick_up(dom.vdom(), 9);
+    sim.move_to(dom.vdom(), Point::new(50.0, 20.0));
+    flush_dom(&mut dom, &mut ids);
+    // The folder opened; the layout that pushes "below" down comes later.
+    below.set(Rect::new(0.0, 140.0, 200.0, 40.0));
+    advance(&mut dom, &mut ids, Duration::from_millis(40)).await;
+
+    sim.move_to(dom.vdom(), Point::new(50.0, 160.0));
+    flush_dom(&mut dom, &mut ids);
+    let html = dioxus_ssr::render(dom.vdom());
+    let row = open_tag_with(&html, "div", r#"data-test-id="below""#);
+    assert!(row.contains(r#"data-intent="into""#), "{html}");
+}

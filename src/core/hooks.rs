@@ -431,8 +431,8 @@ pub(crate) fn mount_and_measure_zone<T: Clone + 'static>(
 ) {
     registry.set_mounted(registration, mounted.clone());
     spawn(async move {
-        if let Ok(r) = mounted.get_client_rect().await {
-            registry.set_rect_if_present(registration, Rect::from(r));
+        if let Ok(rect) = crate::core::platform::laid_out_rect(&mounted).await {
+            registry.set_rect_if_present(registration, rect);
         }
     });
 }
@@ -551,8 +551,8 @@ impl BridgeGeometry {
         self.set_mounted(&mounted);
         let geometry = self.clone();
         spawn(async move {
-            if let Ok(r) = mounted.get_client_rect().await {
-                geometry.set_rect_if_present(Rect::from(r));
+            if let Ok(rect) = crate::core::platform::laid_out_rect(&mounted).await {
+                geometry.set_rect_if_present(rect);
             }
         });
     }

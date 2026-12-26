@@ -4,6 +4,7 @@ use crate::core::access::TryAccess;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::rc::Rc;
 use std::time::Duration;
 
 use dioxus::prelude::*;
@@ -670,6 +671,7 @@ pub fn TreeNodeTarget<T: DndPayload>(
     let mut expanded_for = use_signal(|| Option::<NodeId>::None);
     let mut pending_refresh_gen = use_signal(|| 0u64);
     let mut handled_refresh_gen = use_hook(|| CopyValue::new(0u64));
+    let mut row = use_hook(|| CopyValue::new(None::<Rc<MountedData>>));
 
     let next_hover_props = TreeHoverProps::new(row_height, depth, indent_width, accepts);
     let mut hover_props = use_signal(|| next_hover_props);
@@ -850,6 +852,14 @@ pub fn TreeNodeTarget<T: DndPayload>(
             handled_refresh_gen.set(generation);
             if let Some(refresh) = rect_refresh {
                 refresh.refresh_all();
+                let row = row.peek().clone();
+                spawn(async move {
+                    if let Some(row) = row {
+                        if crate::core::platform::next_layout(&row).await {
+                            refresh.refresh_all();
+                        }
+                    }
+                });
             }
         }
     });
@@ -946,6 +956,7 @@ pub fn TreeNodeTarget<T: DndPayload>(
         }
     };
     let on_mounted = use_callback(move |evt: MountedEvent| {
+        row.set(Some(evt.data()));
         if let Some(reg) = registration.try_read().while_alive() {
             crate::core::hooks::mount_and_measure_zone(registry, *reg, evt.data());
         }

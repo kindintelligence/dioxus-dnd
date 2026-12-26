@@ -60,6 +60,14 @@ pub async fn advance(dom: &mut TestDom, ids: &mut ElementIdTracker, duration: Du
     flush_dom(dom, ids);
 }
 
+/// Let the wait for the next layout pass: test elements answer rect reads at
+/// once, like dioxus-native, so dioxus-dnd polls them for a moved rect.
+pub async fn next_layout(dom: &mut TestDom, ids: &mut ElementIdTracker) {
+    for _ in 0..11 {
+        advance(dom, ids, Duration::from_millis(4)).await;
+    }
+}
+
 // --- Element ids --------------------------------------------------------------
 
 /// Records what a render wrote: element ids by `id` / `data-test-id`, event

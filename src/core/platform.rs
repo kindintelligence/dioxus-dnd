@@ -2,15 +2,17 @@
 //! window listeners and window identity. Without its feature or a live window, a gated
 //! shim is a no-op or `None`.
 
-use std::future::Future;
-use std::pin::Pin;
+use std::pin::pin;
 use std::rc::Rc;
-use std::task::{Context, Poll, Waker};
+use std::time::Duration;
 
 use dioxus::core::Task;
+use dioxus::html::MountedResult;
 use dioxus::prelude::*;
+use futures_util::FutureExt;
 
 use super::access::TryAccess;
+use super::components::{sleep_or_pending, timers_run};
 use super::monitor::CancelReason;
 use super::types::{PointerId, Rect, Size};
 
@@ -60,14 +62,46 @@ pub(crate) fn flip_rect(node: &MountedData) -> Option<Rect> {
     None
 }
 
-/// Poll a boxed future once with a no-op waker so synchronous renderers
-/// (`dioxus-web`, headless mocks) complete without spawning a task.
-fn poll_sync<T>(fut: &mut Pin<Box<dyn Future<Output = T>>>) -> Option<T> {
-    let mut cx = Context::from_waker(Waker::noop());
-    match fut.as_mut().poll(&mut cx) {
-        Poll::Ready(val) => Some(val),
-        Poll::Pending => None,
+const LAYOUT_POLL: Duration = Duration::from_millis(4);
+/// Two 60Hz frames and a margin: long enough for a requested redraw to lay out.
+const NEXT_LAYOUT_POLLS: u32 = 10;
+const FIRST_LAYOUT_POLLS: u32 = 40;
+
+/// Measure a node that has just mounted or may have just moved.
+///
+/// Browsers lay out before answering. dioxus-native answers at once from its
+/// last layout (all zeros before the first), so there, poll until the rect
+/// changes or the next layout must have run.
+pub(crate) async fn laid_out_rect(node: &MountedData) -> MountedResult<Rect> {
+    let mut read = pin!(node.get_client_rect());
+    let Some(first) = read.as_mut().now_or_never() else {
+        return read.await.map(Rect::from);
+    };
+    let first = Rect::from(first?);
+    if cfg!(target_family = "wasm") || !timers_run() {
+        return Ok(first);
     }
+    let mut rect = first;
+    for poll in 0..FIRST_LAYOUT_POLLS {
+        let laid_out = rect != Rect::default();
+        if laid_out && (rect != first || poll >= NEXT_LAYOUT_POLLS) {
+            break;
+        }
+        sleep_or_pending(LAYOUT_POLL).await;
+        rect = Rect::from(node.get_client_rect().await?);
+    }
+    Ok(rect)
+}
+
+/// After a render moved elements: on a renderer that answers rect reads from its
+/// last layout (dioxus-native), wait for the next one and return `true`.
+pub(crate) async fn next_layout(node: &MountedData) -> bool {
+    let answers_at_once = pin!(node.get_client_rect()).now_or_never().is_some();
+    if cfg!(target_family = "wasm") || !answers_at_once || !timers_run() {
+        return false;
+    }
+    sleep_or_pending(LAYOUT_POLL * NEXT_LAYOUT_POLLS).await;
+    true
 }
 
 /// Generation-fenced pointer capture owner shared across a component's gesture
@@ -163,7 +197,7 @@ impl PointerCapture {
 
         let mut captured = self.captured;
         let mut fut = node.set_pointer_capture(pointer_id.as_i32());
-        if let Some(res) = poll_sync(&mut fut) {
+        if let Some(res) = (&mut fut).now_or_never() {
             if res.is_ok() {
                 captured.set(true);
             } else {
@@ -233,7 +267,7 @@ pub(crate) fn flip_step(
 /// (symmetric with [`PointerCapture::acquire`]).
 pub(crate) fn release_pointer(node: &MountedData, pointer_id: PointerId) {
     let mut fut = node.release_pointer_capture(pointer_id.as_i32());
-    if poll_sync(&mut fut).is_some() {
+    if (&mut fut).now_or_never().is_some() {
         return;
     }
     // Spawn on `ScopeId::ROOT` (`spawn_forever`) so async release completes
@@ -462,6 +496,56 @@ mod web {
 mod tests {
     use super::*;
     use crate::test::harness::TestDom;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::task::{Context, Poll, Waker};
+
+    /// Answers at once from a rect the test moves later, like dioxus-native.
+    struct LastLayout(Rc<std::cell::Cell<Rect>>);
+
+    impl dioxus::html::RenderedElementBacking for LastLayout {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn get_client_rect(
+            &self,
+        ) -> Pin<Box<dyn Future<Output = MountedResult<dioxus::html::geometry::PixelsRect>>>>
+        {
+            let r = self.0.get();
+            Box::pin(async move {
+                Ok(dioxus::html::geometry::PixelsRect::new(
+                    dioxus::html::geometry::euclid::Point2D::new(r.x, r.y),
+                    dioxus::html::geometry::PixelsSize::new(r.width, r.height),
+                ))
+            })
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn laid_out_rect_waits_for_the_layout_after_a_move() {
+        let old = Rect::new(0.0, 10.0, 100.0, 40.0);
+        let new = Rect::new(0.0, 90.0, 100.0, 40.0);
+        for before in [Rect::default(), old] {
+            let rect = Rc::new(std::cell::Cell::new(before));
+            let node = MountedData::new(LastLayout(rect.clone()));
+            let layout = async {
+                tokio::time::sleep(Duration::from_millis(16)).await;
+                rect.set(new);
+            };
+            let (measured, ()) = futures_util::future::join(laid_out_rect(&node), layout).await;
+            assert_eq!(measured.unwrap(), new, "from {before:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn laid_out_rect_accepts_a_node_that_did_not_move() {
+        let rect = Rect::new(0.0, 10.0, 100.0, 40.0);
+        let node = MountedData::new(LastLayout(Rc::new(std::cell::Cell::new(rect))));
+        let start = tokio::time::Instant::now();
+        assert_eq!(laid_out_rect(&node).await.unwrap(), rect);
+        assert_eq!(start.elapsed(), LAYOUT_POLL * NEXT_LAYOUT_POLLS);
+    }
 
     #[test]
     fn logical_viewport_size_scales_and_rejects_invalid_inputs() {
