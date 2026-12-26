@@ -2,10 +2,8 @@
 
 use std::time::Duration;
 
-use dioxus::core::Task;
 use dioxus::prelude::*;
 
-use crate::core::access::TryAccess;
 use crate::core::types::{Point, PointerId, PointerKind, TouchSense};
 
 /// Long-press threshold for [`TouchSense::Auto`] (matches mobile/dnd-kit conventions).
@@ -43,37 +41,19 @@ pub(crate) async fn sleep_or_pending(duration: Duration) {
     dioxus_timers::sleep(duration).await;
 }
 
-/// Cross-platform one-shot delay timer backed by `dioxus-timers`; unmounting
-/// cancels the spawned timer task automatically without injecting DOM nodes.
+/// Calls `on_fire` once `delay` has passed; a new `delay` or `generation`
+/// restarts it, and unmounting cancels it. Adds no DOM nodes.
 #[component]
 pub(crate) fn DelayTimer(
     delay: Duration,
     #[props(default)] generation: u64,
     on_fire: EventHandler<()>,
 ) -> Element {
-    let fire = use_callback(move |()| on_fire.call(()));
-    let mut task = use_hook(|| CopyValue::new(None::<Task>));
-    use_effect(use_reactive!(|(delay, generation)| {
+    let _timer = use_resource(use_reactive!(|(delay, generation)| async move {
         let _ = generation;
-        let prev = task.write().take();
-        if let Some(prev) = prev {
-            prev.cancel();
-        }
-        let handle = spawn(async move {
-            sleep_or_pending(delay).await;
-            fire.call(());
-        });
-        task.set(Some(handle));
+        sleep_or_pending(delay).await;
+        on_fire.call(());
     }));
-    use_drop(move || {
-        let prev = task
-            .try_write()
-            .while_alive()
-            .and_then(|mut slot| slot.take());
-        if let Some(prev) = prev {
-            prev.cancel();
-        }
-    });
     rsx! {}
 }
 
