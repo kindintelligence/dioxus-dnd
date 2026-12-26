@@ -172,7 +172,8 @@ pub enum SortTargeting {
 }
 
 /// What the dragged item itself shows while a pointer drag is inside its
-/// own group.
+/// own group. Keyboard drags have no pointer or overlay, so `Hide` and
+/// `Follow` act as `Slot` for them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum SourcePreview {

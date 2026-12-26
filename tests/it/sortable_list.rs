@@ -514,6 +514,26 @@ fn sortable_list_reorders_from_the_keyboard_and_announces_each_step() {
 }
 
 #[test]
+fn sortable_list_keyboard_drag_shows_the_row_in_the_slot_it_would_take() {
+    let fx = ReorderFixture::new(&["a", "b", "c"]);
+    let mut list = ReorderHarness::list(&fx);
+    let row_a = |list: &ReorderHarness| {
+        let html = dioxus_ssr::render(list.dom.vdom());
+        translate_y(tag_enclosing(&html, "<span>a</span>"))
+    };
+    list.focus_item(0);
+    list.key_on(0, Key::Character(" ".into()));
+    list.key_on(0, Key::Named(NamedKey::ArrowDown));
+    assert_eq!(row_a(&list), Some(40.0));
+    list.key_on(0, Key::Named(NamedKey::ArrowDown));
+    assert_eq!(row_a(&list), Some(80.0));
+    list.key_on(0, Key::Named(NamedKey::ArrowUp));
+    assert_eq!(row_a(&list), Some(40.0));
+    list.key_on(0, Key::Named(NamedKey::Escape));
+    assert_eq!(row_a(&list), None);
+}
+
+#[test]
 fn sortable_grid_reorders_from_the_keyboard_in_insert_and_swap_modes() {
     let insert_fx = ReorderFixture::new(&["a", "b", "c"]);
     let mut insert_grid = ReorderHarness::grid(&insert_fx);

@@ -1228,9 +1228,15 @@ pub fn SortableItem<K: SortableKey>(
     // The dragged item's own preview, isolated so only it re-renders per move.
     let source_motion = use_memo(move || -> SourceMotion {
         let preview = *group.source_preview.read();
-        if preview == SourcePreview::Stay || !dnd.dragging() || !dnd.mode().is_pointer() {
+        if preview == SourcePreview::Stay || !dnd.dragging() {
             return SourceMotion::Stay;
         }
+        // A keyboard drag has no pointer to follow and draws no overlay.
+        let preview = if dnd.mode().is_pointer() {
+            preview
+        } else {
+            SourcePreview::Slot
+        };
         let id_ref = item_id_sig.read();
         let is_source =
             dnd.with_payload(|p| p.is_some_and(|p| p.group == group.id && p.item == *id_ref));
