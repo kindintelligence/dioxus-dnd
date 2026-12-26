@@ -10,6 +10,7 @@ use dioxus::html::geometry::PixelsVector2D;
 use dioxus::html::{MountedData, ScrollBehavior};
 use dioxus::prelude::*;
 
+use crate::core::blitz_rect::use_container_rect;
 use crate::core::components::pointer_client;
 use crate::core::hooks::{use_rect_refresh_provider, use_rect_refresh_thunk};
 use crate::core::{client_point, platform, ElementTag, Point, PointerKind, Rect};
@@ -501,6 +502,7 @@ pub fn AutoScroll(
         axis,
     });
     let mut mounted = use_signal(|| None::<Rc<MountedData>>);
+    let container_rect = use_container_rect();
     // Prevents overlapping async scroll steps from rapid ticks.
     let busy = use_signal(|| false);
     let mut latest_pointer = use_signal(|| None::<Point>);
@@ -639,12 +641,8 @@ pub fn AutoScroll(
             spawn(async move {
                 let step = match initial_step {
                     Some(step) => Some(step),
-                    None => match m.get_client_rect().await {
-                        Ok(r) if still_owned() => {
-                            let rect =
-                                Rect::new(r.origin.x, r.origin.y, r.size.width, r.size.height);
-                            evaluate(rect)
-                        }
+                    None => match container_rect.read(&m).await {
+                        Ok(rect) if still_owned() => evaluate(rect),
                         _ => None,
                     },
                 };
@@ -832,6 +830,8 @@ pub fn AutoScroll(
         move |evt: Event<MountedData>| {
             let m = evt.data();
             mounted.set(Some(m.clone()));
+            let container = m.clone();
+            spawn(async move { container_rect.watch(&container).await });
             let mut mount_probe_task = mount_probe_task;
             let prev = mount_probe_task.write().take();
             if let Some(prev) = prev {
@@ -894,6 +894,9 @@ pub fn AutoScroll(
         "onscroll",
         move |evt: ScrollEvent| {
             let data = evt.data();
+            if let Some(container) = mounted.peek().clone() {
+                container_rect.scrolled(&container);
+            }
             report_scroll(
                 Point::new(data.scroll_left(), data.scroll_top()),
                 BlockedAxes::Clear,

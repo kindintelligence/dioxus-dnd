@@ -7357,3 +7357,42 @@ async fn flip_item_glides_when_its_new_rect_arrives_after_the_render() {
     let html = dioxus_ssr::render(dom.vdom());
     assert!(html.contains("transform: none;"), "{html}");
 }
+
+/// Scroll an `AutoScroll` to 400px, then hold a drag 10px from its bottom edge.
+/// `rect_after` is where the renderer then says the container is. Returns how
+/// far the held drag scrolled it.
+async fn edge_scroll_after_scrolling(rect_after: Rect) -> f64 {
+    fn app() -> Element {
+        rsx! { AutoScroll { id: "surface", "content" } }
+    }
+    let mut dom = TestDom::new(app);
+    let mut ids = ElementIdTracker::default();
+    dom.rebuild(&mut ids);
+    let surface = ids.id("surface");
+    let rect = std::rc::Rc::new(Cell::new(Rect::new(0.0, 100.0, 200.0, 200.0)));
+    let scroll = std::rc::Rc::new(Cell::new(Point::default()));
+    let mounted = TestMounted::tracking(rect.clone(), std::rc::Rc::default());
+    dispatch_mounted(&mut dom, surface, mounted.with_scroll(scroll.clone()));
+    next_layout(&mut dom, &mut ids).await;
+
+    scroll.set(Point::new(0.0, 400.0));
+    rect.set(rect_after);
+    dispatch_scroll(&mut dom, surface, scroll.get());
+    flush_dom(&mut dom, &mut ids);
+
+    let held = TestPointer::moved(1, Point::new(100.0, 290.0));
+    dispatch_pointer(&mut dom, surface, "pointermove", held);
+    flush_dom(&mut dom, &mut ids);
+    advance(&mut dom, &mut ids, SCROLL_TICK).await;
+    scroll.get().y - 400.0
+}
+
+#[tokio::test(start_paused = true)]
+async fn autoscroll_works_on_a_scrolled_container_with_or_without_the_blitz_rect_bug() {
+    // Blitz subtracts a container's own scroll offset from its position.
+    let shifted = edge_scroll_after_scrolling(Rect::new(0.0, -300.0, 200.0, 200.0)).await;
+    assert!(shifted > 0.0, "scrolled by {shifted}");
+    // A renderer without that bug leaves the container where it is.
+    let correct = edge_scroll_after_scrolling(Rect::new(0.0, 100.0, 200.0, 200.0)).await;
+    assert_eq!(correct, shifted);
+}

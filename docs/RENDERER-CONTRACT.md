@@ -23,7 +23,7 @@ this crate; **missing** means its source lacks it; everything else is
 |---|---|---|---|---|
 | 1 | Pointer events (`pointerdown/move/up/cancel`) | the entire pointer path | no pointer drags at all | works |
 | 2 | Native pointer capture (`MountedData::{set,release}_pointer_capture`) | capture-solid mouse drags | falls back to capture substitute; already optional | in source |
-| 3 | `MountedData::get_client_rect` | every rect measurement | no hit-testing: drags never find zones | works, except on a scrolled container; reads the last layout |
+| 3 | `MountedData::get_client_rect` | every rect measurement | no hit-testing: drags never find zones | works, except on a scrolled drop zone; reads the last layout |
 | 4 | CSS transitions + `transitionend` | settle glide, FLIP | settle ends on a timer; FLIP jumps | transitions work; `transitionend` missing |
 | 5 | `prefers-reduced-motion` media query | all motion | motion plays for users who opted out | unknown |
 | 6 | Async timers (`dioxus-timers`: hold, spring-expand, auto-scroll clock) | touch hold-to-drag, tree expand, auto-scroll | none (renderer-independent via `dioxus-timers`) | structurally works (uses Tokio on native) |
@@ -98,9 +98,10 @@ Blitz status: **works**, with three differences from the web:
 - Rects ignore `transform`.
 - A scrolled element's own rect is wrong: Blitz subtracts the element's own scroll
   offset from its position (`physical_unrounded_geometry`, still so in Blitz
-  `0.3.0-beta.8`). So `AutoScroll` looks for the pointer in the wrong place once
-  its container has scrolled, and a drop zone that scrolls its own content is
-  missed. We do not correct for it, because that would break when Blitz fixes it.
+  `0.3.0-beta.8`). `AutoScroll` undoes that (`src/core/blitz_rect.rs`) only while
+  it sees its container's rect move with its own scrolling, so the correction
+  stops by itself once Blitz is fixed. A drop zone that scrolls its own content is
+  not corrected and is missed once scrolled.
 
 `MountedData::scroll` works; `scroll_to` is in source.
 

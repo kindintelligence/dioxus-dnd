@@ -62,6 +62,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A keyboard drag in `SortableList` / `SortableGrid` (and `source_preview: Follow` or `Hide`) shows the dragged item in the slot it would take; it used to stay in its old slot, hidden behind the item that slid over it.
+- `AutoScroll` keeps working on Dioxus Native after its container has scrolled, where Blitz reports the container at the wrong position. The correction turns itself off once Blitz is fixed.
 - Drag and drop works on Dioxus Native, which answers rect reads from its last layout and fires `onmounted` before the first one. Rects read right after a render now wait for the next layout there. Before, a settling ghost flew off-screen or back to the slot it left, `FlipItem` never animated, a zone added mid-drag could not be hit, and rows shifted by a spring-opened tree folder lost their highlight.
 - A `DragOverlay` settle glide ends 100ms after its duration when the renderer never sends `transitionend` (Dioxus Native has no such event), instead of leaving the drop settling forever.
 - Scoped `WorldMembership` by OS host window (`HostWindowToken` / `tao::window::WindowId`) so declarative `dioxus::desktop::Window { MultiWindowProvider { ... } }` portals nested inside another window's provider automatically join `DndWorld` as fresh windows without inheriting the outer window's `WindowGeometry`.

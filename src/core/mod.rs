@@ -2,6 +2,7 @@
 
 pub(crate) mod access;
 pub mod activation;
+pub(crate) mod blitz_rect;
 pub mod collision;
 pub mod components;
 pub mod effects;

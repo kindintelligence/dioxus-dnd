@@ -45,7 +45,7 @@ rule in the contract for how each was tried:
 | `a11y` reorder buttons | **works as is** | plain click handlers |
 | `a11y` live region / keyboard drags | **keyboard works; live region unknown** | rows take focus from Tab, not a click (#7); `aria-live`→AccessKit mapping unverified (#8) |
 | `animate` (`FlipItem`) | **works** | inline CSS transitions (#4); already the documented no-`web`-feature caveat |
-| `autoscroll` | **works until its container has scrolled** (Blitz rect bug, #3) | 60 Hz clock uses `dioxus-timers` (#6), scrolls via `MountedData::scroll` (#3), and observes offsets via native `onscroll` (`ScrollEvent`) (#10) |
+| `autoscroll` | **works**, with a workaround for a Blitz rect bug (#3) | 60 Hz clock uses `dioxus-timers` (#6), scrolls via `MountedData::scroll` (#3), and observes offsets via native `onscroll` (`ScrollEvent`) (#10) |
 | `sortable`, `grid`, `tree`, `multiselect`, `canvas` | **`sortable` boards and lists and `tree` work; the rest should** | pure consumers of core + data-attribute styling (#9); `tree` spring-expand uses `dioxus-timers` (#6) |
 | `files` (OS drops + click picker) | **drops work; picker does not** | drop events carry files (#11); click-to-choose relies on `document::eval`, which does nothing there (#14) |
 | `dragout` (drag out to other apps) | **N/A under Blitz** | no `dragstart` event (#11) |
