@@ -74,8 +74,9 @@ wasm-bindgen = { version = "0.2.100", optional = true }
 # dioxus-desktop, and the Linux X11 worker uses `tokio::sync::oneshot`.
 dioxus-desktop = { version = "=0.8.0-alpha.4", optional = true }
 # `StreamExt::next` for the channel a pointer drag's window listeners send on
-# (`platform::watch_window`), and `future::abortable` so a release waiting on
-# a closed window's rect reads can be stopped from any window's runtime.
+# (`platform::watch_window`), `FutureExt::now_or_never` for pointer capture that
+# web answers at once, and `future::abortable` so a release waiting on a closed
+# window's rect reads can be stopped from any window's runtime.
 # Already in the graph through dioxus-hooks, so it adds no crate.
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 # Registry mutation diagnostics (`trace`), bridge-leg diagnostics (`debug`),

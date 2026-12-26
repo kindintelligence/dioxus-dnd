@@ -2,13 +2,11 @@
 //! window listeners and window identity. Without its feature or a live window, a gated
 //! shim is a no-op or `None`.
 
-use std::future::Future;
-use std::pin::Pin;
 use std::rc::Rc;
-use std::task::{Context, Poll, Waker};
 
 use dioxus::core::Task;
 use dioxus::prelude::*;
+use futures_util::FutureExt;
 
 use super::access::TryAccess;
 use super::monitor::CancelReason;
@@ -58,16 +56,6 @@ pub(crate) fn flip_rect(node: &MountedData) -> Option<Rect> {
     #[cfg(not(feature = "web"))]
     let _ = node;
     None
-}
-
-/// Poll a boxed future once with a no-op waker so synchronous renderers
-/// (`dioxus-web`, headless mocks) complete without spawning a task.
-fn poll_sync<T>(fut: &mut Pin<Box<dyn Future<Output = T>>>) -> Option<T> {
-    let mut cx = Context::from_waker(Waker::noop());
-    match fut.as_mut().poll(&mut cx) {
-        Poll::Ready(val) => Some(val),
-        Poll::Pending => None,
-    }
 }
 
 /// Generation-fenced pointer capture owner shared across a component's gesture
@@ -163,7 +151,7 @@ impl PointerCapture {
 
         let mut captured = self.captured;
         let mut fut = node.set_pointer_capture(pointer_id.as_i32());
-        if let Some(res) = poll_sync(&mut fut) {
+        if let Some(res) = (&mut fut).now_or_never() {
             if res.is_ok() {
                 captured.set(true);
             } else {
@@ -233,7 +221,7 @@ pub(crate) fn flip_step(
 /// (symmetric with [`PointerCapture::acquire`]).
 pub(crate) fn release_pointer(node: &MountedData, pointer_id: PointerId) {
     let mut fut = node.release_pointer_capture(pointer_id.as_i32());
-    if poll_sync(&mut fut).is_some() {
+    if (&mut fut).now_or_never().is_some() {
         return;
     }
     // Spawn on `ScopeId::ROOT` (`spawn_forever`) so async release completes
@@ -462,6 +450,9 @@ mod web {
 mod tests {
     use super::*;
     use crate::test::harness::TestDom;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::task::{Context, Poll, Waker};
 
     #[test]
     fn logical_viewport_size_scales_and_rejects_invalid_inputs() {
