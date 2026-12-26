@@ -22,12 +22,12 @@ reconciliation).
 
 ## Blocking questions (everything else hangs on these)
 
-Answered by dragging a card in a real dioxus-native window at alpha.4 (Blitz
-`0.3.0-beta.6`, macOS, mouse only):
+Answered by running it at alpha.4 (Blitz `0.3.0-beta.6`, macOS); see the honesty
+rule in the contract for how each was tried:
 
 1. Does Blitz deliver pointer events with `pointer_id` and `pointerType`,
-   including `pointercancel`? **Yes** for a mouse; `pointercancel`, touch and pen
-   are in its source but were not tried. (Contract #1)
+   including `pointercancel`? **Yes** for mouse and touch; `pointercancel` and
+   pen are in its source but were not tried. (Contract #1)
 2. Does `MountedData::get_client_rect` return real layout rects? **Yes, after the
    first layout.** `onmounted` fires before it, so core waits for one. (#3)
 3. Does `transitionend` fire? **No**, so a settle glide ends on core's own
@@ -44,10 +44,10 @@ Answered by dragging a card in a real dioxus-native window at alpha.4 (Blitz
 | `core::components::pointer` hold clock (`TouchSense::Auto` long-press) | **works as is** | `dioxus-timers::sleep` (Tokio on native, zero DOM/CSS animations) (#6) |
 | `a11y` reorder buttons | **works as is** | plain click handlers |
 | `a11y` live region / keyboard drags | **keyboard works; live region unknown** | rows take focus from Tab, not a click (#7); `aria-live`→AccessKit mapping unverified (#8) |
-| `animate` (`FlipItem`) | **degrades to jump-into-place** | inline CSS transitions (#4); already the documented no-`web`-feature caveat |
-| `autoscroll` | **works** | 60 Hz clock uses `dioxus-timers` (#6), scrolls via `MountedData::scroll` (#3), and observes offsets via native `onscroll` (`ScrollEvent`) (#10) |
-| `sortable`, `grid`, `tree`, `multiselect`, `canvas` | **`SortableList` works; the rest should** | pure consumers of core + data-attribute styling (#9); `tree` spring-expand uses `dioxus-timers` (#6) |
-| `files` (OS drops + click picker) | **drops should work; picker does not** | drop events carry files (#11); click-to-choose relies on `document::eval`, which does nothing there (#14) |
+| `animate` (`FlipItem`) | **works** | inline CSS transitions (#4); already the documented no-`web`-feature caveat |
+| `autoscroll` | **works until its container has scrolled** (Blitz rect bug, #3) | 60 Hz clock uses `dioxus-timers` (#6), scrolls via `MountedData::scroll` (#3), and observes offsets via native `onscroll` (`ScrollEvent`) (#10) |
+| `sortable`, `grid`, `tree`, `multiselect`, `canvas` | **`sortable` boards and lists and `tree` work; the rest should** | pure consumers of core + data-attribute styling (#9); `tree` spring-expand uses `dioxus-timers` (#6) |
+| `files` (OS drops + click picker) | **drops work; picker does not** | drop events carry files (#11); click-to-choose relies on `document::eval`, which does nothing there (#14) |
 | `dragout` (drag out to other apps) | **N/A under Blitz** | no `dragstart` event (#11) |
 | `external` + `external::typed` (`serde`) | **should work** | drop events carry a `DataTransfer` (#11) |
 | virtualized-list recipe (`docs/concepts/virtualized-lists.md` + gallery Archive) | **`onscroll` windowing should work; `onvisible` sentinels do not** | recipe-level only; core unaffected (#10) |
@@ -56,5 +56,6 @@ Answered by dragging a card in a real dioxus-native window at alpha.4 (Blitz
 
 ## Next verification pass
 
-Mouse drags, settling, `SortableList` (mouse and keyboard) and `AutoScroll` work.
-Next: touch, `SortableGroup` boards, trees, `FlipItem` and OS file drops.
+Mouse, keyboard and touch drags, settling, lists, boards, trees, `FlipItem` and
+file drops work. Next: a real touchscreen, a real OS file drag, `SortableGrid`,
+the canvas and multi-select.
